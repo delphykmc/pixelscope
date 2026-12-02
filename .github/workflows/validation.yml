@@ -5,6 +5,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "enterprise/**"
       - "scripts/**"
       - "docs/**"
       - "examples/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "enterprise/**"
       - "scripts/**"
       - "docs/**"
       - "examples/**"
@@ -207,3 +209,9 @@ jobs:
         run: |
           unset PIXELSCOPE_PUBLIC_MAIN_SHA
           python scripts/ci_test_groups.py extension-contract
+      - name: Audit retired transfer references
+        if: needs.classify.outputs.ci_policy == 'true'
+        run: |
+          status=0
+          git grep -n -I -i -E 'handoff/enterprise-iqa-window|handoff_manifest|handoff.sha|handoff.manifest|approved.handoff|U3/U11' HEAD -- . || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi

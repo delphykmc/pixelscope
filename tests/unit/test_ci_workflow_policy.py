@@ -118,6 +118,7 @@ def test_extension_contract_job_is_focused_and_preserves_git_ownership() -> None
     text = (WORKFLOWS / "validation.yml").read_text(encoding="utf-8")
     assert "extension_contract:" in text
     assert "steps.scope.outputs.extension_contract" in text
+    assert text.count('      - "enterprise/**"') == 2
     job = text.split("  extension-contract:\n", 1)[1]
     assert "needs.classify.outputs.extension_contract == 'true'" in job
     assert "needs.classify.outputs.skip_push != 'true'" in job
