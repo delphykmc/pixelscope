@@ -263,6 +263,10 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
     yuv = yuv_core or yuv_ui
     ci_policy = any(path in CI_POLICY_EXACT for path in paths)
     shared_config = any(path in SHARED_CONFIG for path in paths)
+    # Ownership guards inspect the entire source and test trees, including new paths.
+    extension_contract = ci_policy or shared_config or any(
+        path.startswith(("src/", "tests/")) for path in paths
+    )
 
     recognized = {
         path
@@ -311,6 +315,7 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
         "yuv": yuv,
         "yuv_core": yuv_core,
         "yuv_ui": yuv_ui,
+        "extension_contract": extension_contract,
         "ci_policy": ci_policy,
         "shared_config": shared_config,
         "unknown": bool(unknown),

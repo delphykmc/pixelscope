@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_durable_groups_are_small_explicit_and_resolve_to_files() -> None:
-    assert set(CI_TEST_GROUPS) == {"release", "raw-core", "yuv-core"}
+    assert set(CI_TEST_GROUPS) == {"release", "raw-core", "yuv-core", "extension-contract"}
     assert set(OWNER_LOCAL_UI_TEST_GROUPS) == {"help-ui", "raw-ui", "yuv-ui"}
     assert set(DURABLE_TEST_GROUPS) == set(CI_TEST_GROUPS) | set(OWNER_LOCAL_UI_TEST_GROUPS)
 
@@ -30,9 +30,12 @@ def test_durable_groups_are_small_explicit_and_resolve_to_files() -> None:
     assert len(all_nodes) == len(set(all_nodes))
 
 
-def test_hosted_ci_groups_are_unit_only_and_ui_groups_are_owner_local() -> None:
+def test_hosted_ci_groups_are_unit_or_explicit_conformance_and_ui_groups_are_local() -> None:
     for group, tests in CI_TEST_GROUPS.items():
-        assert all(test.node.startswith("tests/unit/") for test in tests), group
+        prefixes: tuple[str, ...] = ("tests/unit/",)
+        if group == "extension-contract":
+            prefixes = ("tests/unit/", "tests/conformance/")
+        assert all(test.node.startswith(prefixes) for test in tests), group
 
     for group, tests in OWNER_LOCAL_UI_TEST_GROUPS.items():
         assert all(test.node.startswith("tests/ui/") for test in tests), group
@@ -73,3 +76,13 @@ def test_nodes_returns_registry_order_and_rejects_unknown_group() -> None:
     assert nodes("help-ui") == ["tests/ui/test_user_guide_help.py"]
     with pytest.raises(ValueError, match="unknown durable test group"):
         nodes("unknown")
+
+
+def test_extension_group_retains_public_contract_and_architecture_guards() -> None:
+    assert nodes("extension-contract") == [
+        "tests/unit/test_iqa_public_contract.py",
+        "tests/unit/test_iqa_public_fixture.py",
+        "tests/conformance/test_iqa_provider_handoff.py",
+        "tests/conformance/test_iqa_provider_runner.py",
+        "tests/unit/test_issue121_iqa_reference_architecture.py",
+    ]

@@ -184,3 +184,24 @@ def test_no_change_produces_no_validation_scope() -> None:
     assert not groups["any_validation"]
     assert not groups["local_ui_required"]
     assert not groups["local_full_required"]
+
+
+def test_extension_contract_selection_covers_whole_tree_guards_and_policy() -> None:
+    for path in (
+        "src/pixelscope/remote/iqa_public_contract.py",
+        "src/pixelscope/app/window_contribution.py",
+        "src/pixelscope_iqa_reference/extension.py",
+        "src/new_extension/module.py",
+        "tests/conformance/test_iqa_provider_runner.py",
+        "tests/unit/test_issue121_iqa_reference_architecture.py",
+        "tests/new_suite/test_new_module.py",
+        "requirements/runtime.txt",
+        "scripts/ci_test_groups.py",
+    ):
+        assert _groups(path)["extension_contract"], path
+
+    assert not _groups("docs/QUALITY.md")["extension_contract"]
+    assert not _groups("packaging/pixelscope.spec")["extension_contract"]
+    assert not _groups()["extension_contract"]
+    renamed = classify_paths([ChangedPath("docs/old.py", "src/old.py")])
+    assert renamed["extension_contract"]

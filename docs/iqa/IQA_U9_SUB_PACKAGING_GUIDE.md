@@ -1,5 +1,10 @@
 # Issue #156 U9 — PRIVATE SUB-owned Full packaging integration
 
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> Historical transfer steps are superseded. Generic descriptor, packaging, integrity, provenance and downstream acceptance requirements remain.
+
 Status: **PUBLIC-safe integration/acceptance instructions**, not a working
 PRIVATE SUB executable, a confidential launcher, or a production release
 approval. This document complements [the U2 descriptor contract](IQA_U2_TARGET_DESCRIPTOR.md). The generic U2 plumbing was merged into
@@ -153,9 +158,9 @@ to a PUBLIC repository if its content is sensitive.
 
 ## PRIVATE SUB Windows smoke and release checklist
 
-Do this in the **authorized PRIVATE SUB checkout** after importing an
-exact, approved MAIN SHA and the approved Handoff files via the U3/U11
-manifest. A file called `internal_packaging/pixelscope-full.json` does
+Do this in the **authorized PRIVATE SUB checkout** after adopting an exact,
+approved MAIN SHA. The earlier U3/U11 transfer manifest is historical provenance,
+not an input to ongoing Core adoption. A file called `internal_packaging/pixelscope-full.json` does
 not exist in PUBLIC MAIN. In the PowerShell session, set `$py` to the
 real release interpreter for that checkout (a quoted executable path
 must be invoked with `&`).
@@ -209,7 +214,7 @@ PRIVATE SUB runtime integration evidence. The eight commands above
 do not prove a real authenticated request/result round trip on their
 own; that is PRIVATE SUB provider/result integration acceptance.
 
-## Import/freeze handoff sequence and what is not yet done
+## Historical import/freeze handoff sequence (retired by #253)
 
 - U2 PUBLIC MAIN merged; U9 PUBLIC-safe integration guidance does **not**
   mean the downstream descriptor/spec/launcher or locked dependencies

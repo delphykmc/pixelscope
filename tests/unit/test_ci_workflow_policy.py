@@ -112,3 +112,16 @@ def test_ci_policy_contains_no_pr_number_specific_selection() -> None:
 
     assert "pull/" not in text
     assert "PR #" not in text
+
+
+def test_extension_contract_job_is_focused_and_preserves_git_ownership() -> None:
+    text = (WORKFLOWS / "validation.yml").read_text(encoding="utf-8")
+    assert "extension_contract:" in text
+    assert "steps.scope.outputs.extension_contract" in text
+    job = text.split("  extension-contract:\n", 1)[1]
+    assert "needs.classify.outputs.extension_contract == 'true'" in job
+    assert "needs.classify.outputs.skip_push != 'true'" in job
+    assert "fetch-depth: 0" in job
+    assert "unset PIXELSCOPE_PUBLIC_MAIN_SHA" in job
+    assert "python scripts/ci_test_groups.py extension-contract" in job
+    assert "pytest-qt" not in job

@@ -1,5 +1,10 @@
 # IQA one-pair Analysis Window: temporary handoff implementation plan
 
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> **Historical plan only.** Do not execute its branch creation, import, synchronization, transfer manifest or branch deletion steps. The frozen branch is preserved.
+
 Status: **specification only**; implementation is reserved for a separate session. Tracking: [#141](https://github.com/delphykmc/pixelscope/issues/141). Precursor [#136](https://github.com/delphykmc/pixelscope/issues/136); MAIN host scope [#139](https://github.com/delphykmc/pixelscope/issues/139); server result contract [#140](https://github.com/delphykmc/pixelscope/issues/140); UX discovery [#137](https://github.com/delphykmc/pixelscope/issues/137).
 
 ## Branch ownership and preconditions

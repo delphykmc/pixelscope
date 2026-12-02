@@ -1,11 +1,11 @@
 # PixelScope IQA — documentation map
 
-**Current authority:** post-Issue #121 peer extension ownership, with proposed post-UX-discovery plans tracked by #139, #140, #141 and Draft PR #142. **Do not use the historical P5 / Remote-IQA specifications below to implement the new IQA client.**
+**Current authority:** [Issue #253 operating policy](IQA_OWNERSHIP.md). MAIN owns generic Core/host and public contracts; Enterprise development is downstream-only. Reference is a compatibility-only canary. The Handoff branch is frozen; earlier transfer plans are historical. **Do not use the historical P5 / Remote-IQA specifications below to implement the new IQA client.**
 
 ## Current MAIN contracts (implemented)
 
 - [IQA ownership / dependency boundary](IQA_OWNERSHIP.md) — PUBLIC MAIN Base/Reference vs PRIVATE SUB Enterprise, immutable MAIN/SUB path ownership
-- [IQA handoff and public conformance](IQA_HANDOFF.md) — stable host/provider API, baseline and transfer validation
+- [IQA handoff and public conformance](IQA_HANDOFF.md) — stable host/provider API and conformance; historical transfer validation
 - [Downstream contract](IQA_DOWNSTREAM_CONTRACT.md) — SUB peer extension, public port semantics and exact MAIN SHA
 - [Enterprise SUB setup guide](IQA_ENTERPRISE_SUB_GUIDE.md) — company-neutral bootstrap, legacy test recovery, internal integration
 - [Current Reference implementation guide](reference/README.md) — *as implemented* Slice 8 optional public mock; not the final IQA UX
@@ -14,7 +14,7 @@
 
 - [MAIN Host/Reference Lite cutoff](IQA_MAIN_HOST_PLAN.md) — Issue #139; explicitly narrows public Reference role
 - [Server Result/JSON/NPZ interface request](IQA_SERVER_RESULT_REQUEST.md) — Issue #140; **server negotiation proposal**, not a frozen wire/storage schema
-- [Temporary public-safe IQA Window implementation/handoff plan](IQA_HANDOFF_WINDOW_PLAN.md) — Issue #141; implementation will take place separately on an unmerged SUB-owned handoff branch
+- [Temporary public-safe IQA Window implementation/handoff plan](IQA_HANDOFF_WINDOW_PLAN.md) — Issue #141; historical plan, no further branch updates or imports
 
 These plans do **not** change the runtime, modify a server, or create an Enterprise implementation branch merely by being documented.
 

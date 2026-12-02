@@ -1,9 +1,14 @@
 # IQA reference extension
 
+> **Current policy (#253):** feature-frozen synthetic host integration canary.
+> Only minimal compatibility fixes are permitted; no Enterprise feature parity,
+> model integration or downstream dependency. Preserve existing tests, packaging
+> and screenshot capture. See [IQA ownership](../IQA_OWNERSHIP.md).
+
 Status: Issue #139 Reference Lite implementation; Slice 8 history is retained below as provenance.
 Baseline before extraction: `main@037fda2dc3e79475b5ba1841e8308bbbe5d0cd07`.
 
-The downstream handoff entry point is `docs/iqa/IQA_HANDOFF.md`.
+The public provider/host conformance entry point is `docs/iqa/IQA_HANDOFF.md`.
 
 This directory documents the MAIN-owned reference/mock IQA extension. It is an
 executable architecture/reference experience, not the final Enterprise UI.
