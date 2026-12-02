@@ -5,6 +5,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "enterprise/**"
       - "scripts/**"
       - "docs/**"
       - "examples/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "enterprise/**"
       - "scripts/**"
       - "docs/**"
       - "examples/**"
@@ -56,6 +58,7 @@ jobs:
       yuv: ${{ steps.scope.outputs.yuv }}
       yuv_core: ${{ steps.scope.outputs.yuv_core }}
       yuv_ui: ${{ steps.scope.outputs.yuv_ui }}
+      extension_contract: ${{ steps.scope.outputs.extension_contract }}
       ci_policy: ${{ steps.scope.outputs.ci_policy }}
       local_full_required: ${{ steps.scope.outputs.local_full_required }}
       local_ui_required: ${{ steps.scope.outputs.local_ui_required }}
@@ -183,3 +186,32 @@ jobs:
       - name: Run durable YUV core contracts
         if: needs.classify.outputs.yuv_core == 'true'
         run: python scripts/ci_test_groups.py yuv-core
+
+  extension-contract:
+    name: Public extension contract validation
+    needs: classify
+    if: >-
+      needs.classify.outputs.skip_push != 'true' &&
+      needs.classify.outputs.extension_contract == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements/runtime.txt
+      - name: Install Qt-free contract test dependencies
+        run: python -m pip install numpy==1.24.4 pytest==7.4.4
+      - name: Run public contracts and ownership guards
+        run: |
+          unset PIXELSCOPE_PUBLIC_MAIN_SHA
+          python scripts/ci_test_groups.py extension-contract
+      - name: Audit retired transfer references
+        if: needs.classify.outputs.ci_policy == 'true'
+        run: |
+          status=0
+          git grep -n -I -i -E 'handoff/enterprise-iqa-window|handoff_manifest|handoff.sha|handoff.manifest|approved.handoff|U3/U11' HEAD -- . || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi

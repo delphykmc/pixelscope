@@ -1,5 +1,10 @@
 # IQA MAIN host ownership and Reference Lite plan (proposed)
 
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> Historical scope/implementation plan. Temporary branch delivery and new Reference feature work are superseded; generic host and contract ownership remain.
+
 Status: approved MAIN implementation scope after merged docs PR #142; feature work tracked under Issue #139. This plan does not authorize any SUB-owned implementation in MAIN. Tracking: [#139](https://github.com/delphykmc/pixelscope/issues/139). Related: [#121](https://github.com/delphykmc/pixelscope/issues/121), [#136](https://github.com/delphykmc/pixelscope/issues/136), [#137](https://github.com/delphykmc/pixelscope/issues/137), [#140](https://github.com/delphykmc/pixelscope/issues/140), [#141](https://github.com/delphykmc/pixelscope/issues/141).
 
 ## Decision and authority

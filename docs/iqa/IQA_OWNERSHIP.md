@@ -1,7 +1,41 @@
 # IQA repository and ownership boundary
 
-Status: Slice 8 public ownership/handoff contract for Issue #121.
-Current authority: latest Issue #121 revised Slice 8 plan and `docs/iqa/IQA_HANDOFF.md`.
+## Current operating policy (2026-12-02, Issue #253)
+
+This section governs ongoing development. Earlier transfer procedures below are
+historical where they conflict with it.
+
+- Freeze `handoff/enterprise-iqa-window` at
+  `854653639d4be2be10bd410ce7f7813bdc644e68` (#251). Preserve the branch and
+  historical manifests; no further requests, synchronization, import, deletion,
+  rebase or merge into MAIN.
+- PRIVATE SUB owns Enterprise IQA UI, models, execution and release acceptance.
+  It consumes exact accepted Core SHAs/tags directly, not Handoff updates or
+  Reference internals. The four reserved SUB roots remain disjoint.
+- PUBLIC MAIN owns Core, generic menu/dock/settings/worker/window hosting, public
+  IQA job/result contracts and provider conformance. Reference Lite is feature-frozen:
+  only minimum compatibility fixes needed for its existing synthetic canary, tests,
+  packaging and screenshot workflow are allowed. No Enterprise feature parity.
+- Before merging changes to downstream-consumed Core APIs or IQA contracts,
+  notify downstream in the issue/PR with affected interfaces, behavior changes,
+  compatibility impact and intended Core SHA. If the final merge SHA is not yet
+  known, provide the candidate SHA, then report the exact accepted SHA.
+  Compatible changes require notice only; incompatible changes require explicit
+  downstream acknowledgment before merge. Downstream verifies on Core SHA adoption.
+  Revision stays 1 for this transition; subsequent breaking IQA contract changes
+  require revision and migration review.
+- Retain the four public contract/conformance tests and import/ownership guards.
+  Use focused extension-contract CI; native Qt UI/lifecycle and full-suite
+  validation remain owner-local Windows responsibilities.
+- Generic Core gaps are separate, company-neutral issues. Release version, tags,
+  notes, exact Core SHA delivery, generic integrity/provenance manifests and
+  downstream release independence are unchanged.
+
+Decision record: [Issue #253](https://github.com/delphykmc/pixelscope/issues/253),
+in particular D2 and U2.
+
+Historical baseline: Slice 8 public ownership/handoff contract for Issue #121.
+Current authority: the operating policy above and the public contracts below.
 Checkpoint C baseline: `main@037fda2dc3e79475b5ba1841e8308bbbe5d0cd07`.
 
 This document defines durable source ownership and dependency direction for PixelScope
@@ -16,7 +50,7 @@ The ownership direction established by #121 remains unchanged, but the redesigne
 
 - **MAIN Base:** only generic menu/dock/settings/worker/window hosting and public IQA job/result contract, with small incremental changes proved necessary by generic tests.
 - **MAIN Reference Lite:** deterministic synthetic request/status/result and independent extension window/lifecycle/build canary. Detailed IQA maps, ROI, chart, report, NPZ reader and portable Save As are *not* public Reference commitments.
-- **Temporary public handoff branch:** public-safe production-shaped UX, using exclusively SUB-reserved paths. It is never merged into PUBLIC main.
+- **Historical temporary public handoff branch:** frozen at #251 under the current policy above. It is never merged into PUBLIC main.
 - **Private SUB:** real IQA extension, server/storage/auth configuration and adapters, complete product UI and packaging.
 
 The Slice 8 Reference/Scene text-only Dock UI is historical; Issue #139's MAIN Reference Lite now implements a narrower synthetic jobs Dock and independently managed analysis canary (see [reference README](reference/README.md)). Do not introduce IQA-specific status or analysis widgets into Base; the contributed MainWindow job UI and controller remain extension-owned. Execution, result publication and the canary analysis window have independent lifetimes.

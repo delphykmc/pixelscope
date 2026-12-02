@@ -1,5 +1,13 @@
 # PixelScope current state
 
+### 2026-12-02 Core/Enterprise operating policy agreement
+
+Issue #253 establishes independent Enterprise ownership and freezes the temporary
+IQA Handoff at `854653639d4be2be10bd410ce7f7813bdc644e68`. MAIN maintains generic
+Core/host, revision 1 public IQA contracts and a compatibility-only Reference canary.
+See [current policy](iqa/IQA_OWNERSHIP.md). No runtime or release version change is
+intended; validation evidence belongs to the cleanup PR.
+
 ### 2026-11-24 Core v0.2.1 guide and screenshot acceptance
 
 PR #252 corrects the released v0.2.0 User Guide and sets the canonical Core

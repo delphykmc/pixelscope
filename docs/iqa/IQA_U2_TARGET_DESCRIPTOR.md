@@ -1,5 +1,9 @@
 # Issue #156 U2 — caller-selected packaging target
 
+> **Current policy (#253):** See [IQA ownership](IQA_OWNERSHIP.md). The generic
+> descriptor contract remains binding; former replaceable Handoff leaves and
+> transfer pinning describe historical integration, not ongoing Core adoption.
+
 PUBLIC MAIN retains its Core/Reference build commands and does not ship a
 PRIVATE SUB/Full package. PRIVATE SUB owns its descriptor, PyInstaller spec,
 real launcher, runtime dependency inventory and installer release approval.

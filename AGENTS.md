@@ -38,13 +38,17 @@ source and tests before changing behavior.
   arithmetic.
 - Inspect related source, call sites, tests, product behavior, and architecture
   notes before changing public behavior.
-- For staged Base/IQA/Enterprise work, **new dependencies must follow the target
-  direction** `Enterprise IQA -> IQA Client -> Base` (`->` means depends on).
-  Current production coupling is not evidence that the target boundary is already
-  mechanically enforced. MAIN must remain runnable and deterministically testable
-  using public/synthetic inputs; do not make it depend on SUB-only source, services,
-  credentials, models, datasets, proprietary payloads, or internal infrastructure.
-  Read `docs/iqa/IQA_OWNERSHIP.md` before changing this boundary.
+- PUBLIC MAIN owns Core/generic host and public IQA contracts; Enterprise IQA is
+  downstream-owned and depends only on public Core/host/contracts. Reference is a
+  peer synthetic compatibility canary, not a downstream dependency. No Enterprise
+  feature work or Reference feature parity in MAIN. Freeze the Handoff branch at
+  `854653639d4be2be10bd410ce7f7813bdc644e68`: no further sync/import/update.
+  MAIN must remain runnable and deterministically testable using public/synthetic
+  inputs; never depend on SUB-only source, services, credentials, models, datasets,
+  proprietary payloads or internal infrastructure. Read `docs/iqa/IQA_OWNERSHIP.md`
+  for the current Issue #253 policy, including pre-merge notice for consumed API/
+  contract changes and explicit downstream acknowledgment for incompatible changes.
+  Preserve public contract tests and ownership/import guards.
 - Add or update tests with every functional change.
 - **Do not run or add the complete repository pytest suite in CI.** Full `pytest`
   validation is an owner/local merge-readiness gate. CI exists for fast pre-merge
