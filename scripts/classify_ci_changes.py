@@ -266,7 +266,10 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
     shared_config = any(path in SHARED_CONFIG for path in paths)
     # Ownership guards inspect the entire source and test trees, including new paths.
     extension_paths = ("src/", "tests/", "docs/enterprise/", "enterprise/")
-    extension_tree_changed = any(path.startswith(extension_paths) for path in paths)
+    extension_tree_changed = any(
+        path in ("docs/enterprise", "enterprise") or path.startswith(extension_paths)
+        for path in paths
+    )
     extension_contract = ci_policy or shared_config or extension_tree_changed
 
     recognized = {
@@ -280,7 +283,7 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
     validation_relevant = {
         path
         for path in paths
-        if path in ("pyproject.toml", "mkdocs.yml", "AGENTS.md", "README.md")
+        if path in ("pyproject.toml", "mkdocs.yml", "AGENTS.md", "README.md", "enterprise")
         or path.startswith(VALIDATION_PREFIXES)
     }
     unknown = validation_relevant - recognized
