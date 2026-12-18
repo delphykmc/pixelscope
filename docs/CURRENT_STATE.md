@@ -6,8 +6,11 @@ The [active plan](exec-plans/active/issue-257-interactive-performance.md) tracks
 independent ready-tile publication, cache-first ROI scheduling and GUI
 responsiveness. The initial synthetic gated-I/O regression reproduces a
 foreground batch paint delay and the candidate publishes early ready tiles.
-The final analysis batch policy remains unchanged in this slice; Windows native
-validation and later scheduling/rendering work are pending.
+The second candidate slice replaces fixed analysis debounce with event-turn
+coalescing and bounded latest-request scheduling, and reuses unchanged
+Statistics cells and Histogram curves. Final comparison analysis publication
+remains fenced as a batch; native Windows validation and further interactive
+work are pending.
 
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 
