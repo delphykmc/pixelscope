@@ -77,7 +77,7 @@ class CaptureSource:
             document is self.document
             and document.generation == self.generation
             and document.source_path is not None
-            and document.source_path.resolve() == self.path
+            and document.source_path.absolute() == self.path
         )
 
 
@@ -253,12 +253,15 @@ def stage_named_finding(
             raise ReviewValidationError("Finding source has invalid native profile")
         if document.source_path is None:
             raise ReviewValidationError("unloaded source path")
+        # Keep the source locator lexical on the GUI thread. Canonical
+        # resolution and file identity verification belong to attestation.
+        path = document.source_path.absolute()
         original = snapshot_source(document, key)
         source = ReviewSourceV1(
             key,
             ReviewLocatorV1(
                 document.source_path.name,
-                local_path=(str(document.source_path.resolve()) if persist_local_paths else None),
+                local_path=str(path) if persist_local_paths else None,
             ),
             ReviewNativeSignatureV1(
                 original.profile_signature,
@@ -276,7 +279,7 @@ def stage_named_finding(
                 key,
                 document,
                 document.generation,
-                document.source_path.resolve(),
+                path,
                 profile.copy(deep=True) if profile is not None else None,
                 source,
                 document.preview,
@@ -360,13 +363,18 @@ def attest_staged_finding(
     for pending in stage.sources:
         if cancel is not None and cancel():
             raise ReviewCancelled("capture cancelled before source attestation")
+        path = pending.path.resolve()
         digest = stream_source_sha256(
-            pending.path,
+            path,
             cancel=cancel,
             max_bytes=MAX_NATIVE_VERIFY_BYTES,
         )
         candidate = replace(
             pending.source,
+            locator=replace(
+                pending.source.locator,
+                local_path=str(path) if pending.source.locator.local_path is not None else None,
+            ),
             fingerprint=ReviewFingerprintV1(
                 "sha256",
                 digest.sha256,
@@ -375,10 +383,10 @@ def attest_staged_finding(
                 "verified",
             ),
         )
-        decoder = review_candidate_decoder(pending.path, pending.profile)
+        decoder = review_candidate_decoder(path, pending.profile)
         status: SourceResolutionV1 = verify_review_source(
             candidate,
-            pending.path,
+            path,
             decoder,
             confirmed_by_user=True,
             cancel=cancel,
@@ -393,6 +401,8 @@ def attest_staged_finding(
             raise ReviewValidationError(
                 "loaded native samples differ from newly verified candidate"
             )
+        if pending.path.resolve() != path:
+            raise ReviewValidationError("capture source path changed during attestation")
         verified_sources.append(candidate)
     if cancel is not None and cancel():
         raise ReviewCancelled("capture cancelled before commit")

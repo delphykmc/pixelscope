@@ -355,6 +355,7 @@ class NativeYuvSemanticsController:
             panel._completed_signature = signature
             panel._render(typed, histogram_specs)
             self._annotate_yuv_sample_counts(typed)
+            panel.cached_analysis_presented.emit()
             return
 
         if not panel._await_analysis_worker_slot():

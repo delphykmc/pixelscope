@@ -121,3 +121,135 @@ Still open: full I/O/GUI lag diagnostic allowlist, partial loads/errors and
 analysis edge cases, per-source in-flight results, Pivot updates and complete
 overlay/layout-only diffing, real Ctrl-drag/point integration and Memo
 network-path audit, and native Windows/SMB acceptance.
+
+## W04 third slice: resident multi-view interaction
+
+Two actual synthetic uint16 PNGs (12-bit-range and 16-bit-range samples)
+are decoded and both first-frame paint notifications observed in the
+production-composed MainWindow. Actual Qt viewport press/move/release
+events reproduce the missing ROI commit when Ctrl is released before the
+mouse button. Latch the gesture at drag start and clear at finish. The
+candidate also commits a new ROI in the other tile while the first ROI's
+Stat worker is held, receives a Qt timer turn, zooms, pans, and samples
+both native pixel values before releasing the worker. It publishes only
+the latest ROI, reuses the cached result on revisit, and repeats Single/
+Multi transitions without decode or Stat calls or GUI source metadata
+probes. Repeated cursor moves on the already active tile no longer
+rebuild action state.
+
+Memo capture stages the lexical loaded path without a filesystem probe;
+the worker resolves the canonical path, hashes, verifies and freshly
+decodes native content, then checks resolution again before commit.
+The GUI fences exact retained document identity, generation and lexical
+path. Cache-only Statistics publication emits a separate notification
+queued to Memo, without changing analysis-worker terminal semantics.
+A two-source warm ROI Memo test verifies worker-only source resolution,
+captured native Statistics and both crops. Historical source reopen,
+explicit registration and preload canonical-path checks are outside this
+slice; Memo attestation still intentionally performs source I/O.
+
+### Resident workspace diagnostic
+
+`scripts/issue257_resident_benchmark.py` generates two seeded synthetic
+PNGs per bit range and measures first paint/analysis, new and warm
+200 x 200 ROI, and repeated Single/Multi transitions in the full
+workspace. It emits only allowlisted scalar timing, completion, counter
+and timeout fields on stdout; fixture paths and runtime metadata are not
+part of that output. Use `--fixture-parent` to generate disposable synthetic
+fixtures on an authorized drive. Event gap measures intervals between 5 ms
+Qt timer callbacks, not OS input latency or an absolute event-loop lag
+percentile. ROI actions in the benchmark invoke the MainWindow committed
+ROI handler; the separate regression exercises real Qt input events.
+
+Synthetic FHD, eight ROI operations per phase and sixteen layout changes
+per bit range; compare #256 merged tree
+`934d1ad6ae487beaa23765d42150e9a708290c6a` against the stacked candidate.
+Settled p50/p95 in ms:
+
+| Phase | 12-bit-range baseline | 12-bit-range candidate | 16-bit baseline | 16-bit candidate |
+| --- | --- | --- | --- | --- |
+| New ROI | 200.923/208.670 | 35.469/39.277 | 213.074/234.568 | 31.942/45.820 |
+| Warm ROI | 196.050/205.724 | 23.220/28.929 | 194.559/202.239 | 22.226/24.385 |
+| Layout | 21.601/29.576 | 17.937/41.647 | 17.073/25.108 | 14.116/17.146 |
+
+Both runs completed every phase, two initial decodes per bit range,
+zero further decodes, sixteen new ROI Stat calls, zero warm ROI/layout
+Stat calls, and no eviction. Each had 18 cache entries, 16 hits and
+18 misses per bit range. First-load and layout tail timing varied;
+12-bit layout candidate p95 regressed in this run, so no definitive
+layout or SMB improvement is claimed.
+
+Local normal-GC Linux targeted UI: 129 passed, 277 existing/non-pinned
+environment warnings. Summary allowlist and W09b guards/workflow unit
+run: 16 passed, one environment warning. Baseline gesture commit failed
+the actual viewport test; candidate passed. Owner Windows native
+interaction, FHD/UHD/network-drive comparison, full suite and review
+remain mandatory before merge.
+
+Windows (PowerShell, from candidate checkout):
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+.\.venv\Scripts\python.exe -m pytest -q tests/ui/test_issue257_resident_interaction.py
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size fhd --repeats 8
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size uhd --repeats 8 --fixture-parent "X:\authorized-test-folder"
+```
+Use only an approved writable fixture directory, never production data.
+Share only approved scalar summary if permitted; stdout is the summary,
+stderr may contain application messages. No private paths or owner
+measurements are posted externally.
+
+### W04 correction: prioritize a burst of distinct pointer ROIs
+
+Owner clarification: repeat drawing different ROIs while holding Ctrl,
+not exact-coordinate cache revisits. The previous W04 test had only two
+gestures separated by a wait. A new regression holds an obsolete Stat
+worker, starts the next drag, releases the worker while the mouse is still
+down, then sends twelve more distinct viewport gestures without waiting for
+Stat. The preceding #260 candidate failed because the obsolete result
+rendered while the next ROI was being drawn. The test also checks the
+default pyqtgraph mouse rate limit, lost mouse grab, click without drag,
+double-click press with release-only movement, clear during a gesture,
+and final-result-only numerical publication.
+
+The ROI-specific viewport input path now owns Ctrl-left press, move and
+release without relying on the scene's hover/move rate limiter. Ordinary
+Pan, Shift line selection, and non-Ctrl double-click remain scene-owned.
+On pointer press, interrupt pending comparison work and cancel an obsolete
+worker; suspend analysis submission until pointer release. Preserve the
+previous committed ROI when a gesture is aborted. New ROI overlays still
+commit immediately. Single-image pointer releases, numeric ROI edits and
+other analysis requests retain event-turn scheduling. Only multi-image
+pointer release uses a precise **24 ms** idle window: a new press interrupts
+that window, so short gaps between gestures do not compute/render each
+intermediate two-source Stat. This is not the old global 140 ms delay.
+An explicit flush may bypass the window. Re-evaluate the interval using
+owner Windows interaction evidence, not cache hit rates.
+
+The extended scalar benchmark uses real viewport events at absolute
+scheduled deadlines, without waiting for analysis between distinct ROIs.
+It reports committed/distinct counts, event handler duration, deadline
+lateness, last-release-to-settle duration, and decode/Stat counts.
+Synthetic comparison at 40 ms per gesture, 20 gestures, local Linux:
+
+| Case | Committed | Stat calls | Input lateness p95 (ms) | Final settle (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| #256 FHD 12-bit range (140 ms) | 20 | 2 | 1.430 | 207.368 |
+| #256 FHD 16-bit (140 ms) | 20 | 2 | 1.271 | 213.556 |
+| 24 ms candidate FHD 12-bit range | 20 | 2 | 1.305 | 52.309 |
+| 24 ms candidate FHD 16-bit | 20 | 2 | 1.252 | 56.136 |
+| 24 ms candidate UHD 12-bit range | 20 | 2 | 1.636 | 52.261 |
+| 24 ms candidate UHD 16-bit | 20 | 2 | 1.307 | 57.196 |
+
+All four candidate groups committed twenty **distinct** ROIs and decoded
+zero images during the burst. An exploratory candidate with zero pointer
+idle delay completed all gestures but invoked Stat forty times and exhibited
+higher input lateness, demonstrating why immediate every-ROI calculation
+can undermine interaction. The baseline #256 already coalesced this
+particular synthetic burst; actual Windows network symptoms are not
+claimed reproduced by that benchmark. The previous #260 mid-drag-render
+failure was deterministically reproduced by the gated-worker test.
+
+Run `scripts/issue257_resident_benchmark.py --size uhd --repeats 20
+--burst-interval-ms 40` and inspect **burst_roi**, not warm_roi.
+The owner can use an approved synthetic-fixture directory on a network
+drive. No real images or internal measurements are required.
