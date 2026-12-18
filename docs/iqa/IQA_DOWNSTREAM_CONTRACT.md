@@ -1,7 +1,11 @@
 # IQA downstream consumer and transfer contract
 
-Status: Slice 8 downstream contract; operational handoff lives in `docs/iqa/IQA_HANDOFF.md`.
-Current authority: latest Issue #121 revised Slice 6–8 plan.
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> Downstream consumes exact Core SHAs directly. Public port and conformance rules below remain binding.
+
+Historical basis: Issue #121 revised Slice 6–8 plan. Public conformance remains in `docs/iqa/IQA_HANDOFF.md`; the current operating policy above supersedes transfer procedures.
 Checkpoint C baseline: `main@037fda2dc3e79475b5ba1841e8308bbbe5d0cd07`.
 
 The original Slice 5 contract was written before the architecture was revised. Its

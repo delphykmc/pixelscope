@@ -1,5 +1,10 @@
 # Enterprise IQA SUB bootstrap and legacy-test migration
 
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> Use exact accepted Core SHA adoption, not repeated Handoff imports. Bootstrap/migration steps below are historical where they conflict; independent provider/host validation remains applicable.
+
 Status: public MAIN-to-SUB implementation guide after Issue #121 (completed Slice 0–8).
 Authority: [IQA handoff](IQA_HANDOFF.md), [downstream contract](IQA_DOWNSTREAM_CONTRACT.md),
 and [Issue #121](https://github.com/delphykmc/pixelscope/issues/121).
