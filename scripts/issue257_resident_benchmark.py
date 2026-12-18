@@ -22,7 +22,8 @@ else:
 def run(args):
     import cv2
     import numpy as np
-    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QSettings, QTimer
+    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPointF, QSettings, Qt, QTimer
+    from PySide6.QtGui import QMouseEvent
 
     from pixelscope.app.bootstrap import compose_main_window_presentation, create_application
     from pixelscope.app.main_window import MainWindow
@@ -149,9 +150,98 @@ def run(args):
                         row["decode"] = decode_times[d:]
                         row["stat"] = stat_times[s:]
 
+                def burst():
+                    # Distinct ROIs, actual viewport events, absolute scheduled
+                    # deadlines. Never wait for Stat between mouse gestures.
+                    viewer = window.multi_compare_view.visible_viewers[0]
+                    window.fit_image()
+                    loop = QEventLoop()
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
+                    viewport = viewer._graphics.viewport()
+                    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+                    ctrl = Qt.KeyboardModifier.ControlModifier
+                    d, s = len(decode_times), len(stat_times)
+                    row = {
+                        "expected": args.repeats,
+                        "committed": 0,
+                        "handler": [],
+                        "settled": [],
+                        "input_late": [],
+                        "decode": [],
+                        "stat": [],
+                    }
+                    group["phases"]["burst_roi"] = row
+                    commits = []
+                    callback = commits.append
+                    viewer.roi_changed.connect(callback)
+                    previous = window._shared_roi
+                    began = perf_counter()
+                    actions = []
+                    for i in range(args.repeats):
+                        offset = 260 + i * 8
+                        a = viewer._graphics.mapFromScene(
+                            viewer.view_box.mapViewToScene(QPointF(offset, 50))
+                        )
+                        b = viewer._graphics.mapFromScene(
+                            viewer.view_box.mapViewToScene(QPointF(offset - 200, 250))
+                        )
+                        if not viewport.rect().contains(a) or not viewport.rect().contains(b):
+                            raise RuntimeError("burst fixture outside viewport")
+                        for fraction, kind, point, button, buttons in (
+                            (0, QEvent.Type.MouseButtonPress, a, left, left),
+                            (0.25, QEvent.Type.MouseMove, b, none, left),
+                            (0.5, QEvent.Type.MouseButtonRelease, b, left, none),
+                        ):
+                            actions.append(
+                                (
+                                    (i + fraction) * args.burst_interval_ms,
+                                    kind,
+                                    point,
+                                    button,
+                                    buttons,
+                                )
+                            )
+                    try:
+                        for due, kind, point, button, buttons in actions:
+                            # Wait to the original deadline, not a new delay
+                            # based on previous callback completion.
+                            remaining = due - (perf_counter() - began) * 1000
+                            while remaining > 0:
+                                loop = QEventLoop()
+                                QTimer.singleShot(int(remaining) + 1, loop.quit)
+                                loop.exec()
+                                remaining = due - (perf_counter() - began) * 1000
+                            start = perf_counter()
+                            row["input_late"].append(max(0.0, (start - began) * 1000 - due))
+                            event = QMouseEvent(
+                                kind,
+                                QPointF(point),
+                                QPointF(viewport.mapToGlobal(point)),
+                                button,
+                                buttons,
+                                ctrl,
+                            )
+                            app.sendEvent(viewport, event)
+                            row["handler"].append((perf_counter() - start) * 1000)
+                            if kind == QEvent.Type.MouseButtonRelease:
+                                current = window._shared_roi
+                                if current is not None and current != previous:
+                                    row["committed"] += 1
+                                previous = current
+                        final_release = perf_counter()
+                        wait_ready()
+                        row["settled"].append((perf_counter() - final_release) * 1000)
+                        row["distinct"] = len(set(commits))
+                    finally:
+                        viewer.roi_changed.disconnect(callback)
+                        row["decode"] = decode_times[d:]
+                        row["stat"] = stat_times[s:]
+
                 phase("first", [lambda: window._select_document_ids(ids)])
                 assert window.central_stack.currentWidget() is window.multi_compare_view
                 arrays = tuple(window.documents[key].source for key in ids)
+                burst()
                 rois = [RoiBounds(10 + i * 3, 10 + i * 3, 200, 200) for i in range(args.repeats)]
                 phase("cold_roi", [lambda roi=roi: window._shared_roi_changed(roi) for roi in rois])
                 phase(
@@ -190,14 +280,30 @@ def format_summary(results):
         lines.append(
             f'{int(group["bits"])}-bit content in uint16 PNG; timeout={int(group["timeout"])}'
         )
-        for phase in ("first", "cold_roi", "warm_roi", "layout"):
+        for phase in ("first", "burst_roi", "cold_roi", "warm_roi", "layout"):
             row = group["phases"].get(phase)
             if row is None:
                 lines.append(f"  {phase}: NOT_RUN")
                 continue
-            status = "PASS" if len(row["settled"]) == row["expected"] else "TIMEOUT"
-            lines.append(f'  {phase}: {status} completed={len(row["settled"])}/{row["expected"]}')
-            for metric in ("handler", "settled", "event_gap", "decode", "stat"):
+            if phase == "burst_roi":
+                status = (
+                    "PASS"
+                    if row["committed"] == row["expected"] == row.get("distinct", 0)
+                    and row["settled"]
+                    else "INCOMPLETE"
+                )
+                lines.append(
+                    f'  {phase}: {status} committed={row["committed"]}/{row["expected"]} '
+                    f'distinct={row.get("distinct", 0)}'
+                )
+            else:
+                status = "PASS" if len(row["settled"]) == row["expected"] else "TIMEOUT"
+                lines.append(
+                    f'  {phase}: {status} completed={len(row["settled"])}/{row["expected"]}'
+                )
+            for metric in ("handler", "settled", "event_gap", "input_late", "decode", "stat"):
+                if metric not in row:
+                    continue
                 values = summary(row[metric])
                 fields = " ".join(
                     f"{key}={value:.3f}" if isinstance(value, float) else f"{key}={value}"
@@ -223,9 +329,10 @@ def main():
     parser.add_argument("--size", choices=("small", "fhd", "uhd"), default="fhd")
     parser.add_argument("--repeats", type=int, choices=range(2, 21), default=8)
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--burst-interval-ms", type=int, default=40)
     args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error("timeout must be positive")
+    if args.timeout <= 0 or args.burst_interval_ms <= 0:
+        parser.error("timeout and burst interval must be positive")
     sys.path.insert(0, str(args.source_root.resolve() / "src"))
     try:
         with redirect_stdout(sys.stderr):
@@ -235,7 +342,14 @@ def main():
         print("status=ERROR")
         return 1
     print(format_summary(results))
-    return int(any(group["timeout"] for group in results))
+    return int(
+        any(
+            group["timeout"]
+            or group["phases"]["burst_roi"]["committed"] != args.repeats
+            or group["phases"]["burst_roi"].get("distinct", 0) != args.repeats
+            for group in results
+        )
+    )
 
 
 if __name__ == "__main__":

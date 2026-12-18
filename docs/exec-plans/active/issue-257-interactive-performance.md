@@ -197,3 +197,59 @@ Use only an approved writable fixture directory, never production data.
 Share only approved scalar summary if permitted; stdout is the summary,
 stderr may contain application messages. No private paths or owner
 measurements are posted externally.
+
+### W04 correction: prioritize a burst of distinct pointer ROIs
+
+Owner clarification: repeat drawing different ROIs while holding Ctrl,
+not exact-coordinate cache revisits. The previous W04 test had only two
+gestures separated by a wait. A new regression holds an obsolete Stat
+worker, starts the next drag, releases the worker while the mouse is still
+down, then sends twelve more distinct viewport gestures without waiting for
+Stat. The preceding #260 candidate failed because the obsolete result
+rendered while the next ROI was being drawn. The test also checks the
+default pyqtgraph mouse rate limit, lost mouse grab, click without drag,
+double-click press with release-only movement, clear during a gesture,
+and final-result-only numerical publication.
+
+The ROI-specific viewport input path now owns Ctrl-left press, move and
+release without relying on the scene's hover/move rate limiter. Ordinary
+Pan, Shift line selection, and non-Ctrl double-click remain scene-owned.
+On pointer press, interrupt pending comparison work and cancel an obsolete
+worker; suspend analysis submission until pointer release. Preserve the
+previous committed ROI when a gesture is aborted. New ROI overlays still
+commit immediately. Single-image pointer releases, numeric ROI edits and
+other analysis requests retain event-turn scheduling. Only multi-image
+pointer release uses a precise **24 ms** idle window: a new press interrupts
+that window, so short gaps between gestures do not compute/render each
+intermediate two-source Stat. This is not the old global 140 ms delay.
+An explicit flush may bypass the window. Re-evaluate the interval using
+owner Windows interaction evidence, not cache hit rates.
+
+The extended scalar benchmark uses real viewport events at absolute
+scheduled deadlines, without waiting for analysis between distinct ROIs.
+It reports committed/distinct counts, event handler duration, deadline
+lateness, last-release-to-settle duration, and decode/Stat counts.
+Synthetic comparison at 40 ms per gesture, 20 gestures, local Linux:
+
+| Case | Committed | Stat calls | Input lateness p95 (ms) | Final settle (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| #256 FHD 12-bit range (140 ms) | 20 | 2 | 1.430 | 207.368 |
+| #256 FHD 16-bit (140 ms) | 20 | 2 | 1.271 | 213.556 |
+| 24 ms candidate FHD 12-bit range | 20 | 2 | 1.305 | 52.309 |
+| 24 ms candidate FHD 16-bit | 20 | 2 | 1.252 | 56.136 |
+| 24 ms candidate UHD 12-bit range | 20 | 2 | 1.636 | 52.261 |
+| 24 ms candidate UHD 16-bit | 20 | 2 | 1.307 | 57.196 |
+
+All four candidate groups committed twenty **distinct** ROIs and decoded
+zero images during the burst. An exploratory candidate with zero pointer
+idle delay completed all gestures but invoked Stat forty times and exhibited
+higher input lateness, demonstrating why immediate every-ROI calculation
+can undermine interaction. The baseline #256 already coalesced this
+particular synthetic burst; actual Windows network symptoms are not
+claimed reproduced by that benchmark. The previous #260 mid-drag-render
+failure was deterministically reproduced by the gated-worker test.
+
+Run `scripts/issue257_resident_benchmark.py --size uhd --repeats 20
+--burst-interval-ms 40` and inspect **burst_roi**, not warm_roi.
+The owner can use an approved synthetic-fixture directory on a network
+drive. No real images or internal measurements are required.

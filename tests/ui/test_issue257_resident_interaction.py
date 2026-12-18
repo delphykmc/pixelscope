@@ -256,3 +256,106 @@ def test_warm_multi_roi_memo_attests_only_on_worker(qtbot, monkeypatch, tmp_path
         assert len(memo._crops) == 2
     finally:
         window.close()
+
+
+def test_continuous_ctrl_drag_never_publishes_superseded_analysis_mid_gesture(
+    qtbot, monkeypatch, tmp_path
+):
+    """Every ROI is new; do not wait for Stat between gestures."""
+    paths = [tmp_path / f"burst-{i}.png" for i in range(2)]
+    rng = np.random.default_rng(257)
+    for path in paths:
+        assert cv2.imwrite(str(path), rng.integers(0, 65536, (512, 512, 3), dtype=np.uint16))
+    window = MainWindow(performance_settings=PerformanceSettings(preload_enabled=False))
+    qtbot.addWidget(window)
+    compose_main_window_presentation(window)
+    window.resize(1500, 900)
+    window.show()
+    panel = window.comparison_analysis_panel
+    started, release = Event(), Event()
+    original_compute = analysis.analyze_roi
+    computed = []
+
+    def gated_compute(source, bounds, *args):
+        computed.append(bounds)
+        if bounds.width < 512 and not started.is_set():
+            started.set()
+            assert release.wait(15)
+        return original_compute(source, bounds, *args)
+
+    monkeypatch.setattr(analysis, "analyze_roi", gated_compute)
+    ids = window._register_inputs(tuple(ImageInput(p) for p in paths), resolve_raw_profiles=False)
+    painted = set()
+    for viewer in window.multi_compare_view.viewers:
+        viewer.first_frame_painted.connect(painted.add)
+    # Deliberately use the production mouse rate limit, not the unlimited
+    # rate that the previous isolated regression used.
+    try:
+        window._select_document_ids(ids)
+        qtbot.waitUntil(lambda: set(ids) <= painted and _settled(panel), timeout=5000)
+        first, second = window.multi_compare_view.visible_viewers
+        window.fit_image()
+        qtbot.wait(30)
+        _drag(first, (20, 20), (220, 220))
+        initial = window._shared_roi
+        assert initial is not None
+        qtbot.waitUntil(started.is_set)
+        old = panel._worker
+        assert old is not None
+
+        # Let the preceding Stat worker finish while the NEXT drag is still
+        # held. Its result must not touch the GUI or start another Stat.
+        left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        a, b = _position(second, 40, 40), _position(second, 240, 240)
+        _send(second, QEvent.Type.MouseButtonPress, a, left, left, ctrl)
+        _send(second, QEvent.Type.MouseMove, b, none, left, ctrl)
+        release.set()
+        qtbot.waitUntil(lambda: panel._worker is None, timeout=5000)
+        assert panel.get_presented_analysis_token() is None
+        count = len(computed)
+        _send(second, QEvent.Type.MouseButtonRelease, b, left, none, ctrl)
+
+        # No event-loop/Stat settlement wait between 12 distinct drags.
+        committed = [window._shared_roi]
+        for index in range(12):
+            offset = 50 + 10 * index
+            _drag(first if index % 2 else second, (offset, 50), (offset + 200, 250))
+            assert window._shared_roi != committed[-1], f"lost Ctrl drag {index}"
+            committed.append(window._shared_roi)
+        assert len(set(committed)) == 13
+        latest = committed[-1]
+        assert all(v.current_roi_bounds() == latest for v in (first, second))
+        assert len(computed) == count
+        qtbot.waitUntil(lambda: _settled(panel), timeout=5000)
+        assert all(result.bounds == latest for result in panel.last_results)
+        assert computed[count:] == [latest, latest]
+
+        # Ctrl-click / lost grab must not change committed geometry or leave
+        # the analysis scheduler suspended. A native double-click press can
+        # also start a new drag during rapid repeated gestures.
+        a, b = _position(first, 80, 80), _position(first, 280, 280)
+        _send(first, QEvent.Type.MouseButtonPress, a, left, left, ctrl)
+        _send(first, QEvent.Type.MouseMove, b, none, left, ctrl)
+        QApplication.sendEvent(first._graphics.viewport(), QEvent(QEvent.Type.UngrabMouse))
+        assert not panel._roi_input_active
+        assert first.current_roi_bounds() == latest
+        _send(first, QEvent.Type.MouseButtonPress, a, left, left, ctrl)
+        _send(first, QEvent.Type.MouseButtonRelease, a, left, none, ctrl)
+        assert not panel._roi_input_active and window._shared_roi == latest
+        _send(first, QEvent.Type.MouseButtonDblClick, a, left, left, ctrl)
+        # No intermediate move event: the release position is authoritative.
+        _send(first, QEvent.Type.MouseButtonRelease, b, left, none, ctrl)
+        assert window._shared_roi != latest
+        assert not panel._roi_input_active
+        qtbot.waitUntil(lambda: _settled(panel), timeout=5000)
+        _send(first, QEvent.Type.MouseButtonPress, a, left, left, ctrl)
+        _send(first, QEvent.Type.MouseMove, b, none, left, ctrl)
+        window.clear_roi()
+        _send(first, QEvent.Type.MouseButtonRelease, b, left, none, ctrl)
+        assert not panel._roi_input_active and window._shared_roi is None
+        assert all(v.current_roi_bounds() is None for v in (first, second))
+        qtbot.waitUntil(lambda: _settled(panel), timeout=5000)
+    finally:
+        release.set()
+        window.close()

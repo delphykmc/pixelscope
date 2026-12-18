@@ -223,6 +223,8 @@ class ComparisonAnalysisPanel(QWidget):
         self._active_roi_bounds: RoiBounds | None = None
         self._worker: TaskWorker | None = None
         self._pending_refresh = False
+        self._roi_input_active = False
+        self._settled_during_roi_input = False
         self._request_signature: tuple[object, ...] = ()
         self._completed_signature: tuple[object, ...] = ()
         self._analysis_request_id = str(uuid4())
@@ -246,6 +248,13 @@ class ComparisonAnalysisPanel(QWidget):
         # event turn, not behind a fixed wall-clock debounce.
         self._refresh_timer.setInterval(0)
         self._refresh_timer.timeout.connect(self.refresh)  # type: ignore[attr-defined]
+        # A short pointer-only idle window avoids running both images' Stat
+        # and chart rendering in the gaps of a continuous ROI gesture burst.
+        self._roi_idle_timer = QTimer(self)
+        self._roi_idle_timer.setSingleShot(True)
+        self._roi_idle_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._roi_idle_timer.setInterval(24)
+        self._roi_idle_timer.timeout.connect(self.refresh)  # type: ignore[attr-defined]
 
         self.status = QLabel("No images selected")
         self.busy = QProgressBar()
@@ -636,6 +645,7 @@ class ComparisonAnalysisPanel(QWidget):
             not self.last_results
             or self._completed_signature != self._request_signature
             or self._refresh_timer.isActive()
+            or self._roi_idle_timer.isActive()
             or (self._worker is not None and not self._worker.is_cancelled)
             or len(self.last_results) != len(self._documents)
         ):
@@ -893,6 +903,7 @@ class ComparisonAnalysisPanel(QWidget):
         same_request_active = (
             self._pending_refresh
             or self._refresh_timer.isActive()
+            or self._roi_idle_timer.isActive()
             or (self._worker is not None and not self._worker.is_cancelled)
         )
         if same_request and (same_request_active or signature == self._completed_signature):
@@ -909,6 +920,8 @@ class ComparisonAnalysisPanel(QWidget):
     ) -> None:
         """Revoke old presentation without putting a cache hit behind a busy rail."""
         self._pending_refresh = False
+        self._roi_idle_timer.stop()
+        self._settled_during_roi_input = False
         if self._worker is not None:
             self._worker.cancel()
         self._request_signature = signature
@@ -924,6 +937,8 @@ class ComparisonAnalysisPanel(QWidget):
 
     def clear(self) -> None:
         self._refresh_timer.stop()
+        self._roi_idle_timer.stop()
+        self._settled_during_roi_input = False
         self._pending_refresh = False
         if self._worker is not None:
             self._worker.cancel()
@@ -949,7 +964,38 @@ class ComparisonAnalysisPanel(QWidget):
         self._set_activity("No images selected", busy=False)
         self._sync_empty_hint()
 
+    def set_roi_input_active(self, active: bool) -> None:
+        """Do not compute or publish obsolete analysis during a pointer gesture."""
+        if active == self._roi_input_active or self._histogram_resources_disposed:
+            return
+        self._roi_input_active = active
+        if active:
+            if self._refresh_timer.isActive() or self._roi_idle_timer.isActive():
+                self._refresh_timer.stop()
+                self._roi_idle_timer.stop()
+                self._pending_refresh = True
+            if self._worker is not None and self._completed_signature != self._request_signature:
+                self._worker.cancel()
+                self._pending_refresh = True
+            return
+        if self._documents and (
+            self._pending_refresh or self._completed_signature != self._request_signature
+        ):
+            self._pending_refresh = False
+            self._refresh_timer.stop()
+            if len(self._documents) > 1:
+                self._roi_idle_timer.start()
+            else:
+                self._refresh_timer.start()
+        elif self._settled_during_roi_input:
+            self._settled_during_roi_input = False
+            self._refresh_pivot()
+            self.analysis_settled.emit()
+
     def refresh(self) -> None:
+        if self._roi_input_active or self._roi_idle_timer.isActive():
+            self._pending_refresh = bool(self._documents)
+            return
         if self._semantics_delegate is not None:
             self._semantics_delegate.refresh_analysis()
             return
@@ -961,8 +1007,9 @@ class ComparisonAnalysisPanel(QWidget):
         Cache keys/results remain owned by the existing native producer, including
         delegated YUV semantics. No historical Memo statistics are injected.
         """
-        if self._refresh_timer.isActive():
+        if self._refresh_timer.isActive() or self._roi_idle_timer.isActive():
             self._refresh_timer.stop()
+            self._roi_idle_timer.stop()
             self.refresh()
 
     def _await_analysis_worker_slot(self) -> bool:
@@ -1167,6 +1214,10 @@ class ComparisonAnalysisPanel(QWidget):
             cancelled = self._worker.is_cancelled
             self._worker = None
             if self._histogram_resources_disposed:
+                return
+            if self._roi_input_active or self._roi_idle_timer.isActive():
+                if not cancelled and self._completed_signature == self._request_signature:
+                    self._settled_during_roi_input = True
                 return
             if self._pending_refresh:
                 self._pending_refresh = False
@@ -2069,6 +2120,8 @@ class ComparisonAnalysisPanel(QWidget):
 
     def shutdown(self) -> None:
         self._refresh_timer.stop()
+        self._roi_idle_timer.stop()
+        self._settled_during_roi_input = False
         self._pending_refresh = False
         if self._worker is not None:
             self._worker.cancel()

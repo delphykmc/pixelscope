@@ -279,6 +279,10 @@ class MainWindow(QMainWindow):
 
         self.viewer.cursor_moved.connect(self._inspect_pixel)
         self.viewer.roi_changed.connect(self._shared_roi_changed)
+        for roi_viewer in (self.viewer, *self.multi_compare_view.viewers):
+            roi_viewer.roi_input_active_changed.connect(
+                self.comparison_analysis_panel.set_roi_input_active
+            )
         self.viewer.roi_cleared.connect(self.clear_roi)
         self.viewer.line_changed.connect(self._shared_line_changed)
         self.viewer.line_cleared.connect(self.clear_line)
@@ -3708,6 +3712,8 @@ class MainWindow(QMainWindow):
             self._shared_line = None
 
     def clear_roi(self) -> None:
+        for roi_viewer in (self.viewer, *self.multi_compare_view.viewers):
+            roi_viewer.cancel_roi_input()
         self._shared_roi = None
         self.comparison_analysis_panel.set_active_roi(None)
         self.viewer.set_roi_bounds(None)

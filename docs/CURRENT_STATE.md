@@ -14,7 +14,11 @@ intent, avoids repeated active-tile action refresh on cursor movement, moves
 Memo source resolution into its attestation worker and notifies Memo of cache
 presentation. Actual two-tile viewport tests hold an obsolete Stat worker
 while continuing ROI, pan, zoom and pixel interaction; an allowlisted
-full-workspace synthetic FHD/UHD benchmark is available. Native Windows
+full-workspace synthetic FHD/UHD benchmark is available. The follow-up
+distinguishes continuous distinct Ctrl-drag ROI input from warm-cache
+revisits: the viewport owns ROI input independently of scene throttling,
+and multi-image pointer releases coalesce across a 24 ms idle window
+while newer pointer presses cancel obsolete work. Native Windows
 validation, layout tail optimization and further I/O diagnostics remain pending.
 
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
