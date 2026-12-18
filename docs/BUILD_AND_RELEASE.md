@@ -1,5 +1,10 @@
 # Build and release runbook
 
+> **Current ownership (#253):** Core release tags, notes, exact accepted SHA and
+> generic integrity/provenance validation are unchanged. Enterprise consumes Core
+> directly; the temporary IQA transfer branch is frozen. Reference is a synthetic
+> compatibility-only canary. See [IQA ownership](iqa/IQA_OWNERSHIP.md).
+
 This is the human-facing Windows Beta build/release procedure. Normative packaging,
 artifact, installer, provenance, and publication rules remain in
 [`PACKAGING_CONSTRAINTS.md`](PACKAGING_CONSTRAINTS.md); this runbook does not replace

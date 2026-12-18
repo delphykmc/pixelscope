@@ -20,6 +20,28 @@ class DurableTest:
 
 
 CI_TEST_GROUPS: dict[str, tuple[DurableTest, ...]] = {
+    "extension-contract": (
+        DurableTest(
+            "tests/unit/test_iqa_public_contract.py",
+            "Public job/result semantics and revision.",
+        ),
+        DurableTest(
+            "tests/unit/test_iqa_public_fixture.py",
+            "Synthetic provider contract and fixtures.",
+        ),
+        DurableTest(
+            "tests/conformance/test_iqa_provider_handoff.py",
+            "Public provider protocol and lifecycle semantics without Qt.",
+        ),
+        DurableTest(
+            "tests/conformance/test_iqa_provider_runner.py",
+            "Reusable provider-neutral conformance runner.",
+        ),
+        DurableTest(
+            "tests/unit/test_issue121_iqa_reference_architecture.py",
+            "Static import boundaries and Git-tracked MAIN ownership guards.",
+        ),
+    ),
     "release": (
         DurableTest(
             "tests/unit/test_release_packaging.py",

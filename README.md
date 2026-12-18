@@ -201,3 +201,7 @@ corporate publication, notification/self-update integration, saved ROI managemen
 alpha overlay, RAW demosaic, or post-WP-C2 YUV extensions such as
 cross-subsampling/converted Difference. The optional public IQA Reference package uses
 only synthetic/mock data and the public extension contract.
+
+The optional IQA Reference is feature-frozen and maintained only as a synthetic
+compatibility canary. Enterprise IQA is independently downstream-owned; the temporary
+IQA Handoff branch is frozen. See [IQA ownership policy](docs/iqa/IQA_OWNERSHIP.md).

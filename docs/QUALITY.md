@@ -1,5 +1,13 @@
 # Quality and completion contract
 
+The focused hosted `extension-contract` group protects public IQA job/result
+semantics, reusable provider conformance, and static import/ownership guards.
+Select it for source/test changes (the guards inspect both trees), reserved SUB
+root changes, shared runtime configuration and CI policy changes. It does not launch Qt or replace owner-local
+Windows native UI, lifecycle or full-suite acceptance. Run locally with
+`python scripts/ci_test_groups.py extension-contract` in the pinned environment.
+See [IQA ownership](iqa/IQA_OWNERSHIP.md) for the pre-merge compatibility policy.
+
 A change is complete only when observable behavior is specified, mechanically
 checked where practical, and reported with evidence that was actually observed.
 

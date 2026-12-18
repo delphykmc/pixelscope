@@ -246,6 +246,7 @@ VALIDATION_PREFIXES = (
     "packaging/",
     "requirements/",
     ".github/",
+    "enterprise/",
 )
 
 
@@ -263,6 +264,13 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
     yuv = yuv_core or yuv_ui
     ci_policy = any(path in CI_POLICY_EXACT for path in paths)
     shared_config = any(path in SHARED_CONFIG for path in paths)
+    # Ownership guards inspect the entire source and test trees, including new paths.
+    extension_paths = ("src/", "tests/", "docs/enterprise/", "enterprise/")
+    extension_tree_changed = any(
+        path in ("docs/enterprise", "enterprise") or path.startswith(extension_paths)
+        for path in paths
+    )
+    extension_contract = ci_policy or shared_config or extension_tree_changed
 
     recognized = {
         path
@@ -275,7 +283,7 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
     validation_relevant = {
         path
         for path in paths
-        if path in ("pyproject.toml", "mkdocs.yml", "AGENTS.md", "README.md")
+        if path in ("pyproject.toml", "mkdocs.yml", "AGENTS.md", "README.md", "enterprise")
         or path.startswith(VALIDATION_PREFIXES)
     }
     unknown = validation_relevant - recognized
@@ -311,6 +319,7 @@ def classify_paths(changes: list[ChangedPath]) -> dict[str, bool]:
         "yuv": yuv,
         "yuv_core": yuv_core,
         "yuv_ui": yuv_ui,
+        "extension_contract": extension_contract,
         "ci_policy": ci_policy,
         "shared_config": shared_config,
         "unknown": bool(unknown),

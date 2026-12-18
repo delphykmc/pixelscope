@@ -1,5 +1,10 @@
 # IQA downstream handoff and conformance kit
 
+> **Current policy (2026-12-02, #253):** See [IQA ownership](IQA_OWNERSHIP.md)
+> for the authoritative Core-only upstream policy. The final Handoff is frozen at
+> `854653639d4be2be10bd410ce7f7813bdc644e68`; no further transfer or sync.
+> This file remains the public host/provider conformance kit. Temporary branch development and repeated import instructions are historical, not current operations.
+
 Status: Issue #121 MAIN architecture and Slice 8 handoff completed.
 Slice 8 merged MAIN snapshot: `main@19cf5d395fb86c62d55a28355e3beb147f5dd8bf` (PR #133).
 Slice 8 starting baseline (merged Slice 7): `main@29561bdb70e722380a8041212d991ae21b72c6be`.
@@ -9,14 +14,14 @@ For the SUB agent's first implementation plan, repository layout, test migration
 validation commands, start with `docs/iqa/IQA_ENTERPRISE_SUB_GUIDE.md`.
 That guide is public and contains no enterprise-specific configuration.
 
-This document is the single public handoff entry point for an external IQA extension.
+This document is the public integration and conformance entry point for an external IQA extension.
 It does not describe a specific Enterprise implementation. It defines what MAIN owns,
 what a downstream repository may depend on, what it must validate, and how newer MAIN
 revisions are consumed without permanent downstream patches to MAIN-owned files.
 
 ## Post-UX-discovery MAIN implementation (#139 Reference Lite)
 
-After #137, the division is **MAIN generic host + small Reference Lite integration canary**, with actual A/B/Map IQA Analysis Window work reserved for a temporary public-safe, NON-MERGED SUB-owned handoff branch and eventual transfer to PRIVATE SUB. The earlier Slice 8 Reference/Scene widget is historical, not the live reference or approved product UI.
+After #137, the division is **MAIN generic host + small Reference Lite integration canary**, with actual A/B/Map IQA Analysis Window work historically reserved for a temporary public-safe, NON-MERGED SUB-owned handoff branch. All further production work is now PRIVATE SUB-owned. The earlier Slice 8 Reference/Scene widget is historical, not the live reference or approved product UI.
 
 See [MAIN scope and generic host requirements](IQA_MAIN_HOST_PLAN.md), [server JSON/NPZ/result publication request](IQA_SERVER_RESULT_REQUEST.md), [Reference Lite runtime](reference/README.md), and [temporary IQA Window implementation/handoff](IQA_HANDOFF_WINDOW_PLAN.md), tracked by #139, #140, #141. Reference Lite changes only the public example; it does not bump the public contract revision or create the SUB implementation branch.
 
