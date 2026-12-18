@@ -98,6 +98,54 @@ def extract_roi(image: NDArray[np.generic], bounds: RoiBounds) -> NDArray[np.gen
     return image[bounds.y : bounds.bottom, bounds.x : bounds.right]
 
 
+def _uint16_roi(
+    region: NDArray[np.generic],
+    bounds: RoiBounds,
+    bins: int,
+    histogram_range: tuple[float, float] | None,
+) -> RoiAnalysisResult | None:
+    """Use exact native code counts and rebin only the display histogram.
+
+    Limit to zero-based integral, equally grouped native ranges. If samples
+    exceed the declared range, preserve the established generic-path behavior.
+    """
+    if region.dtype != np.uint16 or bins < 2:
+        return None
+    lower, upper = histogram_range if histogram_range is not None else (0.0, 65536.0)
+    if lower != 0 or not 2 <= upper <= 65536 or upper != int(upper):
+        return None
+    code_count = int(upper)
+    if code_count % bins:
+        return None
+    channels = (region,) if region.ndim == 2 else tuple(np.moveaxis(region, -1, 0))
+    exact_counts: list[NDArray[np.int64]] = []
+    for channel in channels:
+        cancellation_checkpoint()
+        counts = np.bincount(channel.ravel(), minlength=code_count).astype(np.int64, copy=False)
+        cancellation_checkpoint()
+        if len(counts) != code_count:
+            return None
+        exact_counts.append(counts)
+    edges = np.arange(code_count + 1, dtype=np.float64)
+    channel_statistics = tuple(statistics_from_histogram(counts, edges) for counts in exact_counts)
+    overall = statistics_from_histogram(np.sum(exact_counts, axis=0, dtype=np.int64), edges)
+    group = code_count // bins
+    display_counts = tuple(
+        values.reshape(bins, group).sum(axis=1, dtype=np.int64) for values in exact_counts
+    )
+    names = ("Gray",) if region.ndim == 2 else ("R", "G", "B", "A")[: len(channels)]
+    cancellation_checkpoint()
+    return RoiAnalysisResult(
+        bounds=bounds,
+        pixel_count=bounds.width * bounds.height,
+        overall=overall,
+        channel_statistics=channel_statistics,
+        channel_names=names,
+        histogram=HistogramResult(display_counts, edges[::group].copy(), names),
+        channel_sample_counts=tuple(int(channel.size) for channel in channels),
+    )
+
+
 def analyze_roi(
     image: NDArray[np.generic],
     bounds: RoiBounds,
@@ -108,6 +156,9 @@ def analyze_roi(
 
     cancellation_checkpoint()
     region = extract_roi(image, bounds)
+    optimized = _uint16_roi(region, bounds, bins, histogram_range)
+    if optimized is not None:
+        return optimized
     result_histogram = histogram(region, bins, histogram_range)
     cancellation_checkpoint()
     channels = (region,) if region.ndim == 2 else tuple(np.moveaxis(region, -1, 0))

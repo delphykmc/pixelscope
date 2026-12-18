@@ -1,5 +1,16 @@
 # PixelScope current state
 
+### 2026-12-18 Issue #255 analysis performance candidate (unmerged)
+
+A bounded, decoded-source-independent ROI result cache for verified ordinary
+images and an exact uint16 native-code histogram fast path are proposed.
+The [execution record](exec-plans/active/issue-255-core-analysis-performance.md)
+contains the Linux numeric measurements, bounded GUI observations/timeouts and
+owner Windows/network validation commands. No merge or Windows acceptance is
+claimed; unrelated RAW/YUV, Line Profile and progressive batch scheduling
+remain unchanged.
+
+
 ### 2026-11-24 Core v0.2.1 guide and screenshot acceptance
 
 PR #252 corrects the released v0.2.0 User Guide and sets the canonical Core

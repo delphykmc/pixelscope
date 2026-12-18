@@ -70,6 +70,7 @@ from pixelscope.core.review_analysis import (
 )
 from pixelscope.core.review_analysis_sources import native_profile_signature, snapshot_source
 from pixelscope.core.roi import RoiAnalysisResult, RoiBounds, analyze_roi
+from pixelscope.core.roi_result_cache import RoiResultCache, verified_roi_cache_key
 from pixelscope.core.source_presentation import contextual_display_label
 from pixelscope.core.statistics import ImageStatistics
 from pixelscope.ui.design_tokens import TOKENS, channel_button_style
@@ -209,6 +210,7 @@ class ComparisonAnalysisPanel(QWidget):
         self._analysis_source_keys: dict[str, str] = {}
         self._histogram_specs: list[tuple[int, tuple[float, float] | None]] = []
         self.last_results: tuple[RoiAnalysisResult, ...] = ()
+        self.roi_result_cache = RoiResultCache()
         self._pivot: StatisticsPivot | None = None
         self._pool = analysis_thread_pool()
         self._refresh_timer = QTimer(self)
@@ -923,6 +925,12 @@ class ComparisonAnalysisPanel(QWidget):
                 self._worker = None
             self.refresh()
 
+    def _cached_roi_result(self, document: ImageDocument, key: tuple[object, ...]) -> object:
+        verified_key = verified_roi_cache_key(document, key)
+        if verified_key is not None:
+            return self.roi_result_cache.get(verified_key)
+        return document.statistics_cache.get(key)
+
     def refresh_default(self) -> None:
         if self._histogram_resources_disposed:
             return
@@ -986,7 +994,7 @@ class ComparisonAnalysisPanel(QWidget):
             )
         ]
         cached_results = [
-            document.statistics_cache.get(key)
+            self._cached_roi_result(document, key)
             for document, key in zip(documents, cache_keys, strict=True)
         ]
         typed_cached = tuple(
@@ -1070,9 +1078,17 @@ class ComparisonAnalysisPanel(QWidget):
             isinstance(item, RoiAnalysisResult) for item in result
         ):
             return
+        if signature != self._analysis_request_signature(
+            self._documents, self._bounds, histogram_specs
+        ):
+            return
         typed_result = tuple(result)
         for document, key, item in zip(self._documents, cache_keys, typed_result, strict=True):
-            document.statistics_cache[key] = item
+            verified_key = verified_roi_cache_key(document, key)
+            if verified_key is not None:
+                self.roi_result_cache.put(verified_key, item)
+            else:
+                document.statistics_cache[key] = item
         self.last_results = typed_result
         self._completed_signature = signature
         self._render(typed_result, histogram_specs)
@@ -1900,6 +1916,7 @@ class ComparisonAnalysisPanel(QWidget):
         if self._histogram_resources_disposed:
             return
         self._histogram_resources_disposed = True
+        self.roi_result_cache.clear()
 
         for plot, callback in zip(
             tuple(self.plots),
