@@ -121,3 +121,79 @@ Still open: full I/O/GUI lag diagnostic allowlist, partial loads/errors and
 analysis edge cases, per-source in-flight results, Pivot updates and complete
 overlay/layout-only diffing, real Ctrl-drag/point integration and Memo
 network-path audit, and native Windows/SMB acceptance.
+
+## W04 third slice: resident multi-view interaction
+
+Two actual synthetic uint16 PNGs (12-bit-range and 16-bit-range samples)
+are decoded and both first-frame paint notifications observed in the
+production-composed MainWindow. Actual Qt viewport press/move/release
+events reproduce the missing ROI commit when Ctrl is released before the
+mouse button. Latch the gesture at drag start and clear at finish. The
+candidate also commits a new ROI in the other tile while the first ROI's
+Stat worker is held, receives a Qt timer turn, zooms, pans, and samples
+both native pixel values before releasing the worker. It publishes only
+the latest ROI, reuses the cached result on revisit, and repeats Single/
+Multi transitions without decode or Stat calls or GUI source metadata
+probes. Repeated cursor moves on the already active tile no longer
+rebuild action state.
+
+Memo capture stages the lexical loaded path without a filesystem probe;
+the worker resolves the canonical path, hashes, verifies and freshly
+decodes native content, then checks resolution again before commit.
+The GUI fences exact retained document identity, generation and lexical
+path. Cache-only Statistics publication emits a separate notification
+queued to Memo, without changing analysis-worker terminal semantics.
+A two-source warm ROI Memo test verifies worker-only source resolution,
+captured native Statistics and both crops. Historical source reopen,
+explicit registration and preload canonical-path checks are outside this
+slice; Memo attestation still intentionally performs source I/O.
+
+### Resident workspace diagnostic
+
+`scripts/issue257_resident_benchmark.py` generates two seeded synthetic
+PNGs per bit range and measures first paint/analysis, new and warm
+200 x 200 ROI, and repeated Single/Multi transitions in the full
+workspace. It emits only allowlisted scalar timing, completion, counter
+and timeout fields on stdout; fixture paths and runtime metadata are not
+part of that output. Use `--fixture-parent` to generate disposable synthetic
+fixtures on an authorized drive. Event gap measures intervals between 5 ms
+Qt timer callbacks, not OS input latency or an absolute event-loop lag
+percentile. ROI actions in the benchmark invoke the MainWindow committed
+ROI handler; the separate regression exercises real Qt input events.
+
+Synthetic FHD, eight ROI operations per phase and sixteen layout changes
+per bit range; compare #256 merged tree
+`934d1ad6ae487beaa23765d42150e9a708290c6a` against the stacked candidate.
+Settled p50/p95 in ms:
+
+| Phase | 12-bit-range baseline | 12-bit-range candidate | 16-bit baseline | 16-bit candidate |
+| --- | --- | --- | --- | --- |
+| New ROI | 200.923/208.670 | 35.469/39.277 | 213.074/234.568 | 31.942/45.820 |
+| Warm ROI | 196.050/205.724 | 23.220/28.929 | 194.559/202.239 | 22.226/24.385 |
+| Layout | 21.601/29.576 | 17.937/41.647 | 17.073/25.108 | 14.116/17.146 |
+
+Both runs completed every phase, two initial decodes per bit range,
+zero further decodes, sixteen new ROI Stat calls, zero warm ROI/layout
+Stat calls, and no eviction. Each had 18 cache entries, 16 hits and
+18 misses per bit range. First-load and layout tail timing varied;
+12-bit layout candidate p95 regressed in this run, so no definitive
+layout or SMB improvement is claimed.
+
+Local normal-GC Linux targeted UI: 129 passed, 277 existing/non-pinned
+environment warnings. Summary allowlist and W09b guards/workflow unit
+run: 16 passed, one environment warning. Baseline gesture commit failed
+the actual viewport test; candidate passed. Owner Windows native
+interaction, FHD/UHD/network-drive comparison, full suite and review
+remain mandatory before merge.
+
+Windows (PowerShell, from candidate checkout):
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+.\.venv\Scripts\python.exe -m pytest -q tests/ui/test_issue257_resident_interaction.py
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size fhd --repeats 8
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size uhd --repeats 8 --fixture-parent "X:\authorized-test-folder"
+```
+Use only an approved writable fixture directory, never production data.
+Share only approved scalar summary if permitted; stdout is the summary,
+stderr may contain application messages. No private paths or owner
+measurements are posted externally.

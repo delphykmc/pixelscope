@@ -212,6 +212,7 @@ class ComparisonAnalysisPanel(QWidget):
     )
     scope_changed = Signal()
     analysis_settled = Signal()
+    cached_analysis_presented = Signal()
     roi_apply_requested = Signal(object)
     roi_clear_requested = Signal()
 
@@ -1048,6 +1049,7 @@ class ComparisonAnalysisPanel(QWidget):
             self.last_results = typed_cached
             self._completed_signature = signature
             self._render(typed_cached, histogram_specs)
+            self.cached_analysis_presented.emit()
             return
 
         if not self._await_analysis_worker_slot():

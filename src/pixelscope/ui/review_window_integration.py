@@ -216,6 +216,11 @@ class NamedReviewCoordinator:
         window.memo_roi_cancelled.connect(self._roi_cancelled)
         window.memo_sources_changed.connect(self._sources_changed)
         window.comparison_analysis_panel.analysis_settled.connect(self._resume_statistics)
+        # Cache publication has no worker terminal event. Queue the notification
+        # so explicit flush/restore callers are not reentered during rendering.
+        window.comparison_analysis_panel.cached_analysis_presented.connect(
+            self._resume_statistics, Qt.ConnectionType.QueuedConnection
+        )
         self.panel.include_statistics.toggled.connect(self._statistics_toggled)  # type: ignore[attr-defined]
         self._update_recording_availability()
         # Memo is an optional View dock, not a second workspace layout mode.

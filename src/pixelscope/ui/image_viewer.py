@@ -123,6 +123,7 @@ class RoiViewBox(pg.ViewBox):  # type: ignore[misc]
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.interaction_mode = "cursor"
+        self._drag_gesture: str | None = None
         self.preserve_scale_on_resize = True
 
     def resizeEvent(self, event: QGraphicsSceneResizeEvent) -> None:  # noqa: N802
@@ -171,7 +172,12 @@ class RoiViewBox(pg.ViewBox):  # type: ignore[misc]
     def mouseDragEvent(self, event: Any, axis: int | None = None) -> None:  # noqa: N802
         if event.isStart():
             self.user_navigation_started.emit()
-        gesture = self.gesture_for_modifiers(event.modifiers())
+            self._drag_gesture = self.gesture_for_modifiers(event.modifiers())
+        # The gesture belongs to the drag, not to each individual move/release.
+        # Releasing Ctrl/Shift before the mouse button must still commit it.
+        gesture = self._drag_gesture
+        if event.isFinish():
+            self._drag_gesture = None
         if event.button() == Qt.MouseButton.LeftButton and gesture == "roi":
             start = self.mapSceneToView(event.buttonDownScenePos())
             end = self.mapSceneToView(event.scenePos())

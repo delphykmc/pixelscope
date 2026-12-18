@@ -3907,7 +3907,8 @@ class MainWindow(QMainWindow):
         if document is None:
             return
         self._set_pixel_status(self._pixel_status_text(x, y, [value], [document]))
-        self._set_active_document(document)
+        if self._active_document_id != document.document_id:
+            self._set_active_document(document)
 
     def _inspect_multi_pixel(self, document: object, x: int, y: int, value: object) -> None:
         if isinstance(document, ImageDocument):
@@ -3923,7 +3924,8 @@ class MainWindow(QMainWindow):
                 if viewer.document is not None
             ]
             self._set_pixel_status(self._pixel_status_text(x, y, values, documents))
-            self._set_active_document(document)
+            if self._active_document_id != document.document_id:
+                self._set_active_document(document)
 
     @staticmethod
     def _apply_difference_mapping(
