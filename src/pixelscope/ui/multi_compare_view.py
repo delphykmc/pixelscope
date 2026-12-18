@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QGridLayout, QWidget
 
 from pixelscope.core.image_document import ImageDocument
 from pixelscope.core.line_profile import LineSelection
-from pixelscope.core.roi import RoiBounds
+from pixelscope.core.roi import RoiBounds, roi_fits_shape
 from pixelscope.ui.image_viewer import ImageViewer
 
 
@@ -267,6 +267,11 @@ class MultiCompareView(QWidget):
         ):
             self.fit_images()
             self._finish_layout_refit()
+        elif requires_refit and any(document.preview is not None for document in documents):
+            # Ready tiles are usable while a peer is loading. Do not keep
+            # synchronized navigation suspended until the last read returns,
+            # or refit the user's chosen view when that read completes.
+            self._finish_layout_refit()
         elif not documents or all(
             document.loading_state not in ("pending", "loading") for document in documents
         ):
@@ -324,6 +329,59 @@ class MultiCompareView(QWidget):
     def set_shared_roi(self, bounds: RoiBounds | None) -> None:
         for viewer in self.visible_viewers:
             viewer.set_roi_bounds(bounds)
+
+    def publish_pending_document(
+        self,
+        document: ImageDocument,
+        roi: RoiBounds | None,
+        line: LineSelection | None,
+    ) -> bool:
+        """Bind one completed foreground tile without rebuilding the page."""
+        viewer = next(
+            (
+                candidate
+                for candidate in self.visible_viewers
+                if not candidate.isHidden()
+                and candidate.presented_document is not None
+                and candidate.presented_document.document_id == document.document_id
+            ),
+            None,
+        )
+        if viewer is None or document.preview is None:
+            return False
+        anchor = next(
+            (
+                candidate
+                for candidate in self.occupied_viewers
+                if candidate is not viewer and candidate.document is candidate.presented_document
+            ),
+            None,
+        )
+        was_syncing = self._syncing_range
+        self._syncing_range = True
+        try:
+            viewer.set_document(document, fit=viewer.document is not viewer.presented_document)
+            viewer.set_roi_bounds(
+                roi if roi is None or roi_fits_shape(document.reference_shape, roi) else None
+            )
+            viewer.set_line_selection(line)
+            if self.sync_enabled and anchor is not None:
+                percent = anchor.measure_physical_zoom().percent
+                x_range, y_range = anchor.view_box.viewRange()
+                if percent is not None:
+                    viewer.set_physical_zoom(percent, (sum(x_range) / 2, sum(y_range) / 2))
+            if self._layout_refit_active:
+                self._finish_layout_refit()
+        finally:
+            self._syncing_range = was_syncing
+        if (
+            self._active_viewer is None
+            or self._active_viewer.document is None
+            or self._active_viewer.document is not self._active_viewer.presented_document
+        ):
+            self._activate_viewer(viewer)
+        self._sync_primary_control_visibility(self.isVisible())
+        return True
 
     def refresh_document(self, document: ImageDocument) -> bool:
         """Upload a changed preview only to the tile currently displaying it."""

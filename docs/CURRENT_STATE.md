@@ -1,5 +1,14 @@
 # PixelScope current state
 
+### 2026-12-18 Issue #257 interactive performance (candidate)
+
+The [active plan](exec-plans/active/issue-257-interactive-performance.md) tracks
+independent ready-tile publication, cache-first ROI scheduling and GUI
+responsiveness. The initial synthetic gated-I/O regression reproduces a
+foreground batch paint delay and the candidate publishes early ready tiles.
+The final analysis batch policy remains unchanged in this slice; Windows native
+validation and later scheduling/rendering work are pending.
+
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 
 A bounded, decoded-source-independent ROI result cache for verified ordinary

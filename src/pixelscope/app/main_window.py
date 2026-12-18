@@ -1570,10 +1570,38 @@ class MainWindow(QMainWindow):
                     "gui_event_loop_next_turn", document_id=document_id, once=True
                 ),
             )
+        elif target_id in {
+            document.document_id for document in self.current_comparison_documents()
+        }:
+            # Publication of a decoded image does not need the other reads or
+            # the comparison analysis transaction to complete.
+            self._publish_pending_foreground_view(result)
         self._evict_resident_documents()
-        self.structured_status.task.setText("Ready")
+        self.structured_status.task.setText(
+            "Ready" if self._selected_load_batch_complete() else "Loading…"
+        )
         self.statusBar().showMessage(f"Loaded {result.display_name}", 2500)
         self._notify_named_review_terminal()
+
+    def _publish_pending_foreground_view(self, document: ImageDocument) -> None:
+        """Publish only the matching visible placeholder; keep batch analysis fenced."""
+        if self._channel_split_active:
+            return
+        if self.central_stack.currentWidget() is self.multi_compare_view:
+            self.multi_compare_view.publish_pending_document(
+                document, self._shared_roi, self._shared_line
+            )
+        elif self.central_stack.currentWidget() is self.viewer:
+            presented = self.viewer.presented_document
+            if presented is None or presented.document_id != document.document_id:
+                return
+            self.viewer.set_document(document, fit=False)
+            roi = self._shared_roi
+            self.viewer.set_roi_bounds(
+                roi if roi is None or roi_fits_shape(document.reference_shape, roi) else None
+            )
+            self.viewer.set_line_selection(self._shared_line)
+            self._set_active_document(document)
 
     def _load_failed(
         self,
