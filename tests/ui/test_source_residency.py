@@ -327,3 +327,38 @@ def test_document_removal_drops_residency_accounting(qtbot: object, tmp_path: Pa
     assert document.document_id not in window.documents
     assert window.residency_manager.used_bytes == 0
     assert window.residency_manager.resident_count == 0
+
+
+def test_verified_roi_result_reused_after_residency_eviction(qtbot, tmp_path):
+    paths = [tmp_path / f"frame-{index}.png" for index in range(3)]
+    for index, path in enumerate(paths):
+        assert cv2.imwrite(str(path), np.full((8, 10, 3), index + 300, dtype=np.uint16))
+    window = _window(qtbot, source_budget=8 * 10 * 3 * 2)
+    ids = window._register_inputs(
+        tuple(ImageInput(path) for path in paths), resolve_raw_profiles=False
+    )
+    panel = window.comparison_analysis_panel
+
+    def select(index):
+        window._select_document_ids([ids[index]])
+        qtbot.waitUntil(
+            lambda: (
+                window.documents[ids[index]].source is not None
+                and panel._worker is None
+                and not panel._refresh_timer.isActive()
+                and bool(panel.last_results)
+                and panel._completed_signature == panel._request_signature
+                and panel._documents[0].document_id == ids[index]
+            ),
+            timeout=5000,
+        )
+        return panel.last_results[0]
+
+    first = select(0)
+    select(1)
+    select(2)
+    assert window.documents[ids[0]].source is None
+    assert select(0) is first
+    assert panel.roi_result_cache.diagnostics.hits >= 1
+    window._mark_document_for_reload(ids[0])
+    assert select(0) is not first

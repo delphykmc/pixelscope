@@ -55,3 +55,40 @@ def test_roi_analysis_rgb_has_per_channel_statistics() -> None:
         30.0,
     ]
     assert result.overall.mean == 20.0
+
+
+@pytest.mark.parametrize("upper", [4096, 65536])
+@pytest.mark.parametrize("bins", [256, 1024, 4096])
+@pytest.mark.parametrize("channels", [1, 3, 4])
+def test_uint16_exact_stats_and_display_histogram(upper, bins, channels):
+    from pixelscope.core.statistics import image_statistics
+
+    rng = np.random.default_rng(255)
+    shape = (17, 23) if channels == 1 else (17, 23, channels)
+    image = rng.integers(0, upper, shape, dtype=np.uint16)
+    image[3, 5] = upper - 1
+    bounds = RoiBounds(3, 2, 15, 11)
+    region = extract_roi(image, bounds)
+    result = analyze_roi(image, bounds, bins, (0.0, float(upper)))
+    channel_images = (region,) if channels == 1 else tuple(np.moveaxis(region, -1, 0))
+    for actual, samples in zip(
+        (*result.channel_statistics, result.overall), (*channel_images, region), strict=True
+    ):
+        expected = image_statistics(samples)
+        assert actual.minimum == expected.minimum
+        assert actual.maximum == expected.maximum
+        assert actual.mean == pytest.approx(expected.mean, rel=1e-12)
+        assert actual.standard_deviation == pytest.approx(expected.standard_deviation, rel=1e-12)
+        assert actual.percentiles == pytest.approx(expected.percentiles, abs=1e-10)
+    for samples, counts in zip(channel_images, result.histogram.counts, strict=True):
+        reference, edges = np.histogram(samples, bins=bins, range=(0, upper))
+        np.testing.assert_array_equal(counts, reference)
+        np.testing.assert_array_equal(result.histogram.edges, edges)
+
+
+def test_uint16_constant_high_code():
+    image = np.full((3, 7, 3), 65535, dtype=np.uint16)
+    result = analyze_roi(image, RoiBounds(0, 0, 7, 3), 4096)
+    assert result.overall.standard_deviation == 0
+    assert result.overall.percentiles == {1.0: 65535.0, 50.0: 65535.0, 99.0: 65535.0}
+    assert result.histogram.counts[0][-1] == 21

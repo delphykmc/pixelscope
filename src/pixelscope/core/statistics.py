@@ -69,9 +69,9 @@ def statistics_from_histogram(
 
     values = edges[:-1]
     occupied = np.flatnonzero(counts)
-    weighted_sum = float(np.dot(values, counts))
+    weighted_sum = float(np.sum(values * counts, dtype=np.float64))
     mean = weighted_sum / sample_count
-    variance = float(np.dot(np.square(values - mean), counts)) / sample_count
+    variance = float(np.sum(np.square(values - mean) * counts, dtype=np.float64)) / sample_count
     cumulative = np.cumsum(counts, dtype=np.int64)
 
     def order_value(position: int) -> float:

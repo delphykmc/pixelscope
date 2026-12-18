@@ -1,5 +1,17 @@
 # PixelScope current state
 
+### 2026-12-18 Issue #255 Core analysis performance (PR #256)
+
+A bounded, decoded-source-independent ROI result cache for verified ordinary
+images and an exact uint16 native-code histogram fast path are implemented.
+The [execution record](exec-plans/active/issue-255-core-analysis-performance.md)
+contains synthetic Linux evidence and owner Windows validation commands.
+Owner reports the numeric/GUI diagnostics and full Windows pytest passed
+(one pre-existing intentional duplicate ZIP member warning). Final review
+found no code blocker. Actual production SMB acceptance is not inferred.
+RAW/YUV, Line Profile, progressive per-source analysis scheduling, public
+contract revision and frozen Handoff remain unchanged.
+
 ### 2026-12-02 Core/Enterprise operating policy agreement
 
 Issue #253 establishes independent Enterprise ownership and freezes the temporary
