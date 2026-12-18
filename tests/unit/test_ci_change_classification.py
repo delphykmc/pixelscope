@@ -195,14 +195,18 @@ def test_extension_contract_selection_covers_whole_tree_guards_and_policy() -> N
         "tests/conformance/test_iqa_provider_runner.py",
         "tests/unit/test_issue121_iqa_reference_architecture.py",
         "tests/new_suite/test_new_module.py",
+        "src/pixelscope_enterprise",
+        "tests/enterprise",
+        "docs/enterprise",
         "docs/enterprise/new.md",
+        "enterprise",
         "enterprise/new.py",
         "requirements/runtime.txt",
         "scripts/ci_test_groups.py",
     ):
-        assert _groups(path)["extension_contract"], path
-
-    assert _groups("enterprise/new.py")["any_validation"]
+        groups = _groups(path)
+        assert groups["extension_contract"], path
+        assert groups["any_validation"], path
     assert not _groups("docs/QUALITY.md")["extension_contract"]
     assert not _groups("packaging/pixelscope.spec")["extension_contract"]
     assert not _groups()["extension_contract"]
