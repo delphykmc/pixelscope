@@ -79,3 +79,48 @@ revisit Stat calls, decode calls, cache hits and gui_phase_ms (layout/viewer
 bind/analysis/line/residency checkpoints). Report incomplete state as-is.
 Use focused tests and the owner-local full normal-GC suite before merge.
 Optional progressive scheduling is deferred pending Windows measurements.
+
+### Scalar summary and diagnostic event-loop follow-up
+
+Add `--summary` to the same commands to print a fixed allowlist of scalar
+fields instead of JSON. For example, after updating the PR branch:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\issue255_benchmark.py --mode numeric --summary 2> numeric-local.log
+.\.venv\Scripts\python.exe scripts\issue255_benchmark.py --mode gui --summary --pairs 7 --budget-mib 32 --switches 4 2> gui-local.log
+.\.venv\Scripts\python.exe scripts\issue255_benchmark.py --mode gui --summary --fixture-parent X:\test 2> gui-network-local.log
+```
+
+Only stdout is the allowlisted report; keep stderr logs local (application/Qt
+warnings may contain paths). No revision, environment/version, file or image
+data, exception text or arbitrary phase name is printed in the summary.
+The default JSON mode retains its previous fields and adds max latency,
+per-call timings, switch count and structured timeout state. Summary
+`decode_sum`/`stat_sum` are sums of worker times per completed selection, not
+wall-clock times; `decode_call`/`stat_call` give individual worker-call latency
+distributions. A completed selection with no calls has a zero sum and no
+per-call samples (NA). Timeout attempt counters are separate from completed
+samples. PASS means the stage completed, not numerical parity or performance
+acceptance. Check `timeout`, completed counts, cache behavior and numeric
+correctness independently; the original exit-status behavior is unchanged.
+
+Synthetic Linux follow-up (normal GC, newer Qt): the previous
+processEvents/QTest.qWait polling reproduced a selected source stuck loading
+after both decode calls completed, with zero registered and physical foreground
+workers, zero stale drops, and zero analysis calls for the timed-out attempt.
+The same diagnostic predicate and 30-second deadline were retained, but
+waiting now services queued events through a Qt event loop with a 5 ms
+timer, without manual processEvents pumping inside the wait. An exploratory
+7-pair candidate run completed 7/6/4 stages, with 12 revisit decodes, zero
+revisit Stat calls and 12 cache hits. Subsequent revised-harness baseline
+7-pair/32 MiB and candidate 44-pair/256 MiB runs both completed. The candidate
+evicted all 12 initial sources, had 88 initial decodes/Stat calls, 12 revisit
+decodes, zero revisit Stat calls, 12 cache hits, and zero layout decodes/Stat
+calls across 10 switches. Baseline had 12 revisit Stat calls. These are
+synthetic observations only: the changed waiting method implicates harness
+event-loop sensitivity but does not establish why the earlier production
+callback was lost, exclude an intermittent Qt lifecycle issue, or establish
+Windows/SMB acceptance. No production loader, worker or cache behavior was
+changed by this follow-up. Newer Qt disconnect warnings remain visible on
+stderr. Re-run both baseline and candidate with the revised harness on
+Windows before judging completion or comparing settled latencies.

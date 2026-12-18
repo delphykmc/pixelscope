@@ -17,6 +17,7 @@ import threading
 import time
 import tracemalloc
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
@@ -25,12 +26,126 @@ def summary(values):
     import numpy as np
 
     if not values:
-        return {"count": 0, "p50_ms": None, "p95_ms": None}
+        return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
     return {
         "count": len(values),
         "p50_ms": float(np.percentile(values, 50)),
         "p95_ms": float(np.percentile(values, 95)),
+        "max_ms": float(max(values)),
     }
+
+
+class SelectionTimeout(TimeoutError):
+    def __init__(self, state):
+        self.state = state
+        super().__init__(f"selection did not settle: {state}")
+
+
+def format_summary(result):
+    """Render only explicitly allowed fields; never echo arbitrary diagnostic text."""
+    lines = []
+
+    def scalar(value):
+        if value is None:
+            return "NA"
+        if isinstance(value, bool):
+            return "yes" if value else "no"
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, float):
+            return f"{value:.4f}"
+        return "NA"
+
+    def fields(data, names):
+        return " ".join(f"{name}={scalar(data.get(name))}" for name in names)
+
+    def latency(data):
+        return fields(data, ("count", "p50_ms", "p95_ms", "max_ms"))
+
+    if "numeric" in result:
+        for upper, bits in (("4096", 12), ("65536", 16)):
+            row = result["numeric"][upper]
+            lines.append(f"numeric {bits}-bit: {latency(row)}")
+            lines.append("  " + fields(row, ("tracemalloc_peak_bytes",)))
+    if "gui" in result:
+        gui_result = result["gui"]
+        lines.append("GUI completion: " + ("PASS" if gui_result["complete"] else "FAIL"))
+        lines.append(
+            fields(
+                gui_result,
+                (
+                    "pairs",
+                    "source_budget_mib",
+                    "preload_enabled",
+                    "evicted_first_12_before_revisit",
+                ),
+            )
+        )
+        expected = (gui_result["pairs"], min(6, gui_result["pairs"]), gui_result["switches"])
+        for group, target in zip(("first", "revisit", "layout"), expected, strict=True):
+            rows = gui_result[group]
+            status = "PASS" if len(rows) == target else ("INCOMPLETE" if rows else "NOT_RUN")
+            failure = gui_result.get("failure")
+            if failure and failure.get("phase") == group:
+                status = "TIMEOUT"
+            lines.append(f"{group}: {status} completed={len(rows)}/{target}")
+            for key, label in (
+                ("handler_ms", "handler"),
+                ("settled_ms", "settled"),
+                ("decode_worker_ms", "decode_sum"),
+                ("stat_worker_ms", "stat_sum"),
+            ):
+                lines.append(f"  {label}: {latency(summary([row[key] for row in rows]))}")
+            for key, label in (("decode_ms", "decode_call"), ("stat_ms", "stat_call")):
+                samples = [value for row in rows for value in row[key]]
+                lines.append(f"  {label}: {latency(summary(samples))}")
+            lines.append(
+                "  " + fields(gui_result["summary"][group], ("decode_calls", "stat_calls"))
+            )
+        cache = gui_result.get("cache")
+        lines.append(
+            "cache: "
+            + (
+                fields(cache, ("entries", "used_bytes", "hits", "misses", "evictions"))
+                if cache is not None
+                else "NA"
+            )
+        )
+        failure = gui_result.get("failure")
+        if failure:
+            phase = failure.get("phase")
+            phase = phase if phase in ("first", "revisit", "layout") else "unknown"
+            lines.append(f"timeout=yes phase={phase}")
+            state = failure.get("state", {})
+            lines.append(
+                "  "
+                + fields(
+                    state,
+                    (
+                        "expected_count",
+                        "selected_match",
+                        "ready_count",
+                        "loading_count",
+                        "pending_count",
+                        "error_count",
+                        "workers",
+                        "pool_active",
+                        "missing_without_worker",
+                        "stale_drops",
+                        "analysis_worker",
+                        "timer",
+                        "signature",
+                        "panel_match",
+                        "panel_count",
+                        "results",
+                        "decode_completed",
+                        "stat_completed",
+                    ),
+                )
+            )
+        else:
+            lines.append("timeout=no")
+    return "\n".join(lines)
 
 
 def numeric(repeats):
@@ -67,8 +182,7 @@ def numeric(repeats):
 def gui(parent, pairs, budget_mib, switches):
     import cv2
     import numpy as np
-    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-    from PySide6.QtTest import QTest
+    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QSettings, QTimer
 
     from pixelscope.app.bootstrap import compose_main_window_presentation, create_application
     from pixelscope.app.main_window import MainWindow
@@ -148,10 +262,9 @@ def gui(parent, pairs, budget_mib, switches):
                 )
                 assert len(ids) == len(paths)
 
-                def wait_idle(expected):
+                def wait_idle(expected, a, d):
                     deadline = time.monotonic() + 30
                     while True:
-                        app.processEvents()
                         if (
                             not window._workers
                             and all(window.documents[key].source is not None for key in expected)
@@ -175,8 +288,40 @@ def gui(parent, pairs, budget_mib, switches):
                                 "panel_count": len(panel._documents),
                                 "results": len(panel.last_results),
                             }
-                            raise TimeoutError(f"selection did not settle: {state}")
-                        QTest.qWait(1)
+                            targets = set(window._load_worker_targets.values())
+                            documents = [window.documents[k] for k in expected]
+                            state.update(
+                                {
+                                    "expected_count": len(expected),
+                                    "selected_match": {
+                                        doc.document_id for doc in window.selected_documents
+                                    }
+                                    == set(expected),
+                                    "ready_count": sum(doc.source is not None for doc in documents),
+                                    "loading_count": state["loads"].count("loading"),
+                                    "pending_count": state["loads"].count("pending"),
+                                    "error_count": state["loads"].count("error"),
+                                    "pool_active": window._load_pool.activeThreadCount(),
+                                    "missing_without_worker": sum(
+                                        doc.source is None and doc.document_id not in targets
+                                        for doc in documents
+                                    ),
+                                    "stale_drops": (
+                                        window.runtime_diagnostics_snapshot().normal_load_stale_drop_count
+                                    ),
+                                    "panel_match": {doc.document_id for doc in panel._documents}
+                                    == set(expected),
+                                    "decode_completed": len(decode_calls) - d,
+                                    "stat_completed": len(analysis_calls) - a,
+                                }
+                            )
+                            raise SelectionTimeout(state)
+                        # Let queued worker results and DeferredDelete events run in
+                        # a Qt event loop instead of manually pumping processEvents.
+                        # Keep the same deadline and settle predicate.
+                        loop = QEventLoop()
+                        QTimer.singleShot(5, loop.quit)
+                        loop.exec()
 
                 def measure(action, expected):
                     a, d = len(analysis_calls), len(decode_calls)
@@ -184,7 +329,7 @@ def gui(parent, pairs, budget_mib, switches):
                     start = time.perf_counter_ns()
                     action()
                     returned = time.perf_counter_ns()
-                    wait_idle(expected)
+                    wait_idle(expected, a, d)
                     phase_ms = {}
                     for stage, elapsed in phases:
                         phase_ms[stage] = phase_ms.get(stage, 0.0) + elapsed
@@ -194,8 +339,10 @@ def gui(parent, pairs, budget_mib, switches):
                         "settled_ms": (time.perf_counter_ns() - start) / 1e6,
                         "decode_calls": len(decode_calls) - d,
                         "decode_worker_ms": sum(decode_calls[d:]),
+                        "decode_ms": decode_calls[d:],
                         "stat_calls": len(analysis_calls) - a,
                         "stat_worker_ms": sum(analysis_calls[a:]),
+                        "stat_ms": analysis_calls[a:],
                     }
 
                 def pair(index):
@@ -221,13 +368,14 @@ def gui(parent, pairs, budget_mib, switches):
                     for index in range(switches):
                         mode = "Single View" if index % 2 == 0 else "Multi View"
                         layout.append(measure(lambda m=mode: window.set_layout_mode(m), current))
-                except TimeoutError as exc:
-                    failure = {"phase": phase, "message": str(exc)}
+                except SelectionTimeout as exc:
+                    failure = {"phase": phase, "message": str(exc), "state": exc.state}
 
                 result = {
                     "complete": failure is None,
                     "failure": failure,
                     "pairs": pairs,
+                    "switches": switches,
                     "source_budget_mib": budget_mib,
                     "preload_enabled": False,
                     "evicted_first_12_before_revisit": evicted_before_return,
@@ -272,6 +420,11 @@ def main():
     parser.add_argument("--budget-mib", type=int, default=256)
     parser.add_argument("--switches", type=int, default=10)
     parser.add_argument("--repeats", type=int, default=15)
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print allowlisted scalar results instead of JSON (stdout only).",
+    )
     args = parser.parse_args()
     if min(args.pairs, args.budget_mib, args.switches, args.repeats) <= 0:
         parser.error("counts and budget must be positive")
@@ -299,11 +452,21 @@ def main():
         "opencv": cv2.__version__,
         "automatic_gc": gc.isenabled(),
     }
-    if args.mode in ("numeric", "both"):
-        result["numeric"] = numeric(args.repeats)
-    if args.mode in ("gui", "both"):
-        result["gui"] = gui(args.fixture_parent, args.pairs, args.budget_mib, args.switches)
-    print(json.dumps(result, indent=2))
+
+    def run():
+        if args.mode in ("numeric", "both"):
+            result["numeric"] = numeric(args.repeats)
+        if args.mode in ("gui", "both"):
+            result["gui"] = gui(args.fixture_parent, args.pairs, args.budget_mib, args.switches)
+
+    if args.summary:
+        # Keep incidental application logging separate from shareable stdout.
+        with redirect_stdout(sys.stderr):
+            run()
+        print(format_summary(result))
+    else:
+        run()
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
