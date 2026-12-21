@@ -1647,9 +1647,7 @@ class MainWindow(QMainWindow):
         self._update_document_item(document)
         if self._selected_load_batch_complete():
             self._render_selection(preserve_view=True)
-        elif target_id in {
-            item.document_id for item in self.current_comparison_documents()
-        }:
+        elif target_id in {item.document_id for item in self.current_comparison_documents()}:
             self._publish_pending_foreground_view(document)
             self._set_comparison_statistics(
                 self.comparison_analysis_panel.region_scope.currentText()
@@ -3956,7 +3954,7 @@ class MainWindow(QMainWindow):
 
     def _inspect_pixel(self, x: int, y: int, value: object) -> None:
         document = self.viewer.document
-        if document is None:
+        if document is None or document is not self.viewer.presented_document:
             return
         self._set_pixel_status(self._pixel_status_text(x, y, [value], [document]))
         if self._active_document_id != document.document_id:
@@ -3965,16 +3963,14 @@ class MainWindow(QMainWindow):
     def _inspect_multi_pixel(self, document: object, x: int, y: int, value: object) -> None:
         if isinstance(document, ImageDocument):
             del value
-            values = [
-                self._reference_value_at(viewer.document, x, y)
-                for viewer in self.multi_compare_view.visible_viewers
-                if viewer.document is not None
-            ]
             documents = [
                 viewer.document
                 for viewer in self.multi_compare_view.visible_viewers
-                if viewer.document is not None
+                if viewer.document is not None and viewer.document is viewer.presented_document
             ]
+            if not any(current is document for current in documents):
+                return
+            values = [self._reference_value_at(current, x, y) for current in documents]
             self._set_pixel_status(self._pixel_status_text(x, y, values, documents))
             if self._active_document_id != document.document_id:
                 self._set_active_document(document)

@@ -7,7 +7,7 @@ from threading import Event, get_ident
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPointF, Qt, QTimer
 
 from pixelscope.app.bootstrap import compose_main_window_presentation
 from pixelscope.app.main_window import MainWindow
@@ -170,7 +170,10 @@ def test_mixed_shape_initial_fit_is_primary_not_completion_order(
         window.close()
 
 
-def test_partial_roi_waits_for_small_peer_and_never_exports_subset(qtbot, monkeypatch, tmp_path):
+@pytest.mark.parametrize("fits_late_peer", [True, False])
+def test_partial_roi_waits_for_small_peer_and_never_exports_subset(
+    qtbot, monkeypatch, tmp_path, fits_late_peer
+):
     paths = [tmp_path / f"roi-peer-{index}.png" for index in range(2)]
     for path, shape in zip(paths, [(256, 256), (64, 96)], strict=True):
         assert cv2.imwrite(str(path), np.full((*shape, 3), 300, dtype=np.uint16))
@@ -197,24 +200,35 @@ def test_partial_roi_waits_for_small_peer_and_never_exports_subset(qtbot, monkey
         window._select_document_ids(ids)
         qtbot.waitUntil(started.is_set)
         qtbot.waitUntil(lambda: window.documents[ids[0]].source is not None)
-        # A valid provisional ROI on the first tile is outside the late peer.
-        assert window._shared_roi_changed(RoiBounds(120, 120, 32, 32))
+        # The late smaller peer either validates or invalidates this ROI.
+        bounds = RoiBounds(10, 10, 32, 32) if fits_late_peer else RoiBounds(120, 120, 32, 32)
+        assert window._shared_roi_changed(bounds)
         assert window._shared_roi is not None
         assert panel._worker is None
         assert panel.get_current_analysis_token() is None
         assert not export.statistics_action.isEnabled()
         assert not export.histogram_action.isEnabled()
         assert "Waiting" in panel.status.text()
+        line_panel = window.line_profile_panel
+        assert line_panel._worker is None
+        line_panel._on_error(
+            "obsolete", None, 0, TaskError("obsolete", None, 0, "stale", "OSError", "")
+        )
+        assert "stale" not in line_panel.status.text()
         with pytest.raises(OSError, match="updating"):
             panel.export_csv(tmp_path / "partial.csv")
         release.set()
         qtbot.waitUntil(lambda: not window._workers, timeout=5000)
         qtbot.waitUntil(lambda: panel.get_current_analysis_token() is not None, timeout=5000)
-        assert window._shared_roi is None
+        expected = bounds if fits_late_peer else None
+        assert window._shared_roi == expected
         assert all(
-            v.current_roi_bounds() is None for v in window.multi_compare_view._ready_viewers()
+            v.current_roi_bounds() == expected for v in window.multi_compare_view._ready_viewers()
         )
         assert len(panel.last_results) == 2
+        assert panel.get_current_analysis_token().roi_ref == (
+            (bounds.x, bounds.y, bounds.width, bounds.height) if fits_late_peer else None
+        )
         assert export.statistics_action.isEnabled()
     finally:
         release.set()
@@ -231,11 +245,15 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
     window.show()
     window._load_pool.setMaxThreadCount(3)
     release, slow_started, fail_once = Event(), Event(), Event()
+    retry_started, retry_release, hold_failure = Event(), Event(), Event()
     fail_once.set()
     read = image_load_worker.read_image
 
     def gated_read(path):
         if path == paths[1] and fail_once.is_set():
+            if hold_failure.is_set():
+                retry_started.set()
+                assert retry_release.wait(15)
             raise OSError("synthetic decode failure")
         if path == paths[2]:
             slow_started.set()
@@ -255,9 +273,7 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
         qtbot.waitUntil(lambda: window.documents[ids[0]].source is not None)
         failed = window.documents[ids[1]]
         tile = next(
-            v
-            for v in window.multi_compare_view.visible_viewers
-            if v.presented_document is failed
+            v for v in window.multi_compare_view.visible_viewers if v.presented_document is failed
         )
         assert tile.document is None
         assert not tile._loading_timer.isActive()
@@ -298,15 +314,28 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
         # A reread may retain its previous preview while pending, but a
         # terminal failure must not retain old pixels or result authority.
         fail_once.set()
+        hold_failure.set()
         window._mark_document_for_reload(ids[1])
         window._render_selection(preserve_view=True)
+        qtbot.waitUntil(retry_started.is_set)
+        pending = window.documents[ids[1]]
+        tile = next(
+            v for v in window.multi_compare_view.visible_viewers if v.presented_document is pending
+        )
+        assert tile.document is current
+        old_roi, old_line = window._shared_roi, window._shared_line
+        points = (QPointF(10, 10), QPointF(30, 30))
+        # Scene fallback must not commit against old pixels after viewport
+        # input has rejected a pending replacement.
+        assert not tile._on_roi_dragged(points, True)
+        tile._on_line_dragged(points, True)
+        assert window._shared_roi == old_roi and window._shared_line == old_line
+        retry_release.set()
         qtbot.waitUntil(lambda: not window._workers, timeout=5000)
         failed = window.documents[ids[1]]
         assert failed.loading_state == "error"
         tile = next(
-            v
-            for v in window.multi_compare_view.visible_viewers
-            if v.presented_document is failed
+            v for v in window.multi_compare_view.visible_viewers if v.presented_document is failed
         )
         assert tile.document is None
         assert failed.generation == old_generation + 2
@@ -314,4 +343,5 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
         assert not export.statistics_action.isEnabled()
     finally:
         release.set()
+        retry_release.set()
         window.close()

@@ -231,7 +231,16 @@ class MultiCompareView(QWidget):
                 viewer.set_focus_control_visible(
                     document is not None and self._primary_controls_enabled and controls_realized
                 )
-                viewer.set_document(document, fit=not preserve_view)
+                newly_ready = (
+                    document is not None
+                    and document.preview is not None
+                    and viewer.presented_document is not None
+                    and viewer.presented_document.document_id == document.document_id
+                    and viewer.document is not viewer.presented_document
+                )
+                viewer.set_document(
+                    document, fit=not preserve_view or (newly_ready and not self.sync_enabled)
+                )
                 if document is None:
                     viewer.set_header("")
                 else:
@@ -250,16 +259,19 @@ class MultiCompareView(QWidget):
             self._setting_documents = False
         if updates_were_enabled:
             self.update()
+        ready = self._ready_viewers()
         active = next(
             (
                 viewer
-                for viewer in self.visible_viewers
+                for viewer in ready
                 if viewer.document is not None and viewer.document.document_id == previous_active_id
             ),
             None,
-        ) or next((viewer for viewer in self.visible_viewers if viewer.document), None)
+        ) or next(iter(ready), None)
         if active is not None:
             self._activate_viewer(active)
+        else:
+            self._active_viewer = None
         if anchor_range is not None:
             if preserved_percent is None:
                 self._apply_range(anchor_range)
@@ -390,12 +402,13 @@ class MultiCompareView(QWidget):
                 self._finish_layout_refit()
         finally:
             self._syncing_range = was_syncing
-        if document.preview is not None and (
-            self._active_viewer is None
-            or self._active_viewer.document is None
-            or self._active_viewer.document is not self._active_viewer.presented_document
-        ):
-            self._activate_viewer(viewer)
+        ready = self._ready_viewers()
+        if self._active_viewer not in ready:
+            active = viewer if viewer in ready else next(iter(ready), None)
+            if active is not None:
+                self._activate_viewer(active)
+            else:
+                self._active_viewer = None
         self._sync_primary_control_visibility(self.isVisible())
         return True
 
@@ -481,10 +494,8 @@ class MultiCompareView(QWidget):
         self._cancel_pending_initial_fit()
         if not self._review_restoring:
             self.cancel_review_restore()
-        anchor = self._active_viewer or next(
-            (viewer for viewer in self.visible_viewers if viewer.document is not None),
-            None,
-        )
+        ready = self._ready_viewers()
+        anchor = self._active_viewer if self._active_viewer in ready else next(iter(ready), None)
         if anchor is not None:
             anchor.zoom_by(factor)
 
@@ -674,9 +685,7 @@ class MultiCompareView(QWidget):
             with suppress(RuntimeError, TypeError):
                 viewer.view_box.user_navigation_started.disconnect(self.cancel_review_restore)
             with suppress(RuntimeError, TypeError):
-                viewer.view_box.user_navigation_started.disconnect(
-                    self._cancel_pending_initial_fit
-                )
+                viewer.view_box.user_navigation_started.disconnect(self._cancel_pending_initial_fit)
             viewer.shutdown()
 
     def _sync_primary_control_visibility(self, workspace_visible: bool) -> None:
@@ -690,11 +699,10 @@ class MultiCompareView(QWidget):
 
     def _on_cursor(self, viewer: ImageViewer, x: int, y: int, value: object) -> None:
         document = viewer.document
-        if document is None:
+        if document is None or document is not viewer.presented_document:
             return
-        for candidate in self.visible_viewers:
-            if candidate.document is not None:
-                candidate.show_cursor(x, y)
+        for candidate in self._ready_viewers():
+            candidate.show_cursor(x, y)
         self.cursor_moved.emit(document, x, y, value)
 
     def _sync_range(self, source: ImageViewer, ranges: Any) -> None:
@@ -715,26 +723,27 @@ class MultiCompareView(QWidget):
 
     def fit_roi(self, bounds: RoiBounds) -> None:
         """One owner transaction; fitting tiles must not replay range sync."""
+        ready = self._ready_viewers()
+        if ready:
+            self._cancel_pending_initial_fit()
         was_syncing = self._syncing_range
         self._syncing_range = True
         try:
-            for viewer in self.occupied_viewers:
+            for viewer in ready:
                 viewer.fit_roi(bounds)
-            if self.sync_enabled and self.occupied_viewers:
+            if self.sync_enabled and ready:
                 anchor = min(
-                    self.occupied_viewers,
+                    ready,
                     key=lambda viewer: viewer.measure_physical_zoom().percent or float("inf"),
                 )
                 self._apply_range(anchor.view_box.viewRange(), anchor)
                 # Edge clamping for a large tile can hide the ROI in a short
                 # follower. Constrain the shared center to their intersection.
                 half_width = min(
-                    (v.view_box.viewRange()[0][1] - v.view_box.viewRange()[0][0]) / 2
-                    for v in self.occupied_viewers
+                    (v.view_box.viewRange()[0][1] - v.view_box.viewRange()[0][0]) / 2 for v in ready
                 )
                 half_height = min(
-                    (v.view_box.viewRange()[1][1] - v.view_box.viewRange()[1][0]) / 2
-                    for v in self.occupied_viewers
+                    (v.view_box.viewRange()[1][1] - v.view_box.viewRange()[1][0]) / 2 for v in ready
                 )
                 x, y = anchor.view_box.viewRange()
                 center_x = min(
@@ -791,7 +800,11 @@ class MultiCompareView(QWidget):
             self._syncing_range = was_syncing
 
     def _activate_viewer(self, viewer: object) -> None:
-        if not isinstance(viewer, ImageViewer) or viewer.document is None:
+        if (
+            not isinstance(viewer, ImageViewer)
+            or viewer.document is None
+            or viewer.document is not viewer.presented_document
+        ):
             return
         self._active_viewer = viewer
         for candidate in self.viewers:
@@ -799,7 +812,11 @@ class MultiCompareView(QWidget):
         self.active_document_changed.emit(viewer.document)
 
     def _request_focus(self, viewer: object) -> None:
-        if isinstance(viewer, ImageViewer) and viewer.document is not None:
+        if (
+            isinstance(viewer, ImageViewer)
+            and viewer.document is not None
+            and viewer.document is viewer.presented_document
+        ):
             self.cancel_review_restore()
             self.focus_document_requested.emit(viewer.document)
 

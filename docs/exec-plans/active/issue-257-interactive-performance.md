@@ -456,3 +456,13 @@ $env:PYTHONPATH = "$PWD\src"
 .\.venv\Scripts\python.exe -m pytest -q tests/ui/test_issue257_progressive_loading.py tests/ui/test_issue257_resident_interaction.py tests/ui/test_issue257_analysis_scheduler.py
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+Independent review follow-up: reject scene-level ROI/Line and point reads
+from retained pending previews as well as viewport-level input. Exclude stale
+preview anchors and choose a current ready Active tile on failure; explicit
+ROI Fit revokes provisional fit. A newly ready replacement with Sync Off fits
+independently. Revoke empty-page Line worker authority and ignore late errors.
+The regression cases also cover both valid and invalid provisional ROI and
+scene fallback during a gated failed reread. Initial hosted typecheck and
+extension-contract checks passed; formatter findings are addressed separately.
+Final-HEAD checks and native Windows tests remain required.
