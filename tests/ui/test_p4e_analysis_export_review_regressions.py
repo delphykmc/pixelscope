@@ -6,7 +6,6 @@ from threading import Event
 import cv2
 import numpy as np
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QTableWidgetItem
 
 from pixelscope.app.bootstrap import (
     compose_main_window_presentation as _compose_main_window_presentation,
@@ -23,15 +22,16 @@ def _window(qtbot: object) -> MainWindow:
     return window
 
 
-def _seed_statistics_table(window: MainWindow) -> None:
+def _seed_statistics_table(qtbot: object, window: MainWindow) -> None:
+    document = ImageDocument.from_array(np.full((4, 4), 7, dtype=np.uint8), "sample.png")
+    window.add_document(document, select=False)
+    window._select_document_ids([document.document_id])
     panel = window.comparison_analysis_panel
-    panel.image_summary.setRowCount(1)
-    for column, value in enumerate(("1", "sample.raw", "8-bit", "16")):
-        panel.image_summary.setItem(0, column, QTableWidgetItem(value))
-    panel.table.setRowCount(1)
-    values = ("1", "Gray", "0", "15", "7.5", "2", "1", "8", "14")
-    for column, value in enumerate(values):
-        panel.table.setItem(0, column, QTableWidgetItem(value))
+    qtbot.waitUntil(  # type: ignore[attr-defined]
+        lambda: panel.get_current_analysis_token() is not None
+        and panel.get_current_analysis_token() == panel.get_presented_analysis_token(),
+        timeout=5000,
+    )
 
 
 def _seed_difference_documents(
@@ -195,7 +195,7 @@ def test_statistics_toolbar_and_file_menu_share_timestamped_export_path(
 ) -> None:
     window = _window(qtbot)
     controller = window.analysis_export_controller
-    _seed_statistics_table(window)
+    _seed_statistics_table(qtbot, window)
     controller.refresh_actions()
     assert controller.statistics_action.isEnabled()
     assert window.export_toolbar_action.isEnabled()

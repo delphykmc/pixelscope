@@ -7,7 +7,6 @@ import numpy as np
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
     QApplication,
-    QTableWidgetItem,
     QToolButton,
     QWidget,
 )
@@ -27,15 +26,16 @@ def _window(qtbot: object) -> MainWindow:
     return window
 
 
-def _seed_statistics_table(window: MainWindow) -> None:
+def _seed_statistics_table(qtbot: object, window: MainWindow) -> None:
+    document = ImageDocument.from_array(np.arange(16, dtype=np.uint8).reshape(4, 4), "sample.png")
+    window.add_document(document, select=False)
+    window._select_document_ids([document.document_id])
     panel = window.comparison_analysis_panel
-    panel.image_summary.setRowCount(1)
-    for column, value in enumerate(("1", "sample.raw", "10-bit", "16")):
-        panel.image_summary.setItem(0, column, QTableWidgetItem(value))
-    panel.table.setRowCount(1)
-    values = ("1", "Gray", "0", "15", "7.5", "2", "1", "8", "14")
-    for column, value in enumerate(values):
-        panel.table.setItem(0, column, QTableWidgetItem(value))
+    qtbot.waitUntil(  # type: ignore[attr-defined]
+        lambda: panel.get_current_analysis_token() is not None
+        and panel.get_current_analysis_token() == panel.get_presented_analysis_token(),
+        timeout=5000,
+    )
 
 
 def _seed_difference(window: MainWindow, tmp_path: Path) -> None:
@@ -137,13 +137,13 @@ def test_analysis_tables_use_clean_headings_and_unified_command_buttons(
     headers = statistics.statistics_group.findChildren(QWidget, "channelStatisticsHeader")
     assert len(headers) == 1
 
-    _seed_statistics_table(window)
+    _seed_statistics_table(qtbot, window)
     controller.refresh_actions()
     assert controller.statistics_copy_button.isEnabled()
     controller.statistics_copy_button.click()
 
     assert QApplication.clipboard().text() == (
-        "Id,Ch,Min,Max,Mean,Std,P1,P50,P99\n" "1,Gray,0,15,7.5,2,1,8,14\n"
+        "Id,Ch,Min,Max,Mean,Std,P1,P50,P99\n" "1,Gray,0,15,7.5,4.60977,0.15,7.5,14.85\n"
     )
 
 

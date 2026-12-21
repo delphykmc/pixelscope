@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QHideEvent,
     QKeyEvent,
     QKeySequence,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QPen,
@@ -123,6 +124,7 @@ class RoiViewBox(pg.ViewBox):  # type: ignore[misc]
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.interaction_mode = "cursor"
+        self._drag_gesture: str | None = None
         self.preserve_scale_on_resize = True
 
     def resizeEvent(self, event: QGraphicsSceneResizeEvent) -> None:  # noqa: N802
@@ -171,7 +173,12 @@ class RoiViewBox(pg.ViewBox):  # type: ignore[misc]
     def mouseDragEvent(self, event: Any, axis: int | None = None) -> None:  # noqa: N802
         if event.isStart():
             self.user_navigation_started.emit()
-        gesture = self.gesture_for_modifiers(event.modifiers())
+            self._drag_gesture = self.gesture_for_modifiers(event.modifiers())
+        # The gesture belongs to the drag, not to each individual move/release.
+        # Releasing Ctrl/Shift before the mouse button must still commit it.
+        gesture = self._drag_gesture
+        if event.isFinish():
+            self._drag_gesture = None
         if event.button() == Qt.MouseButton.LeftButton and gesture == "roi":
             start = self.mapSceneToView(event.buttonDownScenePos())
             end = self.mapSceneToView(event.scenePos())
@@ -223,6 +230,7 @@ class ImageViewer(QWidget):
 
     cursor_moved = Signal(int, int, object)
     roi_changed = Signal(object)
+    roi_input_active_changed = Signal(bool)
     roi_cleared = Signal()
     line_changed = Signal(object)
     line_cleared = Signal()
@@ -294,6 +302,9 @@ class ImageViewer(QWidget):
         self._roi.setZValue(20)
         self._roi.hide()
         self._roi_enabled = False
+        self._roi_input_start: QPointF | None = None
+        self._roi_input_origin: QPointF | None = None
+        self._roi_input_previous: RoiBounds | None = None
         self.view_box.addItem(self._roi)
         self._memo_regions: tuple[tuple[str, RoiBounds, bool], ...] = ()
         self._memo_items: list[tuple[QGraphicsRectItem, pg.TextItem]] = []
@@ -580,6 +591,7 @@ class ImageViewer(QWidget):
         )
         previous = self._document
         if document is not previous:
+            self._finish_roi_input(commit=False)
             self.set_memo_regions(())
         if document is None:
             self._cancel_display_preview()
@@ -858,6 +870,7 @@ class ImageViewer(QWidget):
         self._ensure_display_preview()
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._finish_roi_input(commit=False)
         self._cancel_display_preview()
         self._release_derived_display_preview()
         super().hideEvent(event)
@@ -865,6 +878,7 @@ class ImageViewer(QWidget):
     def shutdown(self) -> None:
         """Release pyqtgraph resources at the owning-window lifecycle boundary."""
 
+        self._finish_roi_input(commit=False)
         self._cancel_display_preview()
         self._loading_timer.stop()
         self._geometry_timer.stop()
@@ -1163,13 +1177,13 @@ class ImageViewer(QWidget):
         self.clear_roi()
         self.clear_line()
 
-    def _on_roi_dragged(self, points: object, finished: bool) -> None:
+    def _on_roi_dragged(self, points: object, finished: bool) -> bool:
         document = self._document
         if document is None or not isinstance(points, tuple) or len(points) != 2:
-            return
+            return False
         start, end = points
         if not isinstance(start, QPointF) or not isinstance(end, QPointF):
-            return
+            return False
         left = floor(min(start.x(), end.x()))
         top = floor(min(start.y(), end.y()))
         right = ceil(max(start.x(), end.x()))
@@ -1183,10 +1197,11 @@ class ImageViewer(QWidget):
                 bottom - top,
             )
         except ValueError:
-            return
+            return False
         self.set_roi_bounds(bounds)
         if finished:
             self.roi_changed.emit(bounds)
+        return True
 
     def _on_line_dragged(self, points: object, finished: bool) -> None:
         document = self._document
@@ -1277,6 +1292,76 @@ class ImageViewer(QWidget):
         )
         self.first_frame_painted.emit(document.document_id)
 
+    def _roi_input_point(self, event: QMouseEvent) -> QPointF:
+        return cast(
+            QPointF,
+            self.view_box.mapSceneToView(self._graphics.mapToScene(event.position().toPoint())),
+        )
+
+    def _finish_roi_input(self, *, commit: bool, event: QMouseEvent | None = None) -> None:
+        start = self._roi_input_start
+        if start is None:
+            return
+        origin = self._roi_input_origin
+        previous = self._roi_input_previous
+        self._roi_input_start = None
+        self._roi_input_origin = None
+        self._roi_input_previous = None
+        try:
+            if (
+                commit
+                and event is not None
+                and origin is not None
+                # Match the scene's ordinary five-logical-pixel drag threshold,
+                # rather than increasing the minimum ROI with Qt's drag/drop limit.
+                and (event.position() - origin).manhattanLength() >= 5
+            ):
+                if not self._on_roi_dragged((start, self._roi_input_point(event)), True):
+                    self.set_roi_bounds(previous)
+            else:
+                self.set_roi_bounds(previous)
+        finally:
+            self.roi_input_active_changed.emit(False)
+
+    def cancel_roi_input(self) -> None:
+        """Abort an unfinished pointer ROI before an explicit clear."""
+        self._finish_roi_input(commit=False)
+
+    def _handle_roi_input(self, event: QMouseEvent) -> bool:
+        """Ctrl-left ROI owns its press/move/release independently of scene hover throttling."""
+        kind = event.type()
+        left = Qt.MouseButton.LeftButton
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            self._finish_roi_input(commit=False)
+            if (
+                event.button() != left
+                or not event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                or self._document is None
+                or self._pending_document is not None
+                or not self.view_box.sceneBoundingRect().contains(
+                    self._graphics.mapToScene(event.position().toPoint())
+                )
+            ):
+                return False
+            self._roi_input_start = self._roi_input_point(event)
+            self._roi_input_origin = event.position()
+            self._roi_input_previous = self.current_roi_bounds()
+            self.roi_input_active_changed.emit(True)
+            self.view_box.user_navigation_started.emit()
+        elif self._roi_input_start is None:
+            return False
+        elif kind == QEvent.Type.MouseMove:
+            if not event.buttons() & left:
+                self._finish_roi_input(commit=False)
+                return False
+            self._on_roi_dragged((self._roi_input_start, self._roi_input_point(event)), False)
+        elif kind == QEvent.Type.MouseButtonRelease and event.button() == left:
+            self._finish_roi_input(commit=True, event=event)
+        else:
+            return False
+        event.accept()
+        return True
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if watched is self._graphics.viewport():
             geometry_events = {QEvent.Type.Resize, QEvent.Type.Show}
@@ -1292,8 +1377,20 @@ class ImageViewer(QWidget):
                 ):
                     self._screen_recalibration_target = self._last_valid_physical_zoom
                 self._geometry_timer.start(0)
-            if event.type() == QEvent.Type.MouseButtonPress:
+            if event.type() == QEvent.Type.MouseButtonPress or (
+                isinstance(event, QMouseEvent)
+                and event.type() == QEvent.Type.MouseButtonDblClick
+                and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            ):
                 self.activated.emit(self)
+            if isinstance(event, QMouseEvent) and self._handle_roi_input(event):
+                return True
+            if event.type() in (
+                QEvent.Type.Hide,
+                QEvent.Type.UngrabMouse,
+                QEvent.Type.WindowDeactivate,
+            ):
+                self._finish_roi_input(commit=False)
             elif event.type() == QEvent.Type.Paint:
                 document = self._document
                 if (

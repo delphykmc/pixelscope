@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+from math import sqrt
 
 import numpy as np
 from numpy.typing import NDArray
@@ -98,6 +100,43 @@ def extract_roi(image: NDArray[np.generic], bounds: RoiBounds) -> NDArray[np.gen
     return image[bounds.y : bounds.bottom, bounds.x : bounds.right]
 
 
+@lru_cache(maxsize=1)
+def _native_code_moments() -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    codes = np.arange(65536, dtype=np.int64)
+    squares = codes * codes
+    codes.flags.writeable = False
+    squares.flags.writeable = False
+    return codes, squares
+
+
+def _native_count_statistics(counts: NDArray[np.int64]) -> ImageStatistics:
+    """Exact integer moments; derive variance with Python-int intermediates."""
+    cancellation_checkpoint()
+    cumulative = np.cumsum(counts, dtype=np.int64)
+    n = int(cumulative[-1])
+    # Bound both native int64 dot products, including combined channel counts.
+    if n <= 0 or n > np.iinfo(np.int64).max // ((len(counts) - 1) ** 2):
+        return statistics_from_histogram(counts, np.arange(len(counts) + 1, dtype=np.float64))
+    codes, squares = _native_code_moments()
+    total = int(np.dot(codes[: len(counts)], counts))
+    total_squared = int(np.dot(squares[: len(counts)], counts))
+    ranks = np.array([0.0, 0.01, 0.5, 0.99, 1.0]) * (n - 1)
+    lower = np.floor(ranks).astype(np.int64)
+    upper = np.ceil(ranks).astype(np.int64)
+    low = np.searchsorted(cumulative, lower + 1)
+    high = np.searchsorted(cumulative, upper + 1)
+    values = low + (high - low) * (ranks - lower)
+    # Python integers avoid overflow and catastrophic cancellation at high DC.
+    variance = (n * total_squared - total * total) / (n * n)
+    return ImageStatistics(
+        minimum=float(values[0]),
+        maximum=float(values[-1]),
+        mean=total / n,
+        standard_deviation=sqrt(variance),
+        percentiles={1.0: float(values[1]), 50.0: float(values[2]), 99.0: float(values[3])},
+    )
+
+
 def _uint16_roi(
     region: NDArray[np.generic],
     bounds: RoiBounds,
@@ -127,8 +166,8 @@ def _uint16_roi(
             return None
         exact_counts.append(counts)
     edges = np.arange(code_count + 1, dtype=np.float64)
-    channel_statistics = tuple(statistics_from_histogram(counts, edges) for counts in exact_counts)
-    overall = statistics_from_histogram(np.sum(exact_counts, axis=0, dtype=np.int64), edges)
+    channel_statistics = tuple(_native_count_statistics(counts) for counts in exact_counts)
+    overall = _native_count_statistics(np.sum(exact_counts, axis=0, dtype=np.int64))
     group = code_count // bins
     display_counts = tuple(
         values.reshape(bins, group).sum(axis=1, dtype=np.int64) for values in exact_counts

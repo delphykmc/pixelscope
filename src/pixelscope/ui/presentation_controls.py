@@ -616,6 +616,9 @@ def _polish_analysis_export_controls(window: Any) -> None:
         if isinstance(copy_button, QToolButton):
             header_layout.addWidget(copy_button)
         header_layout.addStretch(1)
+        # Indicator lives in the command heading, never on top of Stat values.
+        header_layout.addWidget(statistics.statistics_activity_slot)
+        statistics.statistics_activity_slot.show()
         statistics_layout.insertWidget(0, header)
         controller.statistics_heading_label = label
         controller.statistics_header = header

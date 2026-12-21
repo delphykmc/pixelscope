@@ -279,6 +279,10 @@ class MainWindow(QMainWindow):
 
         self.viewer.cursor_moved.connect(self._inspect_pixel)
         self.viewer.roi_changed.connect(self._shared_roi_changed)
+        for roi_viewer in (self.viewer, *self.multi_compare_view.viewers):
+            roi_viewer.roi_input_active_changed.connect(
+                self.comparison_analysis_panel.set_roi_input_active
+            )
         self.viewer.roi_cleared.connect(self.clear_roi)
         self.viewer.line_changed.connect(self._shared_line_changed)
         self.viewer.line_cleared.connect(self.clear_line)
@@ -790,7 +794,11 @@ class MainWindow(QMainWindow):
             return
         target = Path(path)
         self._remember_directory(target.parent)
-        self.comparison_analysis_panel.export_csv(target)
+        try:
+            self.comparison_analysis_panel.export_csv(target)
+        except OSError as exc:
+            self.statusBar().showMessage(f"Statistics export failed: {exc}", 4000)
+            return
         self.statusBar().showMessage(f"Exported {target.name}", 4000)
 
     def _create_selection_shortcuts(self) -> None:
@@ -1570,10 +1578,38 @@ class MainWindow(QMainWindow):
                     "gui_event_loop_next_turn", document_id=document_id, once=True
                 ),
             )
+        elif target_id in {
+            document.document_id for document in self.current_comparison_documents()
+        }:
+            # Publication of a decoded image does not need the other reads or
+            # the comparison analysis transaction to complete.
+            self._publish_pending_foreground_view(result)
         self._evict_resident_documents()
-        self.structured_status.task.setText("Ready")
+        self.structured_status.task.setText(
+            "Ready" if self._selected_load_batch_complete() else "Loading…"
+        )
         self.statusBar().showMessage(f"Loaded {result.display_name}", 2500)
         self._notify_named_review_terminal()
+
+    def _publish_pending_foreground_view(self, document: ImageDocument) -> None:
+        """Publish only the matching visible placeholder; keep batch analysis fenced."""
+        if self._channel_split_active:
+            return
+        if self.central_stack.currentWidget() is self.multi_compare_view:
+            self.multi_compare_view.publish_pending_document(
+                document, self._shared_roi, self._shared_line
+            )
+        elif self.central_stack.currentWidget() is self.viewer:
+            presented = self.viewer.presented_document
+            if presented is None or presented.document_id != document.document_id:
+                return
+            self.viewer.set_document(document, fit=False)
+            roi = self._shared_roi
+            self.viewer.set_roi_bounds(
+                roi if roi is None or roi_fits_shape(document.reference_shape, roi) else None
+            )
+            self.viewer.set_line_selection(self._shared_line)
+            self._set_active_document(document)
 
     def _load_failed(
         self,
@@ -3680,6 +3716,8 @@ class MainWindow(QMainWindow):
             self._shared_line = None
 
     def clear_roi(self) -> None:
+        for roi_viewer in (self.viewer, *self.multi_compare_view.viewers):
+            roi_viewer.cancel_roi_input()
         self._shared_roi = None
         self.comparison_analysis_panel.set_active_roi(None)
         self.viewer.set_roi_bounds(None)
@@ -3879,7 +3917,8 @@ class MainWindow(QMainWindow):
         if document is None:
             return
         self._set_pixel_status(self._pixel_status_text(x, y, [value], [document]))
-        self._set_active_document(document)
+        if self._active_document_id != document.document_id:
+            self._set_active_document(document)
 
     def _inspect_multi_pixel(self, document: object, x: int, y: int, value: object) -> None:
         if isinstance(document, ImageDocument):
@@ -3895,7 +3934,8 @@ class MainWindow(QMainWindow):
                 if viewer.document is not None
             ]
             self._set_pixel_status(self._pixel_status_text(x, y, values, documents))
-            self._set_active_document(document)
+            if self._active_document_id != document.document_id:
+                self._set_active_document(document)
 
     @staticmethod
     def _apply_difference_mapping(

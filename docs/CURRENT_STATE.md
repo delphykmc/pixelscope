@@ -1,5 +1,35 @@
 # PixelScope current state
 
+### 2026-12-18 Issue #257 interactive performance (candidate)
+
+The [active plan](exec-plans/active/issue-257-interactive-performance.md) tracks
+independent ready-tile publication, cache-first ROI scheduling and GUI
+responsiveness. The initial synthetic gated-I/O regression reproduces a
+foreground batch paint delay and the candidate publishes early ready tiles.
+The second candidate slice replaces fixed analysis debounce with event-turn
+coalescing and bounded latest-request scheduling, and reuses unchanged
+Statistics cells and Histogram curves. Final comparison analysis publication
+remains fenced as a batch. The third candidate slice latches Ctrl/Shift drag
+intent, avoids repeated active-tile action refresh on cursor movement, moves
+Memo source resolution into its attestation worker and notifies Memo of cache
+presentation. Actual two-tile viewport tests hold an obsolete Stat worker
+while continuing ROI, pan, zoom and pixel interaction; an allowlisted
+full-workspace synthetic FHD/UHD benchmark is available. The follow-up
+distinguishes continuous distinct Ctrl-drag ROI input from warm-cache
+revisits: the viewport owns ROI input independently of scene throttling,
+and multi-image pointer releases coalesce across a 24 ms idle window
+while newer pointer presses cancel obsolete work. W05 further optimizes
+exact uint16 statistics using bounded integer moments and separates the
+native multi-image pointer Statistics and Histogram presentation turns;
+mouse-transparent updating overlays preserve prior preview values but
+fence stale exports. W06 moves the Statistics indicator to its header,
+coalesces export readiness notifications, removes source resolution from
+readiness checks and stabilizes pointer table column sizing. Synthetic
+post-ROI hover probes show lower GUI render and input latency, but tail
+delays remain. Owner reports noticeable native Windows interaction
+improvement on W06; the full pinned Windows suite, required CI, and remaining
+I/O diagnostics are not yet complete.
+
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 
 A bounded, decoded-source-independent ROI result cache for verified ordinary

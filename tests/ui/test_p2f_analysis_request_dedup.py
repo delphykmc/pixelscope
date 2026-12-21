@@ -38,16 +38,19 @@ def test_repeated_identical_statistics_request_keeps_pending_timer_identity(
 
     assert panel._worker is None
     assert panel._refresh_timer.isActive()
+    assert panel._refresh_timer.interval() == 0
     pending_timer_id = panel._refresh_timer.timerId()
     assert pending_timer_id >= 0
-    assert panel.status.text() == "Preparing analysis..."
+    assert panel.status.text() == ""
+    assert panel.busy.isHidden()
 
     panel.set_documents(documents, None, "Full image")
 
     assert panel._worker is None
     assert panel._refresh_timer.isActive()
     assert panel._refresh_timer.timerId() == pending_timer_id
-    assert panel.status.text() == "Preparing analysis..."
+    assert panel.status.text() == ""
+    assert panel.busy.isHidden()
     panel.shutdown()
 
 
@@ -114,7 +117,8 @@ def test_changed_statistics_request_cancels_running_worker(qtbot: object) -> Non
 
     assert worker.is_cancelled
     assert panel._refresh_timer.isActive()
-    assert panel.status.text() == "Preparing analysis..."
+    assert panel.status.text() == ""
+    assert panel.busy.isHidden()
     panel.shutdown()
 
 
@@ -140,12 +144,14 @@ def test_changed_request_and_error_do_not_describe_stale_histogram(qtbot: object
     assert panel._histogram_series[0] == []
 
     panel._refresh_timer.stop()
+    failed_worker = TaskWorker(lambda: ())
+    panel._worker = failed_worker
     panel._on_error(
-        "failed-request",
+        failed_worker.task_id,
         None,
         0,
         TaskError(
-            task_id="failed-request",
+            task_id=failed_worker.task_id,
             document_id=None,
             generation=0,
             message="analysis failed",

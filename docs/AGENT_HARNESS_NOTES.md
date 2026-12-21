@@ -291,6 +291,52 @@ storage. It deliberately does not ban all closures or all runtime composition.
 Reviewers must still inspect dependency direction and require repeated normal-GC Qt
 validation; a focused pass alone can mean only that the allocation threshold moved.
 
+### Interactive performance and result authority lessons from Issues #255/#257
+
+A fast numerical kernel and a cache hit do not establish interactive
+responsiveness. Resident 16-bit multi-image ROI work still blocked mouse
+guides when GUI callbacks repeatedly resized Statistics columns, refreshed
+export actions per cell, or resolved source paths. Treat the complete
+input-to-presentation path as the performance boundary.
+
+- Separate disk/network I/O, decode, numerical analysis, GUI publication and
+  actual input/event-loop delivery in diagnostics. Resident hover, zoom, pan,
+  ROI and layout transitions must not synchronously read or resolve source
+  paths. Build source identity at the correct I/O/attestation boundary;
+  preserve invalidation and native dtype/channel semantics.
+- Publish ready images independently of slow peers; keep visible resident
+  interactions live. Use bounded worker ownership and latest-request
+  authority, distinguish cancellation from physical completion, and reject
+  stale generation/result callbacks. Do not add arbitrary debounce or
+  progress delays to conceal latency.
+- Batch dependent widget updates: reuse unchanged cells/curves, coalesce
+  model notifications, avoid per-cell geometry and repeated action checks.
+  Keep expensive computation off the GUI thread. Profile GUI render and paint
+  as well as worker timings; a fast worker may still have a slow UI callback.
+- Prior results may remain visible during an update, with a non-modal,
+  mouse-transparent indicator in stable geometry. Revoke stale export/copy
+  authority at request invalidation and explicitly publish current-result
+  readiness at each surface's completion, including cache hits and errors.
+  Never require another click to restore actions or export stale previews.
+- Test real viewport input on two resident images, not only synthetic calls
+  to a panel or repeated identical cache-hit ROI coordinates. Include distinct
+  Ctrl-drags and immediate hover/zoom/pan while prior work is held, 8-bit and
+  uint16 (including 12-bit content), a gated slow peer load, selection
+  invalidation, cache revisit, clear/close and current export authority.
+  Assert deterministic state, bounded work and decode/stat counts; report
+  input lateness, guide callback gaps and stage p50/p95/max observationally.
+  Offscreen Linux does not establish native Windows/SMB or scanout latency.
+- For security-constrained owner validation, provide generated fixtures and
+  an explicitly allowlisted scalar summary (no paths, source names, image
+  content or machine details). Record the tested SHA and source import
+  origin locally, and do not publish owner-private measurements. Separate
+  qualitative owner feedback from full pinned Windows pytest and CI gates.
+
+See the [Issue #257 execution record](exec-plans/active/issue-257-interactive-performance.md)
+for the concrete regressions, stage instrumentation and limitations. Review
+the composed MainWindow call path and actual events, not just the changed
+kernel. Keep timing thresholds out of deterministic hosted CI.
+
 ### Durable-document preservation lessons from P4-B
 
 P4-B also exposed a documentation failure mode with a much larger review cost than

@@ -305,6 +305,8 @@ class NativeYuvSemanticsController:
 
     def refresh_analysis(self) -> None:
         panel = self.window.comparison_analysis_panel
+        if panel._histogram_resources_disposed:
+            return
         documents = panel._documents
         if not documents or not all(document.yuv_frame is not None for document in documents):
             panel.refresh_default()
@@ -323,11 +325,7 @@ class NativeYuvSemanticsController:
             if signature == panel._completed_signature:
                 return
         else:
-            if panel._worker is not None:
-                panel._worker.cancel()
-            panel._request_signature = signature
-            panel._completed_signature = ()
-            panel._invalidate_histogram_presentation()
+            panel._reset_analysis_request(signature, histogram_specs)
 
         active_bounds = [
             bounds or RoiBounds(0, 0, document.shape[1], document.shape[0])
@@ -352,16 +350,22 @@ class NativeYuvSemanticsController:
         ]
         if all(isinstance(result, RoiAnalysisResult) for result in cached_results):
             typed = tuple(cached_results)
+            panel._pending_refresh = False
             panel.last_results = typed
             panel._completed_signature = signature
             panel._render(typed, histogram_specs)
             self._annotate_yuv_sample_counts(typed)
+            panel.cached_analysis_presented.emit()
             return
+
+        if not panel._await_analysis_worker_slot():
+            return
+        frames = [document.yuv_frame for document in documents]
 
         def calculate() -> tuple[RoiAnalysisResult, ...]:
             results: list[RoiAnalysisResult] = []
-            for document, selected_bounds, spec, cached in zip(
-                documents,
+            for frame, selected_bounds, spec, cached in zip(
+                frames,
                 active_bounds,
                 histogram_specs,
                 cached_results,
@@ -370,7 +374,6 @@ class NativeYuvSemanticsController:
                 if isinstance(cached, RoiAnalysisResult):
                     results.append(cached)
                     continue
-                frame = document.yuv_frame
                 assert frame is not None
                 bins, value_range = spec
                 results.append(analyze_yuv_roi(frame, selected_bounds, bins, value_range))
@@ -402,6 +405,8 @@ class NativeYuvSemanticsController:
         task_id: str | None = None,
     ) -> None:
         panel = self.window.comparison_analysis_panel
+        if panel._histogram_resources_disposed:
+            return
         if task_id is not None and (
             panel._worker is None or panel._worker.task_id != task_id or panel._worker.is_cancelled
         ):
@@ -410,6 +415,10 @@ class NativeYuvSemanticsController:
             return
         if len(result) != len(panel._documents) or not all(
             isinstance(item, RoiAnalysisResult) for item in result
+        ):
+            return
+        if signature != panel._analysis_request_signature(
+            panel._documents, panel._bounds, histogram_specs
         ):
             return
         typed = tuple(result)

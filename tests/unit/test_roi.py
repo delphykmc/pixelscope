@@ -92,3 +92,34 @@ def test_uint16_constant_high_code():
     assert result.overall.standard_deviation == 0
     assert result.overall.percentiles == {1.0: 65535.0, 50.0: 65535.0, 99.0: 65535.0}
     assert result.histogram.counts[0][-1] == 21
+
+
+@pytest.mark.parametrize("upper", [4096, 65536])
+def test_native_moments_preserve_tiny_variance_at_high_dc(upper):
+    from pixelscope.core.statistics import image_statistics
+
+    image = np.full((220, 220, 3), upper - 1, dtype=np.uint16)
+    image[50, 50, 1] -= 1
+    bounds = RoiBounds(10, 10, 200, 200)
+    result = analyze_roi(image, bounds, 256, (0.0, float(upper)))
+    region = extract_roi(image, bounds)
+    for actual, samples in zip(
+        (*result.channel_statistics, result.overall),
+        (*np.moveaxis(region, -1, 0), region),
+        strict=True,
+    ):
+        expected = image_statistics(samples)
+        assert actual.mean == pytest.approx(expected.mean, rel=1e-12)
+        assert actual.standard_deviation == pytest.approx(expected.standard_deviation, rel=1e-12)
+        assert actual.percentiles == pytest.approx(expected.percentiles, abs=1e-10)
+
+
+def test_native_moment_reduction_falls_back_before_int64_overflow():
+    from pixelscope.core.roi import _native_count_statistics
+    from pixelscope.core.statistics import statistics_from_histogram
+
+    counts = np.zeros(65536, dtype=np.int64)
+    counts[-1] = 3_000_000_000
+    counts[-2] = 1
+    expected = statistics_from_histogram(counts, np.arange(65537, dtype=np.float64))
+    assert _native_count_statistics(counts) == expected
