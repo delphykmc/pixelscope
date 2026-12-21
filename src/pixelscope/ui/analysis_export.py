@@ -192,7 +192,7 @@ class AnalysisExportController(QObject):
         self._model_refresh_timer = QTimer(self)
         self._model_refresh_timer.setSingleShot(True)
         self._model_refresh_timer.setInterval(0)
-        cast(Any, self._model_refresh_timer.timeout).connect(self.refresh_actions)
+        cast(Any, self._model_refresh_timer).timeout.connect(self.refresh_actions)
 
         self.histogram_action = QAction("Export Histogram CSV...", window)
         self.line_profile_action = QAction("Export Line Profile CSV...", window)
@@ -425,11 +425,13 @@ class AnalysisExportController(QObject):
 
     def _statistics_ready(self) -> bool:
         panel = self.window.comparison_analysis_panel
-        if panel._pointer_presentation:
-            token = panel.get_current_analysis_token()
-            if token is None or token != panel.get_presented_analysis_token():
-                return False
-        return bool(panel.table.rowCount() and panel.image_summary.rowCount())
+        token = panel.get_current_analysis_token()
+        return bool(
+            token is not None
+            and token == panel.get_presented_analysis_token()
+            and panel.table.rowCount()
+            and panel.image_summary.rowCount()
+        )
 
     def _sync_difference_metric_context(self) -> None:
         panel = self.window.difference_panel

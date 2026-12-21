@@ -26,8 +26,9 @@ fence stale exports. W06 moves the Statistics indicator to its header,
 coalesces export readiness notifications, removes source resolution from
 readiness checks and stabilizes pointer table column sizing. Synthetic
 post-ROI hover probes show lower GUI render and input latency, but tail
-delays remain; owner native Windows validation and further I/O diagnostics
-remain pending.
+delays remain. Owner reports noticeable native Windows interaction
+improvement on W06; the full pinned Windows suite, required CI, and remaining
+I/O diagnostics are not yet complete.
 
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 

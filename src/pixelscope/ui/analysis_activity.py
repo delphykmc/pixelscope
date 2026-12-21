@@ -24,10 +24,10 @@ class AnalysisActivityOverlay(QWidget):
         self._delay = QTimer(self)
         self._delay.setSingleShot(True)
         self._delay.setInterval(80)
-        cast(Any, self._delay.timeout).connect(self._reveal)
+        cast(Any, self._delay).timeout.connect(self._reveal)
         self._animation = QTimer(self)
         self._animation.setInterval(80)
-        cast(Any, self._animation.timeout).connect(self._advance)
+        cast(Any, self._animation).timeout.connect(self._advance)
         anchor.installEventFilter(self)
         self.hide()
 

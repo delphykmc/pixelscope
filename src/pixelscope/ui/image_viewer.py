@@ -1293,7 +1293,10 @@ class ImageViewer(QWidget):
         self.first_frame_painted.emit(document.document_id)
 
     def _roi_input_point(self, event: QMouseEvent) -> QPointF:
-        return self.view_box.mapSceneToView(self._graphics.mapToScene(event.position().toPoint()))
+        return cast(
+            QPointF,
+            self.view_box.mapSceneToView(self._graphics.mapToScene(event.position().toPoint())),
+        )
 
     def _finish_roi_input(self, *, commit: bool, event: QMouseEvent | None = None) -> None:
         start = self._roi_input_start

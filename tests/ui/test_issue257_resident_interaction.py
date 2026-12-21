@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 from pixelscope.app.bootstrap import compose_main_window_presentation
 from pixelscope.app.main_window import MainWindow
 from pixelscope.core.performance_settings import PerformanceSettings
+from pixelscope.core.roi import RoiBounds
 from pixelscope.io.path_discovery import ImageInput
 from pixelscope.ui import comparison_analysis_panel as analysis
 from pixelscope.workers import image_load_worker
@@ -457,6 +458,25 @@ def test_pointer_export_reenables_without_click_and_indicator_is_in_header(
         qtbot.waitUntil(lambda: _settled(panel) and panel.get_current_histogram_token() is not None)
         assert controller.statistics_action.isEnabled()
         assert controller.histogram_action.isEnabled()
+
+        # Numerical edits and Clear preserve the old table as a preview too.
+        # Neither may export that stale preview, including a direct CSV call.
+        assert window._numeric_roi_requested(RoiBounds(3, 4, 30, 40))
+        assert not panel._pointer_presentation
+        assert not controller.statistics_action.isEnabled()
+        assert not controller.statistics_copy_button.isEnabled()
+        assert panel.table.rowCount() > 0
+        with pytest.raises(OSError, match="updating"):
+            panel.export_csv(tmp_path / "stale-numeric.csv")
+        assert not (tmp_path / "stale-numeric.csv").exists()
+        qtbot.waitUntil(lambda: _settled(panel))
+        assert controller.statistics_action.isEnabled()
+        window.clear_roi()
+        assert not controller.statistics_action.isEnabled()
+        with pytest.raises(OSError, match="updating"):
+            panel.export_csv(tmp_path / "stale-clear.csv")
+        qtbot.waitUntil(lambda: _settled(panel))
+        assert controller.statistics_action.isEnabled()
 
         # UI readiness must not resolve a network path just to test whether
         # a Difference result exists. Explicit export still owns resolution.

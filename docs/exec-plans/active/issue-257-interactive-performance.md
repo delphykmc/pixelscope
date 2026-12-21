@@ -1,9 +1,9 @@
 # Execution plan: Issue #257 Core interactive performance
 
-Status: Active (publication and analysis slices; not merge-ready)  
-Owner: ChatGPT-assisted implementation  
-Baseline: `af276ad5060a1b992284d0af656a6edeecf75aa9`  
-Last updated: 2026-12-18
+Status: Active (W00–W06 candidate; merge gates pending)
+Owner: ChatGPT-assisted implementation
+Baseline: `af276ad5060a1b992284d0af656a6edeecf75aa9`
+Last updated: 2026-12-21
 
 ## Goal and invariants
 
@@ -377,3 +377,38 @@ A separate broader run had one plot-controls alignment assertion fail
 (1-pixel center mismatch); the exact pre-W06 source reproduces that failure
 in the same environment. It was not changed or suppressed. Pinned CI and
 native Windows suite/interaction acceptance remain pending.
+
+Owner native Windows interaction follow-up on W06: noticeable improvement
+reported. This is qualitative acceptance evidence, not a full-suite PASS or a
+claim of zero residual latency. Full pinned Windows pytest and required CI
+remain merge gates. Consolidated review scope is PR #260 against main,
+including the prerequisite #258 and #259 commits.
+
+### Consolidation and independent review
+
+Two read-only reviewers examined #258, #259 and #260 at their respective
+heads. Review reproduced stale legacy Statistics CSV publication when a pointer
+ROI was replaced by numerical ROI input: the preview table was populated even
+after the current-token authority was revoked. Statistics Copy/Export now
+require a matching non-null current and presented token regardless of request
+origin. Test fixtures use actual completed analysis rather than manually
+populated table rows; numeric ROI and Clear regressions verify exports remain
+disabled until current results publish, without an extra click. Independent
+re-review found no additional code blocker. Independent focused run: 44 passed
+(unpinned Linux, 66 warnings); additional synthetic uint16 parity probe:
+57/57 cases (counts/edges and moments/percentiles, including strided inputs).
+Local broader focused run after authority fix: 87 passed (218 warnings).
+
+The previously failing hosted checks identified Markdown trailing whitespace and
+five pinned-stub typecheck diagnostics; this follow-up removes the whitespace,
+casts QTimer receivers before accessing the dynamic signal, and types the
+pyqtgraph point return. No CI policy or contract changes. New CI and full
+owner Windows validation are required before merge. The shared
+`docs/AGENT_HARNESS_NOTES.md` records prevention rules for actual viewport
+interaction, stage instrumentation, batching, request authority and safe
+diagnostic sharing.
+
+Nonblocking follow-ups: mixed-size initial synchronized fit when the first
+ready peer varies, partial-error/explicit ROI during partial peer loading,
+and remaining worst-case GUI latency. Do not infer all SMB cases or zero
+residual latency from the synthetic run or qualitative owner feedback.

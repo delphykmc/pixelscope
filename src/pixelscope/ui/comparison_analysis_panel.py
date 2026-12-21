@@ -266,7 +266,7 @@ class ComparisonAnalysisPanel(QWidget):
         self._histogram_timer = QTimer(self)
         self._histogram_timer.setSingleShot(True)
         self._histogram_timer.setInterval(0)
-        cast(Any, self._histogram_timer.timeout).connect(self._finish_deferred_histogram)
+        cast(Any, self._histogram_timer).timeout.connect(self._finish_deferred_histogram)
 
         self.status = QLabel("No images selected")
         self.busy = QProgressBar()
@@ -2249,10 +2249,8 @@ class ComparisonAnalysisPanel(QWidget):
         QApplication.clipboard().setText("\n".join(lines))
 
     def export_csv(self, path: Path) -> None:
-        if self._pointer_presentation and (
-            self.get_current_analysis_token() is None
-            or self.get_current_analysis_token() != self.get_presented_analysis_token()
-        ):
+        token = self.get_current_analysis_token()
+        if token is None or token != self.get_presented_analysis_token():
             raise OSError("Statistics are still updating")
         with path.open("w", newline="", encoding="utf-8-sig") as stream:
             writer = csv.writer(stream)
