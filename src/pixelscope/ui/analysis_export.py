@@ -6,11 +6,11 @@ from contextlib import suppress
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -189,6 +189,10 @@ class AnalysisExportController(QObject):
         self._pool = analysis_thread_pool()
         self._shutting_down = False
         self._observed_models: tuple[QObject, ...] = ()
+        self._model_refresh_timer = QTimer(self)
+        self._model_refresh_timer.setSingleShot(True)
+        self._model_refresh_timer.setInterval(0)
+        cast(Any, self._model_refresh_timer.timeout).connect(self.refresh_actions)
 
         self.histogram_action = QAction("Export Histogram CSV...", window)
         self.line_profile_action = QAction("Export Line Profile CSV...", window)
@@ -334,11 +338,13 @@ class AnalysisExportController(QObject):
             statistics.table.model(),
             difference.metrics.model(),
         )
-        for model in self._observed_models:
-            model.dataChanged.connect(self._refresh_from_model)  # type: ignore[attr-defined]
-            model.rowsInserted.connect(self._refresh_from_model)  # type: ignore[attr-defined]
-            model.rowsRemoved.connect(self._refresh_from_model)  # type: ignore[attr-defined]
-            model.modelReset.connect(self._refresh_from_model)  # type: ignore[attr-defined]
+        statistics.presentation_changed.connect(self._refresh_presentation)
+        for index, model in enumerate(self._observed_models):
+            callback = self._queue_statistics_refresh if index == 0 else self._refresh_from_model
+            model.dataChanged.connect(callback)  # type: ignore[attr-defined]
+            model.rowsInserted.connect(callback)  # type: ignore[attr-defined]
+            model.rowsRemoved.connect(callback)  # type: ignore[attr-defined]
+            model.modelReset.connect(callback)  # type: ignore[attr-defined]
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if watched is self.window and event.type() == QEvent.Type.Close:
@@ -348,24 +354,42 @@ class AnalysisExportController(QObject):
     def _on_window_destroyed(self, _object: object = None) -> None:
         self.shutdown()
 
-    def _refresh_from_model(self, *_args: object) -> None:
+    def _refresh_presentation(self) -> None:
+        # Request revocation / publication must not wait for another user click.
         self.refresh_actions()
+
+    def _refresh_from_model(self, *_args: object) -> None:
+        if not self._shutting_down and not self._model_refresh_timer.isActive():
+            self._model_refresh_timer.start()
+
+    def _queue_statistics_refresh(self, *_args: object) -> None:
+        # One result may mutate dozens of cells; these are NOT availability
+        # transitions. Pointer results emit explicit revoke/publish signals.
+        if self._shutting_down or self.window.comparison_analysis_panel._pointer_presentation:
+            return
+        self._refresh_from_model()
 
     def shutdown(self) -> None:
         if self._shutting_down:
             return
         self._shutting_down = True
+        self._model_refresh_timer.stop()
+        with suppress(RuntimeError, TypeError):
+            self.window.comparison_analysis_panel.presentation_changed.disconnect(
+                self._refresh_presentation
+            )
         with suppress(RuntimeError, TypeError):
             self.file_menu.aboutToShow.disconnect(self.refresh_actions)  # type: ignore[attr-defined]
-        for model in self._observed_models:
+        for index, model in enumerate(self._observed_models):
+            callback = self._queue_statistics_refresh if index == 0 else self._refresh_from_model
             with suppress(RuntimeError, TypeError):
-                model.dataChanged.disconnect(self._refresh_from_model)  # type: ignore[attr-defined]
+                model.dataChanged.disconnect(callback)  # type: ignore[attr-defined]
             with suppress(RuntimeError, TypeError):
-                model.rowsInserted.disconnect(self._refresh_from_model)  # type: ignore[attr-defined]
+                model.rowsInserted.disconnect(callback)  # type: ignore[attr-defined]
             with suppress(RuntimeError, TypeError):
-                model.rowsRemoved.disconnect(self._refresh_from_model)  # type: ignore[attr-defined]
+                model.rowsRemoved.disconnect(callback)  # type: ignore[attr-defined]
             with suppress(RuntimeError, TypeError):
-                model.modelReset.disconnect(self._refresh_from_model)  # type: ignore[attr-defined]
+                model.modelReset.disconnect(callback)  # type: ignore[attr-defined]
         with suppress(RuntimeError):
             self.window.removeEventFilter(self)
         if self._difference_worker is not None:
@@ -376,8 +400,9 @@ class AnalysisExportController(QObject):
     def refresh_actions(self) -> None:
         if self._shutting_down or bool(getattr(self.window, "_closing", False)):
             return
+        self._model_refresh_timer.stop()
         statistics_ready = self._statistics_ready()
-        difference_metrics_ready = self._difference_metrics_snapshot() is not None
+        difference_metrics_ready = self._difference_metrics_ready()
         self.statistics_action.setEnabled(statistics_ready)
         self.statistics_toolbar_action.setEnabled(statistics_ready)
         self.histogram_action.setEnabled(self._histogram_ready())
@@ -427,6 +452,7 @@ class AnalysisExportController(QObject):
         panel = self.window.comparison_analysis_panel
         return bool(
             panel.last_results
+            and panel._pending_histogram is None
             and panel._worker is None
             and not panel._refresh_timer.isActive()
             and panel._completed_signature == panel._request_signature
@@ -587,6 +613,19 @@ class AnalysisExportController(QObject):
                 )
         return tuple(exported)
 
+    def _difference_metrics_ready(self) -> bool:
+        # Availability must not resolve source paths on a network drive.
+        # Build the full path-bearing snapshot only on an explicit export.
+        panel = self.window.difference_panel
+        if panel.last_result is None:
+            return False
+        compatibility = panel._compatibility()
+        return bool(
+            compatibility is not None
+            and compatibility.compatible
+            and compatibility.domain is not None
+        )
+
     def _difference_metrics_snapshot(self) -> DifferenceMetricsExport | None:
         panel = self.window.difference_panel
         pair = panel.selected_documents()
@@ -683,7 +722,7 @@ class AnalysisExportController(QObject):
         self.window.statusBar().showMessage("Copied Channel statistics as CSV", 3000)
 
     def copy_difference_metrics_csv(self) -> None:
-        if self._difference_metrics_snapshot() is None:
+        if not self._difference_metrics_ready():
             self.window.statusBar().showMessage("No current Difference metrics to copy", 3000)
             self.refresh_actions()
             return

@@ -12,12 +12,13 @@ from PySide6.QtWidgets import QWidget
 class AnalysisActivityOverlay(QWidget):
     """Show a small delayed spinner without intercepting input or resizing content."""
 
-    def __init__(self, anchor: QWidget) -> None:
+    def __init__(self, anchor: QWidget, *, header_slot: bool = False) -> None:
         super().__init__(anchor)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAccessibleName("Updating analysis — previous result")
         self.setFixedSize(104, 26)
+        self._header_slot = header_slot
         self._pending = False
         self._angle = 0
         self._delay = QTimer(self)
@@ -48,7 +49,13 @@ class AnalysisActivityOverlay(QWidget):
     def _position(self) -> None:
         anchor = self.parentWidget()
         if anchor is not None:
-            self.move(max(0, anchor.width() - self.width() - 10), 5)
+            if self._header_slot:
+                self.move(
+                    max(0, anchor.width() - self.width()),
+                    max(0, (anchor.height() - self.height()) // 2),
+                )
+            else:
+                self.move(max(0, anchor.width() - self.width() - 10), 5)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:

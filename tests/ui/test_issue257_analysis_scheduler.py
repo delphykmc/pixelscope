@@ -252,6 +252,14 @@ def test_pointer_presentation_fences_chart_and_preserves_preview(qtbot, monkeypa
             panel.export_csv(tmp_path / "stale.csv")
         qtbot.waitUntil(lambda: _settled(panel) and panel._pending_histogram is not None)
         assert panel.get_current_analysis_token().roi_ref == (2, 2, 90, 90)
+        from PySide6.QtWidgets import QHeaderView
+
+        header = panel.table.horizontalHeader()
+        assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
+        assert all(
+            header.sectionSize(column) >= panel.table.sizeHintForColumn(column)
+            for column in range(1, panel.table.columnCount())
+        )
         assert not panel.statistics_activity.pending and panel.histogram_activity.pending
         assert panel.get_current_histogram_token() is None
         assert panel.get_presented_histogram_token() is None
@@ -286,6 +294,7 @@ def test_pointer_presentation_fences_chart_and_preserves_preview(qtbot, monkeypa
         commit(second)
         qtbot.waitUntil(lambda: panel._pending_histogram is not None)
         panel.clear()
+        assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.ResizeToContents
         panel._finish_deferred_histogram()
         assert panel.get_presented_histogram_token() is None
         assert not panel.histogram_activity.pending

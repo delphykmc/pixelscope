@@ -22,9 +22,12 @@ while newer pointer presses cancel obsolete work. W05 further optimizes
 exact uint16 statistics using bounded integer moments and separates the
 native multi-image pointer Statistics and Histogram presentation turns;
 mouse-transparent updating overlays preserve prior preview values but
-fence stale exports. Synthetic post-ROI hover probes report 8/12/16-bit
-content, delivery lateness and guide callback gaps; owner native Windows
-validation, layout tail optimization and further I/O diagnostics remain pending.
+fence stale exports. W06 moves the Statistics indicator to its header,
+coalesces export readiness notifications, removes source resolution from
+readiness checks and stabilizes pointer table column sizing. Synthetic
+post-ROI hover probes show lower GUI render and input latency, but tail
+delays remain; owner native Windows validation and further I/O diagnostics
+remain pending.
 
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 

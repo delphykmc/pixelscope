@@ -214,6 +214,7 @@ class ComparisonAnalysisPanel(QWidget):
     scope_changed = Signal()
     analysis_settled = Signal()
     cached_analysis_presented = Signal()
+    presentation_changed = Signal()  # UI-only availability; not a numerical contract
     roi_apply_requested = Signal(object)
     roi_clear_requested = Signal()
 
@@ -258,6 +259,7 @@ class ComparisonAnalysisPanel(QWidget):
         self._roi_idle_timer.timeout.connect(self.refresh)  # type: ignore[attr-defined]
 
         self._pointer_presentation = False
+        self._stable_stat_columns = False
         self._pending_histogram: tuple[RoiAnalysisResult, ...] | None = None
         self._deferred_settled = False
         self._deferred_cached = False
@@ -471,6 +473,14 @@ class ComparisonAnalysisPanel(QWidget):
         self.statistics_view.setMaximumWidth(130)
         statistics_view_layout.addWidget(self.statistics_view)
         statistics_view_layout.addStretch(1)
+        # Reserve a right-aligned indicator slot without covering table data.
+        # Production composition moves the slot into the Statistics heading.
+        self.statistics_activity_slot = QWidget()
+        self.statistics_activity = AnalysisActivityOverlay(
+            self.statistics_activity_slot, header_slot=True
+        )
+        self.statistics_activity_slot.setFixedSize(self.statistics_activity.size())
+        statistics_view_layout.addWidget(self.statistics_activity_slot)
         statistics_layout.addWidget(self.statistics_view_row)
 
         self.pivot_controls_widget = QWidget()
@@ -494,7 +504,6 @@ class ComparisonAnalysisPanel(QWidget):
         self.statistics_stack.addWidget(self.table)
         self.statistics_stack.addWidget(self.pivot_table)
         statistics_layout.addWidget(self.statistics_stack, 1)
-        self.statistics_activity = AnalysisActivityOverlay(self.statistics_stack)
         self.statistics_view.currentIndexChanged.connect(self._statistics_view_changed)  # type: ignore[attr-defined]
         for combo in (
             self.pivot_channel,
@@ -643,6 +652,7 @@ class ComparisonAnalysisPanel(QWidget):
         self._presented_analysis_token = self._analysis_render_token()
         self._presented_histogram_token = self._histogram_live_token()
         self._refresh_pivot()
+        self.presentation_changed.emit()
 
     def source_key_for_document(self, document_id: str) -> str:
         return self._analysis_source_keys.setdefault(document_id, str(uuid4()))
@@ -961,10 +971,12 @@ class ComparisonAnalysisPanel(QWidget):
             busy=False,
             pending_stats=self._pointer_presentation,
         )
+        self.presentation_changed.emit()
 
     def clear(self) -> None:
         self._cancel_deferred_histogram()
         self._pointer_presentation = False
+        self._set_stat_column_policy(False)
         self._refresh_timer.stop()
         self._roi_idle_timer.stop()
         self._settled_during_roi_input = False
@@ -992,6 +1004,7 @@ class ComparisonAnalysisPanel(QWidget):
         self.histogram_context.clear()
         self._set_activity("No images selected", busy=False)
         self._sync_empty_hint()
+        self.presentation_changed.emit()
 
     def set_roi_input_active(self, active: bool) -> None:
         """Do not compute or publish obsolete analysis during a pointer gesture."""
@@ -1254,6 +1267,9 @@ class ComparisonAnalysisPanel(QWidget):
             self._worker = None
             if self._histogram_resources_disposed:
                 return
+            # Model cells were updated before the worker became capturable.
+            # Re-evaluate Export even if values are identical / no cells changed.
+            self.presentation_changed.emit()
             if self._roi_input_active or self._roi_idle_timer.isActive():
                 if not cancelled and self._completed_signature == self._request_signature:
                     self._settled_during_roi_input = True
@@ -1520,6 +1536,7 @@ class ComparisonAnalysisPanel(QWidget):
         self.statistics_delegate.set_separator_rows(separator_rows)
         table_topology_changed = self.table.rowCount() != len(rows)
         table_changed = table_topology_changed
+        self._set_stat_column_policy(defer_histogram)
         self.table.setRowCount(len(rows))
         for row, (image_index, channel_name, statistics) in enumerate(rows):
             document = self._documents[image_index]
@@ -1557,6 +1574,14 @@ class ComparisonAnalysisPanel(QWidget):
                     metadata,
                 )
 
+        if defer_histogram and table_changed:
+            # Measure each completed column once and only grow widths during
+            # a pointer session to prevent repeated digit-width geometry churn.
+            header = self.table.horizontalHeader()
+            for column in range(1, self.table.columnCount()):
+                width = max(header.sectionSizeHint(column), self.table.sizeHintForColumn(column))
+                if width > header.sectionSize(column):
+                    header.resizeSection(column, width)
         if table_topology_changed or (table_changed and not defer_histogram):
             self.table.resizeRowsToContents()
         self.table.viewport().update()
@@ -1585,6 +1610,20 @@ class ComparisonAnalysisPanel(QWidget):
         # twice; the finished callback performs its one current refresh.
         if self._worker is None or self._worker.is_cancelled:
             self._refresh_pivot()
+            self.presentation_changed.emit()
+
+    def _set_stat_column_policy(self, stable: bool) -> None:
+        if stable == self._stable_stat_columns:
+            return
+        self._stable_stat_columns = stable
+        header = self.table.horizontalHeader()
+        mode = (
+            QHeaderView.ResizeMode.Interactive
+            if stable
+            else QHeaderView.ResizeMode.ResizeToContents
+        )
+        for column in range(1, self.table.columnCount()):
+            header.setSectionResizeMode(column, mode)
 
     def _cancel_deferred_histogram(self) -> None:
         self._histogram_timer.stop()
@@ -1606,11 +1645,13 @@ class ComparisonAnalysisPanel(QWidget):
         ):
             self._cancel_deferred_histogram()
             self.histogram_activity.set_pending(False)
+            self.presentation_changed.emit()
             return
         settled, cached = self._deferred_settled, self._deferred_cached
         self._cancel_deferred_histogram()
         self._render_histogram(results)
         self._set_activity("", busy=False)
+        self.presentation_changed.emit()
         if settled:
             self.analysis_settled.emit()
         if cached:
@@ -1622,13 +1663,20 @@ class ComparisonAnalysisPanel(QWidget):
         labels = comparison_labels(self._documents)
         # Update charts atomically. The previous plot remains painted until
         # the new curves, axes and range are ready; Qt schedules one repaint.
-        self.histogram_grid.setUpdatesEnabled(False)
+        overlay = self.histogram_mode.currentText() == "Overlay"
+        visible_plot_count = 1 if overlay else len(results)
+        # Stable pointer updates are already a single GUI event transaction.
+        # Re-enabling updates on the parent forces a full-grid repaint; let Qt
+        # coalesce the changed curves instead. Keep first-layout staging intact.
+        suspend_updates = (
+            not self._pointer_presentation or visible_plot_count != self._arranged_histogram_count
+        )
+        if suspend_updates:
+            self.histogram_grid.setUpdatesEnabled(False)
         try:
-            overlay = self.histogram_mode.currentText() == "Overlay"
             # Stage histogram widgets hidden while installing curves, labels and
             # axes. Exposing an empty PlotWidget before axis sizing and auto-range
             # produces a transient oversized plot on the first Qt paint.
-            visible_plot_count = 1 if overlay else len(results)
             self._arrange_histogram_plots(visible_plot_count)
             self._histogram_series = [[] for _index in range(6)]
             inputs: list[list[_HistogramInput]] = [[] for _index in range(6)]
@@ -1679,7 +1727,8 @@ class ComparisonAnalysisPanel(QWidget):
             for plot in self.plots[: min(6, visible_plot_count)]:
                 plot.show()
         finally:
-            self.histogram_grid.setUpdatesEnabled(True)
+            if suspend_updates:
+                self.histogram_grid.setUpdatesEnabled(True)
         self._histogram_presentation_epoch += 1
         self._histogram_presentation_signature = self._histogram_ui_signature()
         stats = self._presented_analysis_token

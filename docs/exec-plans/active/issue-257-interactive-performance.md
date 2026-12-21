@@ -326,3 +326,54 @@ compatibility. Changed-file Ruff lint/format and documentation contract
 passed. Scoped mypy with the available unpinned Qt stubs reported the same
 17 existing diagnostics before and after W05; pinned CPython 3.10/Qt CI
 remains authoritative.
+
+### W06: Statistics render tail and export state publication
+
+Pointer ROI table refreshes formerly recalculated column geometry per cell and
+triggered synchronous export readiness checks on each model notification.
+The readiness check could also resolve Difference source paths on the GUI
+thread, and it was not notified when the pointer result became current.
+W06 uses stable, grow-only column widths during pointer presentation, measures
+widths once after the cell transaction, and restores the usual resize policy
+for non-pointer presentations. Unchanged histogram layout avoids a forced
+disable/enable update cycle. The Statistics updating indicator occupies a
+fixed rightmost header slot rather than covering the table; Plots keeps its
+existing overlay. No new analysis or input delays are introduced.
+
+Explicit presentation state notifications drive export readiness on request
+revocation and publication. Statistics Copy/Export becomes available once
+the current worker has published Statistics, while Histogram Export waits for
+its own current plot transaction. Cell/model notifications for other modes
+are coalesced; Difference readiness does not resolve source paths (explicit
+export still takes the existing snapshot). The old visible preview is never
+exported as the current pointer ROI. Existing numeric semantics, extension
+contract and Handoff remain unchanged.
+
+Synthetic FHD, 256 bins, eight distinct two-image Ctrl-drag gestures per
+bit depth, 70 scheduled moves immediately after each release, pre-W06
+(cf287456) versus W06, same instrumented Linux offscreen harness:
+
+| Metric | 8-bit baseline | 8-bit W06 | 16-bit baseline | 16-bit W06 |
+| --- | ---: | ---: | ---: | ---: |
+| Statistics render p50/p95 (ms) | 9.191/31.100 | 1.604/3.711 | 17.015/79.315 | 1.682/3.066 |
+| Export readiness calls (total) | 235 | 32 | 373 | 32 |
+| Input lateness p50/p95 (ms) | 2.610/41.486 | 1.624/18.975 | 3.269/47.794 | 1.861/25.877 |
+| Guide callback gap p50/p95 (ms) | 11.183/33.657 | 11.316/24.607 | 11.801/40.511 | 11.111/23.101 |
+| ROI settled p50/p95 (ms) | 77.143/127.755 | 54.744/76.970 | 97.202/150.843 | 65.822/83.971 |
+
+All eight distinct gestures committed in each group without decode during
+hover. This is a single synthetic comparison on variable sandbox CPU, not a
+Windows performance guarantee. The 16-bit maximum guide gap remained
+84.697 ms, so the remaining tail is not considered resolved. In this run,
+non-hover ROI settled timings did not uniformly improve. Revalidate with
+the W05 Windows commands above, focusing on immediate hover after release
+and export re-enabling without clicks.
+
+Local focused W06 suite: 60 passed (194 warnings with the available unpinned
+Linux Qt environment). Coverage includes actual two-image Ctrl-drag with a
+gated worker, header placement, stage-specific export readiness, cache
+revisit, Difference readiness without path resolution, and column sizing.
+A separate broader run had one plot-controls alignment assertion fail
+(1-pixel center mismatch); the exact pre-W06 source reproduces that failure
+in the same environment. It was not changed or suppressed. Pinned CI and
+native Windows suite/interaction acceptance remain pending.

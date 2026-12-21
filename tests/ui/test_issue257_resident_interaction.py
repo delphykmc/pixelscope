@@ -359,3 +359,119 @@ def test_continuous_ctrl_drag_never_publishes_superseded_analysis_mid_gesture(
     finally:
         release.set()
         window.close()
+
+
+def test_pointer_export_reenables_without_click_and_indicator_is_in_header(
+    qtbot, monkeypatch, tmp_path
+):
+    """Export follows presentation lifecycle, not model dataChanged or mouse clicks."""
+    paths = [tmp_path / f"export-roi-{i}.png" for i in range(2)]
+    rng = np.random.default_rng(257)
+    for path in paths:
+        assert cv2.imwrite(str(path), rng.integers(0, 65536, (512, 512, 3), dtype=np.uint16))
+    window = MainWindow(performance_settings=PerformanceSettings(preload_enabled=False))
+    qtbot.addWidget(window)
+    compose_main_window_presentation(window)
+    window.resize(1500, 900)
+    window.show()
+    panel = window.comparison_analysis_panel
+    controller = window.analysis_export_controller
+    started, release = Event(), Event()
+    original_compute = analysis.analyze_roi
+    original_render = panel._render
+    original_refresh = controller.refresh_actions
+    refreshes = []
+
+    def compute(source, bounds, *args):
+        if bounds.width < 512 and not started.is_set():
+            started.set()
+            assert release.wait(15)
+        return original_compute(source, bounds, *args)
+
+    def hold_plot(*args, **kwargs):
+        original_render(*args, **kwargs)
+        panel._histogram_timer.stop()
+
+    def refresh_actions():
+        refreshes.append(1)
+        original_refresh()
+
+    monkeypatch.setattr(analysis, "analyze_roi", compute)
+    ids = window._register_inputs(tuple(ImageInput(p) for p in paths), resolve_raw_profiles=False)
+    painted = set()
+    for viewer in window.multi_compare_view.viewers:
+        viewer.first_frame_painted.connect(painted.add)
+    try:
+        window._select_document_ids(ids)
+        qtbot.waitUntil(lambda: set(ids) <= painted and _settled(panel), timeout=5000)
+        assert controller.statistics_action.isEnabled()
+        assert controller.histogram_action.isEnabled()
+        viewer = window.multi_compare_view.visible_viewers[0]
+        window.fit_image()
+        qtbot.wait(30)
+        monkeypatch.setattr(panel, "_render", hold_plot)
+        monkeypatch.setattr(controller, "refresh_actions", refresh_actions)
+
+        assert panel.statistics_activity_slot.parentWidget() is controller.statistics_header
+        overlay = panel.statistics_activity
+        assert overlay.parentWidget() is panel.statistics_activity_slot
+        _drag(viewer, (20, 20), (220, 220))
+        assert not controller.statistics_action.isEnabled()
+        assert not controller.statistics_toolbar_action.isEnabled()
+        assert not controller.statistics_copy_button.isEnabled()
+        assert not controller.histogram_action.isEnabled()
+        qtbot.waitUntil(started.is_set)
+        qtbot.waitUntil(overlay.isVisible)
+        assert (
+            panel.statistics_activity_slot.geometry().right()
+            == controller.statistics_header.rect().right()
+        )
+        # The ROI editor itself may change height after the first ROI. Compare
+        # only the indicator visibility change in the same committed state.
+        overlay.hide()
+        old_size = panel.statistics_stack.size()
+        overlay._reveal()
+        assert overlay.isVisible()
+        assert panel.statistics_stack.size() == old_size
+        assert panel.statistics_activity_slot.rect().contains(overlay.geometry())
+        release.set()
+        # Deliberately do not click a widget or refresh actions manually.
+        qtbot.waitUntil(lambda: _settled(panel) and panel._pending_histogram is not None)
+        assert controller.statistics_action.isEnabled()
+        assert controller.statistics_toolbar_action.isEnabled()
+        assert controller.statistics_copy_button.isEnabled()
+        assert not controller.histogram_action.isEnabled()
+        assert not overlay.pending
+        panel._finish_deferred_histogram()
+        assert controller.histogram_action.isEnabled()
+        assert controller.statistics_action.isEnabled()
+        assert len(refreshes) < 20, "Export rechecked per statistics cell"
+
+        # A cache revisit can publish identical values without dataChanged.
+        first = window._shared_roi
+        monkeypatch.setattr(panel, "_render", original_render)
+        _drag(viewer, (40, 40), (240, 240))
+        qtbot.waitUntil(lambda: _settled(panel) and panel.get_current_histogram_token() is not None)
+        _drag(viewer, (20, 20), (220, 220))
+        assert first == window._shared_roi
+        qtbot.waitUntil(lambda: _settled(panel) and panel.get_current_histogram_token() is not None)
+        assert controller.statistics_action.isEnabled()
+        assert controller.histogram_action.isEnabled()
+
+        # UI readiness must not resolve a network path just to test whether
+        # a Difference result exists. Explicit export still owns resolution.
+        window.difference_panel.calculate_difference()
+        qtbot.waitUntil(
+            lambda: window.difference_panel.last_result is not None
+            and window.difference_panel._worker is None
+        )
+
+        def forbidden_identity(*_args):
+            raise AssertionError("readiness must not resolve a source path")
+
+        monkeypatch.setattr(controller, "_source_identity", forbidden_identity)
+        controller.refresh_actions()
+        assert controller.difference_metrics_export_button.isEnabled()
+    finally:
+        release.set()
+        window.close()
