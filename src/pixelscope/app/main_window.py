@@ -1547,7 +1547,7 @@ class MainWindow(QMainWindow):
         load_latency_trace.mark("foreground_load_worker_queued", document_id=target_id)
 
     def _load_started(self, path: Path) -> None:
-        self.structured_status.task.setText(f"Loading {path.name}…")
+        self._update_foreground_task_status()
         self.statusBar().showMessage(f"Loading {path.name}...")
 
     def _load_succeeded(self, target_id: str, request_token: int, result: object) -> None:
@@ -1585,9 +1585,7 @@ class MainWindow(QMainWindow):
             # the comparison analysis transaction to complete.
             self._publish_pending_foreground_view(result)
         self._evict_resident_documents()
-        self.structured_status.task.setText(
-            "Ready" if self._selected_load_batch_complete() else "Loading…"
-        )
+        self._update_foreground_task_status()
         self.statusBar().showMessage(f"Loaded {result.display_name}", 2500)
         self._notify_named_review_terminal()
 
@@ -1606,9 +1604,14 @@ class MainWindow(QMainWindow):
             self.viewer.set_document(document, fit=False)
             roi = self._shared_roi
             self.viewer.set_roi_bounds(
-                roi if roi is None or roi_fits_shape(document.reference_shape, roi) else None
+                roi
+                if document.preview is not None
+                and (roi is None or roi_fits_shape(document.reference_shape, roi))
+                else None
             )
-            self.viewer.set_line_selection(self._shared_line)
+            self.viewer.set_line_selection(
+                self._shared_line if document.preview is not None else None
+            )
             self._set_active_document(document)
 
     def _load_failed(
@@ -1620,19 +1623,38 @@ class MainWindow(QMainWindow):
     ) -> None:
         if self._closing:
             return
-        if request_token is not None and self._load_tokens.get(target_id) != request_token:
+        if target_id not in self.documents or (
+            request_token is not None and self._load_tokens.get(target_id) != request_token
+        ):
             self._normal_load_stale_drop_count += 1
             return
         self._record_runtime_failure("foreground-load", "decode", error)
         LOGGER.error("Image load failed: %s\n%s", error.message, error.traceback_text)
         self.residency_manager.remove(target_id)
-        document = ImageDocument.error_document(path.name, error.message, path)
-        document.document_id = target_id
+        document = replace(
+            self.documents[target_id],
+            source=None,
+            preview=None,
+            spatial_sampling=None,
+            yuv_frame=None,
+            encoded_source_sha256=None,
+            statistics_cache={},
+            histogram_cache={},
+            loading_state="error",
+            error_state=error.message,
+        )
         self.documents[target_id] = document
         self._update_document_item(document)
         if self._selected_load_batch_complete():
             self._render_selection(preserve_view=True)
-        self.structured_status.task.setText("Error")
+        elif target_id in {
+            item.document_id for item in self.current_comparison_documents()
+        }:
+            self._publish_pending_foreground_view(document)
+            self._set_comparison_statistics(
+                self.comparison_analysis_panel.region_scope.currentText()
+            )
+        self._update_foreground_task_status()
         self.statusBar().showMessage(f"Failed to load {path.name}: {error.message}", 5000)
         self._notify_named_review_terminal()
 
@@ -1671,6 +1693,18 @@ class MainWindow(QMainWindow):
             for document in self.current_comparison_documents()
         )
 
+    def _update_foreground_task_status(self) -> None:
+        page = self.current_comparison_documents()
+        if any(document.loading_state == "error" for document in page):
+            text = "Error"
+        elif not self._selected_load_batch_complete():
+            text = "Loading…"
+        elif any(document.source is None for document in page):
+            text = "Incomplete"
+        else:
+            text = "Ready"
+        self.structured_status.task.setText(text)
+
     def _worker_finished(self, task_id: str) -> None:
         self._workers.pop(task_id, None)
         self._load_worker_targets.pop(task_id, None)
@@ -1678,7 +1712,7 @@ class MainWindow(QMainWindow):
             return
         self._evict_resident_documents()
         if not self._workers and not self._promoted_preload_tokens:
-            self.structured_status.task.setText("Ready")
+            self._update_foreground_task_status()
             self._refresh_preload_plan()
 
     def _refresh_preload_plan(self) -> None:
@@ -1964,7 +1998,7 @@ class MainWindow(QMainWindow):
         if request is not None:
             self.preload_controller.finish_worker(request)
         if not self._workers and not self._promoted_preload_tokens:
-            self.structured_status.task.setText("Ready")
+            self._update_foreground_task_status()
         self._refresh_preload_plan()
 
     def _cancel_preload_workers(self, *, include_promoted: bool = False) -> None:
@@ -2273,6 +2307,7 @@ class MainWindow(QMainWindow):
             self._evict_resident_documents()
             self._update_file_states([], None)
             self._update_comparison_page_controls()
+            self._update_foreground_task_status()
             self._refresh_preload_plan()
             return
 
@@ -2288,6 +2323,7 @@ class MainWindow(QMainWindow):
             self.residency_manager.touch(document.document_id)
 
         self._normalize_shared_roi(analysis_ready)
+        self._normalize_shared_line(analysis_ready)
         render_trace.checkpoint("normalize_roi")
 
         self.difference_panel.set_documents(
@@ -2421,8 +2457,9 @@ class MainWindow(QMainWindow):
                         f"[{local_slot}/{len(documents)}] {document.display_name}"
                     )
                 self._set_single_navigation(document.document_id)
-                self.viewer.set_roi_bounds(self._shared_roi)
-                self.viewer.set_line_selection(self._shared_line)
+                current_preview = self.viewer.document is document
+                self.viewer.set_roi_bounds(self._shared_roi if current_preview else None)
+                self.viewer.set_line_selection(self._shared_line if current_preview else None)
                 self.central_stack.setCurrentWidget(self.viewer)
                 visible_state = [document]
         elif self._channel_split_active:
@@ -2492,14 +2529,8 @@ class MainWindow(QMainWindow):
         self._evict_resident_documents()
         render_trace.checkpoint("source_residency_and_worker_cleanup")
 
-        self._normalize_shared_line(analysis_ready)
         region_name = self.comparison_analysis_panel.region_scope.currentText()
-        analysis_bounds = self._shared_roi if region_name == "Active ROI" else None
-        self.comparison_analysis_panel.set_documents(
-            analysis_ready,
-            analysis_bounds,
-            region_name,
-        )
+        self._set_comparison_statistics(region_name)
         render_trace.checkpoint("analysis_panel_set_documents")
         if len(analysis_ready) == 1:
             load_latency_trace.mark(
@@ -2549,6 +2580,7 @@ class MainWindow(QMainWindow):
         render_trace.checkpoint("files_status_icons_and_tooltips")
         self._update_comparison_page_controls()
         render_trace.checkpoint("comparison_page_controls")
+        self._update_foreground_task_status()
         self._refresh_preload_plan()
         render_trace.checkpoint("preload_planning_and_end")
         memo = self.__dict__.get("named_review_coordinator")
@@ -2826,15 +2858,30 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{region} is not available.", 3000)
         self._render_selection(preserve_view=True)
 
+    def _complete_comparison_sources(self) -> list[ImageDocument]:
+        page = self.current_comparison_documents()
+        return page if all(document.source is not None for document in page) else []
+
+    def _set_comparison_statistics(self, region_name: str) -> None:
+        page = self.current_comparison_documents()
+        ready = self._complete_comparison_sources()
+        panel = self.comparison_analysis_panel
+        if page and not ready:
+            unavailable = any(
+                document.loading_state == "error"
+                or document.document_id in self._raw_profile_prompt_suppressed
+                for document in page
+            )
+            panel.set_incomplete_comparison(self._shared_roi, region_name, unavailable=unavailable)
+        else:
+            bounds = self._shared_roi if region_name == "Active ROI" else None
+            panel.set_documents(ready, bounds, region_name)
+
     def _line_source_documents(
         self, visible_documents: list[ImageDocument] | None = None
     ) -> list[ImageDocument]:
         del visible_documents
-        return [
-            document
-            for document in self.current_comparison_documents()
-            if document.source is not None
-        ]
+        return self._complete_comparison_sources()
 
     def _line_reference_priority_ids(
         self,
@@ -3642,7 +3689,7 @@ class MainWindow(QMainWindow):
             self.viewer.set_roi_bounds(self._shared_roi)
             self.multi_compare_view.set_shared_roi(self._shared_roi)
         self.comparison_analysis_panel.set_active_roi(self._shared_roi)
-        self.comparison_analysis_panel.set_documents(ready, self._shared_roi)
+        self._set_comparison_statistics("Active ROI")
         self.difference_panel.set_active_roi(self._shared_roi)
         roi = self._shared_roi
         self.statusBar().showMessage(f"ROI x={roi.x}, y={roi.y}, {roi.width} x {roi.height}", 3000)
@@ -3722,12 +3769,7 @@ class MainWindow(QMainWindow):
         self.comparison_analysis_panel.set_active_roi(None)
         self.viewer.set_roi_bounds(None)
         self.multi_compare_view.clear_roi()
-        ready = [
-            document
-            for document in self.current_comparison_documents()
-            if document.source is not None
-        ]
-        self.comparison_analysis_panel.set_documents(ready, None)
+        self._set_comparison_statistics("Full image")
         self.difference_panel.set_active_roi(None)
 
     def clear_line(self) -> None:

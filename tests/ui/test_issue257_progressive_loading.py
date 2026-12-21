@@ -12,8 +12,10 @@ from PySide6.QtCore import Qt, QTimer
 from pixelscope.app.bootstrap import compose_main_window_presentation
 from pixelscope.app.main_window import MainWindow
 from pixelscope.core.performance_settings import PerformanceSettings
+from pixelscope.core.roi import RoiBounds
 from pixelscope.io.path_discovery import ImageInput
 from pixelscope.workers import image_load_worker
+from pixelscope.workers.task_worker import TaskError
 
 pytestmark = pytest.mark.usefixtures("isolated_synced_qsettings")
 
@@ -106,3 +108,210 @@ def test_ready_tile_paints_while_other_read_is_blocked(
     assert sorted(calls) == paths
     assert [d.document_id for d in window.selected_documents] == ids
     window.close()
+
+
+@pytest.mark.parametrize("blocked_index", [0, 1])
+def test_mixed_shape_initial_fit_is_primary_not_completion_order(
+    qtbot, monkeypatch, tmp_path, blocked_index
+):
+    paths = [tmp_path / f"mixed-{index}.png" for index in range(2)]
+    for path, shape in zip(paths, [(180, 640), (440, 120)], strict=True):
+        assert cv2.imwrite(str(path), np.full((*shape, 3), 300, dtype=np.uint16))
+    window = MainWindow(performance_settings=PerformanceSettings(preload_enabled=False))
+    qtbot.addWidget(window)
+    compose_main_window_presentation(window)
+    window.resize(1400, 880)
+    window.show()
+    started, release = Event(), Event()
+    read = image_load_worker.read_image
+
+    def gated_read(path):
+        if path == paths[blocked_index]:
+            started.set()
+            assert release.wait(15)
+        return read(path)
+
+    monkeypatch.setattr(image_load_worker, "read_image", gated_read)
+    ids = window._register_inputs(
+        tuple(ImageInput(path) for path in paths), resolve_raw_profiles=False
+    )
+    try:
+        window._select_document_ids(ids)
+        qtbot.waitUntil(started.is_set)
+        qtbot.waitUntil(lambda: window.documents[ids[1 - blocked_index]].source is not None)
+        assert window.documents[ids[blocked_index]].source is None
+        assert window.multi_compare_view._pending_initial_fit is not None
+        release.set()
+        qtbot.waitUntil(lambda: not window._workers, timeout=5000)
+        viewers = window.multi_compare_view._ready_viewers()
+        assert len(viewers) == 2
+        assert viewers[0].document.document_id == ids[0]
+        qtbot.waitUntil(
+            lambda: all(
+                v.measure_physical_zoom().valid and not v._geometry_timer.isActive()
+                for v in viewers
+            )
+        )
+
+        def geometry():
+            return [
+                (v.measure_physical_zoom().percent, np.asarray(v.view_box.viewRange()))
+                for v in viewers
+            ]
+
+        actual = geometry()
+        window.fit_image()
+        expected = geometry()
+        for (percent, ranges), (fit_percent, fit_ranges) in zip(actual, expected, strict=True):
+            assert percent == pytest.approx(fit_percent, rel=0.02)
+            np.testing.assert_allclose(ranges, fit_ranges, atol=2, rtol=0.02)
+    finally:
+        release.set()
+        window.close()
+
+
+def test_partial_roi_waits_for_small_peer_and_never_exports_subset(qtbot, monkeypatch, tmp_path):
+    paths = [tmp_path / f"roi-peer-{index}.png" for index in range(2)]
+    for path, shape in zip(paths, [(256, 256), (64, 96)], strict=True):
+        assert cv2.imwrite(str(path), np.full((*shape, 3), 300, dtype=np.uint16))
+    window = MainWindow(performance_settings=PerformanceSettings(preload_enabled=False))
+    qtbot.addWidget(window)
+    compose_main_window_presentation(window)
+    window.show()
+    started, release = Event(), Event()
+    read = image_load_worker.read_image
+
+    def gated_read(path):
+        if path == paths[1]:
+            started.set()
+            assert release.wait(15)
+        return read(path)
+
+    monkeypatch.setattr(image_load_worker, "read_image", gated_read)
+    ids = window._register_inputs(
+        tuple(ImageInput(path) for path in paths), resolve_raw_profiles=False
+    )
+    panel = window.comparison_analysis_panel
+    export = window.analysis_export_controller
+    try:
+        window._select_document_ids(ids)
+        qtbot.waitUntil(started.is_set)
+        qtbot.waitUntil(lambda: window.documents[ids[0]].source is not None)
+        # A valid provisional ROI on the first tile is outside the late peer.
+        assert window._shared_roi_changed(RoiBounds(120, 120, 32, 32))
+        assert window._shared_roi is not None
+        assert panel._worker is None
+        assert panel.get_current_analysis_token() is None
+        assert not export.statistics_action.isEnabled()
+        assert not export.histogram_action.isEnabled()
+        assert "Waiting" in panel.status.text()
+        with pytest.raises(OSError, match="updating"):
+            panel.export_csv(tmp_path / "partial.csv")
+        release.set()
+        qtbot.waitUntil(lambda: not window._workers, timeout=5000)
+        qtbot.waitUntil(lambda: panel.get_current_analysis_token() is not None, timeout=5000)
+        assert window._shared_roi is None
+        assert all(
+            v.current_roi_bounds() is None for v in window.multi_compare_view._ready_viewers()
+        )
+        assert len(panel.last_results) == 2
+        assert export.statistics_action.isEnabled()
+    finally:
+        release.set()
+        window.close()
+
+
+def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monkeypatch, tmp_path):
+    paths = [tmp_path / f"error-peer-{index}.png" for index in range(3)]
+    for path in paths:
+        assert cv2.imwrite(str(path), np.full((64, 96, 3), 300, dtype=np.uint16))
+    window = MainWindow(performance_settings=PerformanceSettings(preload_enabled=False))
+    qtbot.addWidget(window)
+    compose_main_window_presentation(window)
+    window.show()
+    window._load_pool.setMaxThreadCount(3)
+    release, slow_started, fail_once = Event(), Event(), Event()
+    fail_once.set()
+    read = image_load_worker.read_image
+
+    def gated_read(path):
+        if path == paths[1] and fail_once.is_set():
+            raise OSError("synthetic decode failure")
+        if path == paths[2]:
+            slow_started.set()
+            assert release.wait(15)
+        return read(path)
+
+    monkeypatch.setattr(image_load_worker, "read_image", gated_read)
+    ids = window._register_inputs(
+        tuple(ImageInput(path) for path in paths), resolve_raw_profiles=False
+    )
+    panel = window.comparison_analysis_panel
+    export = window.analysis_export_controller
+    try:
+        window._select_document_ids(ids)
+        qtbot.waitUntil(slow_started.is_set)
+        qtbot.waitUntil(lambda: window.documents[ids[1]].loading_state == "error")
+        qtbot.waitUntil(lambda: window.documents[ids[0]].source is not None)
+        failed = window.documents[ids[1]]
+        tile = next(
+            v
+            for v in window.multi_compare_view.visible_viewers
+            if v.presented_document is failed
+        )
+        assert tile.document is None
+        assert not tile._loading_timer.isActive()
+        assert "Load failed" in tile.header.meta.text()
+        assert not release.is_set()
+        assert "incomplete" in panel.status.text()
+        assert not export.statistics_action.isEnabled()
+        old_token = window._load_tokens[ids[1]]
+        old_generation = failed.generation
+        release.set()
+        qtbot.waitUntil(lambda: not window._workers, timeout=5000)
+        assert window.structured_status.task.text() == "Error"
+        assert panel.get_current_analysis_token() is None
+        assert not export.histogram_action.isEnabled()
+
+        # Removing the unavailable member restores ordinary complete analysis.
+        window._select_document_ids([ids[0], ids[2]])
+        qtbot.waitUntil(lambda: panel.get_current_analysis_token() is not None, timeout=5000)
+        assert len(panel.last_results) == 2
+        fail_once.clear()
+        window._mark_document_for_reload(ids[1])
+        window._select_document_ids(ids)
+        qtbot.waitUntil(lambda: not window._workers, timeout=5000)
+        qtbot.waitUntil(lambda: panel.get_current_analysis_token() is not None, timeout=5000)
+        assert len(panel.last_results) == 3
+        assert window.documents[ids[1]].generation == old_generation + 1
+        current = window.documents[ids[1]]
+        window._load_failed(
+            ids[1],
+            paths[1],
+            TaskError("obsolete", ids[1], old_generation, "stale", "OSError", ""),
+            old_token,
+        )
+        assert window.documents[ids[1]] is current
+        assert window.structured_status.task.text() == "Ready"
+        assert export.statistics_action.isEnabled()
+
+        # A reread may retain its previous preview while pending, but a
+        # terminal failure must not retain old pixels or result authority.
+        fail_once.set()
+        window._mark_document_for_reload(ids[1])
+        window._render_selection(preserve_view=True)
+        qtbot.waitUntil(lambda: not window._workers, timeout=5000)
+        failed = window.documents[ids[1]]
+        assert failed.loading_state == "error"
+        tile = next(
+            v
+            for v in window.multi_compare_view.visible_viewers
+            if v.presented_document is failed
+        )
+        assert tile.document is None
+        assert failed.generation == old_generation + 2
+        assert not tile._loading_timer.isActive()
+        assert not export.statistics_action.isEnabled()
+    finally:
+        release.set()
+        window.close()

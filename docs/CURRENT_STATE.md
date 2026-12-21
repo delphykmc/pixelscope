@@ -30,6 +30,12 @@ delays remain. Owner reports noticeable native Windows interaction
 improvement on W06; the full pinned Windows suite, required CI, and remaining
 I/O diagnostics are not yet complete.
 
+W07 follow-up candidate makes initial synchronized Fit independent of mixed-size
+load order while preserving user navigation, publishes failed tiles immediately,
+and fences comparison Statistics/Histogram/Line until the selected native page
+is complete. See the active plan for pending regression validation and remaining
+worst-case latency work.
+
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)
 
 A bounded, decoded-source-independent ROI result cache for verified ordinary

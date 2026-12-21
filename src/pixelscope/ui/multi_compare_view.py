@@ -70,6 +70,7 @@ class MultiCompareView(QWidget):
         self._review_apply_checkpoint: _ReviewApplyCheckpoint | None = None
         self._review_rollback_error: str | None = None
         self._layout_refit_active = False
+        self._pending_initial_fit: tuple[tuple[str, int], ...] | None = None
         self._document_count = 0
         self._arranged_count = -1
         self._primary_controls_enabled = False
@@ -89,8 +90,10 @@ class MultiCompareView(QWidget):
                 lambda x, y, value, active=viewer: self._on_cursor(active, x, y, value)
             )
             viewer.activated.connect(self.cancel_review_restore)
+            viewer.activated.connect(self._cancel_pending_initial_fit)
             viewer.activated.connect(self._activate_viewer)
             viewer.view_box.user_navigation_started.connect(self.cancel_review_restore)
+            viewer.view_box.user_navigation_started.connect(self._cancel_pending_initial_fit)
             viewer.focus_requested.connect(self._request_focus)
             viewer.zoom_changed.connect(self.zoom_changed)
             viewer.roi_changed.connect(self.roi_changed)
@@ -150,7 +153,16 @@ class MultiCompareView(QWidget):
             and self._active_viewer.document is not None
             else None
         )
-        requires_refit = not preserve_view or self._layout_refit_active
+        page = tuple((d.document_id, d.generation) for d in documents[: self.capacity])
+        pending = any(d.loading_state in ("pending", "loading") for d in documents)
+        if not preserve_view:
+            self._pending_initial_fit = page if pending and self.sync_enabled else None
+        elif self._pending_initial_fit != page:
+            self._pending_initial_fit = None
+        final_initial_fit = self._pending_initial_fit == page and not pending
+        if final_initial_fit:
+            self._pending_initial_fit = None
+        requires_refit = not preserve_view or self._layout_refit_active or final_initial_fit
         self._layout_refit_active = requires_refit
         for viewer in self.viewers:
             if requires_refit:
@@ -166,7 +178,9 @@ class MultiCompareView(QWidget):
             (
                 v
                 for v in self.visible_viewers
-                if v.document is not None and v.document.preview is not None
+                if v.document is not None
+                and v.document is v.presented_document
+                and v.document.preview is not None
             ),
             None,
         )
@@ -228,8 +242,8 @@ class MultiCompareView(QWidget):
                     else:
                         position = f"{logical_slot}/{total}"
                     viewer.set_header(f"[{position}] {document.display_name}")
-                viewer.set_roi_bounds(roi)
-                viewer.set_line_selection(line)
+                viewer.set_roi_bounds(roi if viewer.document is document else None)
+                viewer.set_line_selection(line if viewer.document is document else None)
         finally:
             if updates_were_enabled:
                 self.setUpdatesEnabled(True)
@@ -256,21 +270,20 @@ class MultiCompareView(QWidget):
                 was_syncing = self._syncing_range
                 self._syncing_range = True
                 try:
-                    for viewer in self.occupied_viewers:
+                    for viewer in self._ready_viewers():
                         viewer.set_physical_zoom(preserved_percent, (center[0], center[1]))
                 finally:
                     self._syncing_range = was_syncing
         elif (
             requires_refit
             and documents
-            and all(document.preview is not None for document in documents)
+            and (final_initial_fit or all(document.preview is not None for document in documents))
         ):
             self.fit_images()
             self._finish_layout_refit()
         elif requires_refit and any(document.preview is not None for document in documents):
-            # Ready tiles are usable while a peer is loading. Do not keep
-            # synchronized navigation suspended until the last read returns,
-            # or refit the user's chosen view when that read completes.
+            # Keep ready tiles interactive. The separate initial-fit intent
+            # is revoked by actual input, not by programmatic range changes.
             self._finish_layout_refit()
         elif not documents or all(
             document.loading_state not in ("pending", "loading") for document in documents
@@ -328,7 +341,7 @@ class MultiCompareView(QWidget):
 
     def set_shared_roi(self, bounds: RoiBounds | None) -> None:
         for viewer in self.visible_viewers:
-            viewer.set_roi_bounds(bounds)
+            viewer.set_roi_bounds(bounds if viewer.document is viewer.presented_document else None)
 
     def publish_pending_document(
         self,
@@ -347,7 +360,7 @@ class MultiCompareView(QWidget):
             ),
             None,
         )
-        if viewer is None or document.preview is None:
+        if viewer is None or (document.preview is None and document.loading_state != "error"):
             return False
         anchor = next(
             (
@@ -362,19 +375,22 @@ class MultiCompareView(QWidget):
         try:
             viewer.set_document(document, fit=viewer.document is not viewer.presented_document)
             viewer.set_roi_bounds(
-                roi if roi is None or roi_fits_shape(document.reference_shape, roi) else None
+                roi
+                if document.preview is not None
+                and (roi is None or roi_fits_shape(document.reference_shape, roi))
+                else None
             )
-            viewer.set_line_selection(line)
-            if self.sync_enabled and anchor is not None:
+            viewer.set_line_selection(line if document.preview is not None else None)
+            if document.preview is not None and self.sync_enabled and anchor is not None:
                 percent = anchor.measure_physical_zoom().percent
                 x_range, y_range = anchor.view_box.viewRange()
                 if percent is not None:
                     viewer.set_physical_zoom(percent, (sum(x_range) / 2, sum(y_range) / 2))
-            if self._layout_refit_active:
+            if self._layout_refit_active and document.preview is not None:
                 self._finish_layout_refit()
         finally:
             self._syncing_range = was_syncing
-        if (
+        if document.preview is not None and (
             self._active_viewer is None
             or self._active_viewer.document is None
             or self._active_viewer.document is not self._active_viewer.presented_document
@@ -406,15 +422,30 @@ class MultiCompareView(QWidget):
 
     def set_shared_line(self, selection: LineSelection | None) -> None:
         for viewer in self.visible_viewers:
-            viewer.set_line_selection(selection)
+            viewer.set_line_selection(
+                selection if viewer.document is viewer.presented_document else None
+            )
+
+    def _cancel_pending_initial_fit(self, *_args: object) -> None:
+        self._pending_initial_fit = None
+
+    def _ready_viewers(self) -> list[ImageViewer]:
+        return [
+            viewer
+            for viewer in self.occupied_viewers
+            if viewer.document is viewer.presented_document
+            and viewer.document is not None
+            and viewer.document.preview is not None
+        ]
 
     def fit_images(self) -> None:
         # set_documents() legitimately fits as a foreground load finishes.
         if not self._review_restoring and not self._layout_refit_active:
             self.cancel_review_restore()
-        occupied = [viewer for viewer in self.visible_viewers if viewer.document is not None]
+        occupied = self._ready_viewers()
         if not occupied:
             return
+        self._cancel_pending_initial_fit()
         self._syncing_range = True
         try:
             if not self.sync_enabled:
@@ -430,9 +461,10 @@ class MultiCompareView(QWidget):
     def zoom_100_percent(self) -> None:
         if not self._review_restoring:
             self.cancel_review_restore()
-        occupied = [viewer for viewer in self.visible_viewers if viewer.document is not None]
+        occupied = self._ready_viewers()
         if not occupied:
             return
+        self._cancel_pending_initial_fit()
         self._syncing_range = True
         try:
             if not self.sync_enabled:
@@ -446,6 +478,7 @@ class MultiCompareView(QWidget):
             self._syncing_range = False
 
     def zoom_by(self, factor: float) -> None:
+        self._cancel_pending_initial_fit()
         if not self._review_restoring:
             self.cancel_review_restore()
         anchor = self._active_viewer or next(
@@ -466,6 +499,8 @@ class MultiCompareView(QWidget):
     def set_sync_enabled(self, enabled: bool) -> None:
         if enabled != self.sync_enabled and not self._review_restoring:
             self.cancel_review_restore()
+        if enabled != self.sync_enabled:
+            self._cancel_pending_initial_fit()
         self.sync_enabled = enabled
 
     def set_layout_kind(self, kind: str, focus_document_id: str | None = None) -> None:
@@ -635,7 +670,13 @@ class MultiCompareView(QWidget):
             with suppress(RuntimeError, TypeError):
                 viewer.activated.disconnect(self.cancel_review_restore)
             with suppress(RuntimeError, TypeError):
+                viewer.activated.disconnect(self._cancel_pending_initial_fit)
+            with suppress(RuntimeError, TypeError):
                 viewer.view_box.user_navigation_started.disconnect(self.cancel_review_restore)
+            with suppress(RuntimeError, TypeError):
+                viewer.view_box.user_navigation_started.disconnect(
+                    self._cancel_pending_initial_fit
+                )
             viewer.shutdown()
 
     def _sync_primary_control_visibility(self, workspace_visible: bool) -> None:
@@ -658,6 +699,8 @@ class MultiCompareView(QWidget):
 
     def _sync_range(self, source: ImageViewer, ranges: Any) -> None:
         if self._syncing_range or self._setting_documents:
+            return
+        if source.document is None or source.document is not source.presented_document:
             return
         if self._layout_refit_active:
             return
@@ -709,7 +752,11 @@ class MultiCompareView(QWidget):
 
     def _current_shared_range(self) -> list[list[float]] | None:
         for viewer in self.visible_viewers:
-            if viewer.document is not None and viewer.document.preview is not None:
+            if (
+                viewer.document is not None
+                and viewer.document is viewer.presented_document
+                and viewer.document.preview is not None
+            ):
                 return cast(list[list[float]], viewer.view_box.viewRange())
         return None
 
@@ -719,10 +766,7 @@ class MultiCompareView(QWidget):
             viewer.end_layout_refit()
 
     def _apply_range(self, ranges: Any, source: ImageViewer | None = None) -> None:
-        anchor = source or next(
-            (viewer for viewer in self.visible_viewers if viewer.document is not None),
-            None,
-        )
+        anchor = source or next(iter(self._ready_viewers()), None)
         if anchor is None:
             return
         was_syncing = self._syncing_range
@@ -740,8 +784,8 @@ class MultiCompareView(QWidget):
                 return
             center_x = (float(ranges[0][0]) + float(ranges[0][1])) / 2.0
             center_y = (float(ranges[1][0]) + float(ranges[1][1])) / 2.0
-            for viewer in self.visible_viewers:
-                if viewer.document is not None and (source is None or viewer is not anchor):
+            for viewer in self._ready_viewers():
+                if source is None or viewer is not anchor:
                     viewer.set_physical_zoom(percent, (center_x, center_y))
         finally:
             self._syncing_range = was_syncing
