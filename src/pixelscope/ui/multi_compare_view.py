@@ -404,7 +404,7 @@ class MultiCompareView(QWidget):
             self._syncing_range = was_syncing
         ready = self._ready_viewers()
         if self._active_viewer not in ready:
-            active = viewer if viewer in ready else next(iter(ready), None)
+            active = viewer if viewer in ready else (ready[0] if ready else None)
             if active is not None:
                 self._activate_viewer(active)
             else:
@@ -495,7 +495,9 @@ class MultiCompareView(QWidget):
         if not self._review_restoring:
             self.cancel_review_restore()
         ready = self._ready_viewers()
-        anchor = self._active_viewer if self._active_viewer in ready else next(iter(ready), None)
+        anchor = self._active_viewer
+        if anchor not in ready:
+            anchor = ready[0] if ready else None
         if anchor is not None:
             anchor.zoom_by(factor)
 
