@@ -253,3 +253,76 @@ Run `scripts/issue257_resident_benchmark.py --size uhd --repeats 20
 --burst-interval-ms 40` and inspect **burst_roi**, not warm_roi.
 The owner can use an approved synthetic-fixture directory on a network
 drive. No real images or internal measurements are required.
+
+### W05: resident ROI hover, exact uint16 moments and separate presentation
+
+The remaining synthetic repro uses two painted, resident PNGs and repeated
+distinct 200×200 Ctrl ROIs followed by ordinary mouse moves. Reducing display
+bins alone does not reduce native-code statistics. The existing uint16 path
+now reuses immutable integer code/squared-code tables, builds cumulative
+counts once per channel, and obtains moments with bounded int64 reductions.
+Variance is computed using Python integer intermediates to avoid overflow
+and high-DC cancellation; oversized reductions retain the previous histogram
+statistics path. Counts, edges, percentile interpolation, native dtype and
+measurement semantics are unchanged.
+
+Native multi-image **pointer** ROI results now publish Statistics separately
+from the Histogram widget transaction. The single owned zero-interval plot
+timer is paused by a new pointer press and revoked by a different committed
+request, clear or shutdown. The old values and curves remain visible, but
+the appropriate presentation token is revoked until that surface is current.
+Legacy Statistics copy/export also refuses pending pointer results. A small
+mouse-transparent delayed overlay on each analysis surface shows updating
+state without geometry changes; the 80 ms delay applies only to indicator
+visibility, never analysis submission. The 24 ms existing pointer-only
+coalescing policy is unchanged. Raw row-height recalculation is limited to
+topology changes during pointer results; hidden Pivot widgets are not rebuilt
+until selected, while the typed Pivot remains current. The chart transaction
+still updates all curves together, including a hidden Histogram tab, to
+preserve existing plot/export behavior. Initial load, selection, numeric ROI
+and YUV delegate rendering retain their existing synchronous presentation
+contract. No downstream API or frozen Handoff changes.
+
+Synthetic comparison, exact pre-W05 #260 HEAD (876e134e) against W05,
+FHD, 256 display bins, 8 distinct gestures per storage/content range, 70
+scheduled 5 ms mouse moves immediately after each release. Both runs used the
+same harness; release-to-settled includes the pointer idle window, calculation
+and both presentations. Values below are p50/p95 milliseconds.
+
+| Metric | 8-bit baseline | 8-bit W05 | 12-bit content baseline | 12-bit content W05 | 16-bit baseline | 16-bit W05 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Per-image Stat | 2.946/8.947 | 3.749/8.648 | 26.944/44.834 | 8.121/31.013 | 17.494/32.853 | 5.189/10.683 |
+| Input deadline lateness | 3.876/47.204 | 2.511/33.815 | 12.112/92.196 | 3.214/33.665 | 6.669/82.019 | 2.065/30.148 |
+| Guide callback gap | 12.867/33.007 | 11.839/37.320 | 13.623/66.560 | 12.131/37.019 | 13.315/54.136 | 11.645/30.448 |
+| ROI settled | 82.104/156.369 | 83.386/130.205 | 154.804/199.153 | 99.115/140.141 | 123.221/161.934 | 92.959/111.693 |
+
+Every hover group committed all eight distinct ROIs, with no decode during
+hover. The guide gaps are delivered scene callback intervals, not paint-to-
+display latency; pyqtgraph coalesces moves. The Linux sandbox CPU is variable;
+8-bit Stat p50 and guide gap p95 did not improve in this run. 16-bit input
+lateness p95 improved but remains above the 16.7 ms aspirational budget.
+No production Windows or SMB performance acceptance is inferred.
+
+Windows, from the existing #260 branch (synthetic only):
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_roi.py tests/ui/test_issue257_analysis_scheduler.py tests/ui/test_issue257_resident_interaction.py
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size fhd --repeats 8 --hover --include-8bit --bins 256
+.\.venv\Scripts\python.exe scripts/issue257_resident_benchmark.py --size fhd --repeats 8 --hover --include-8bit --bins Auto
+```
+
+For an approved writable network fixture directory, add `--fixture-parent`
+with that directory. Compare hover_roi guide_gap, input_late, Stat and settled
+rather than only repeated identical ROI cache hits. Stdout remains a scalar
+allowlist; stderr is not safe to share without review. Owner native Windows
+GUI and full suite remain mandatory prior to merge.
+
+Local W05 validation: 135 targeted numerical/UI/diagnostic tests passed
+(269 warnings in the unpinned Linux Qt environment); a subsequent 51-test
+focused run passed (57 warnings), including stale pointer presentation,
+overlay delay/input transparency/teardown, legacy export and Pivot
+compatibility. Changed-file Ruff lint/format and documentation contract
+passed. Scoped mypy with the available unpinned Qt stubs reported the same
+17 existing diagnostics before and after W05; pinned CPython 3.10/Qt CI
+remains authoritative.

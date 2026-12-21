@@ -794,7 +794,11 @@ class MainWindow(QMainWindow):
             return
         target = Path(path)
         self._remember_directory(target.parent)
-        self.comparison_analysis_panel.export_csv(target)
+        try:
+            self.comparison_analysis_panel.export_csv(target)
+        except OSError as exc:
+            self.statusBar().showMessage(f"Statistics export failed: {exc}", 4000)
+            return
         self.statusBar().showMessage(f"Exported {target.name}", 4000)
 
     def _create_selection_shortcuts(self) -> None:

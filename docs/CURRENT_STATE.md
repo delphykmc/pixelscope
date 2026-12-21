@@ -18,7 +18,12 @@ full-workspace synthetic FHD/UHD benchmark is available. The follow-up
 distinguishes continuous distinct Ctrl-drag ROI input from warm-cache
 revisits: the viewport owns ROI input independently of scene throttling,
 and multi-image pointer releases coalesce across a 24 ms idle window
-while newer pointer presses cancel obsolete work. Native Windows
+while newer pointer presses cancel obsolete work. W05 further optimizes
+exact uint16 statistics using bounded integer moments and separates the
+native multi-image pointer Statistics and Histogram presentation turns;
+mouse-transparent updating overlays preserve prior preview values but
+fence stale exports. Synthetic post-ROI hover probes report 8/12/16-bit
+content, delivery lateness and guide callback gaps; owner native Windows
 validation, layout tail optimization and further I/O diagnostics remain pending.
 
 ### 2026-12-18 Issue #255 Core analysis performance (PR #256)

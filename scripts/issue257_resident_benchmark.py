@@ -49,7 +49,9 @@ def run(args):
             paths = []
             rng = np.random.default_rng(257)
             for index in range(2):
-                image = rng.integers(0, 1 << bits, (*shape, 3), dtype=np.uint16)
+                image = rng.integers(
+                    0, 1 << bits, (*shape, 3), dtype=np.uint8 if bits == 8 else np.uint16
+                )
                 ok, encoded = cv2.imencode(".png", image)
                 if not ok:
                     raise RuntimeError("fixture encoding failed")
@@ -84,6 +86,10 @@ def run(args):
                 window.resize(1500, 900)
                 window.show()
                 panel = window.comparison_analysis_panel
+                panel.histogram_bins.setCurrentText(args.bins)
+                if args.hover:
+                    window.bottom_dock.show()
+                    window.bottom_tabs.setCurrentIndex(0)
                 painted = set()
                 for viewer in window.multi_compare_view.viewers:
                     viewer.first_frame_painted.connect(painted.add)
@@ -102,6 +108,9 @@ def run(args):
                             and token is not None
                             and token == panel.get_presented_analysis_token()
                             and len(panel.last_results) == 2
+                            and panel.get_presented_histogram_token() is not None
+                            and panel.get_current_histogram_token()
+                            == panel.get_presented_histogram_token()
                         ):
                             return
                         if perf_counter() >= deadline:
@@ -238,10 +247,125 @@ def run(args):
                         row["decode"] = decode_times[d:]
                         row["stat"] = stat_times[s:]
 
+                def hover():
+                    # Commit actual Ctrl gestures, then move the cursor at absolute
+                    # 5 ms deadlines for 350 ms. Do not wait for analysis between
+                    # release and hover. Report both delivery and guide callbacks.
+                    viewer = window.multi_compare_view.visible_viewers[0]
+                    viewport = viewer._graphics.viewport()
+                    window.fit_image()
+                    loop = QEventLoop()
+                    QTimer.singleShot(20, loop.quit)
+                    loop.exec()
+                    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+                    ctrl = Qt.KeyboardModifier.ControlModifier
+                    no_modifiers = Qt.KeyboardModifier.NoModifier
+                    row = {
+                        "expected": args.repeats,
+                        "committed": 0,
+                        "distinct": 0,
+                        "handler": [],
+                        "settled": [],
+                        "input_late": [],
+                        "guide_gap": [],
+                        "guide_count": 0,
+                        "decode": [],
+                        "stat": [],
+                    }
+                    group["phases"]["hover_roi"] = row
+                    d, s = len(decode_times), len(stat_times)
+                    commits = set()
+                    last_guide = None
+                    settled_at = None
+
+                    def completed():
+                        nonlocal settled_at
+                        if settled_at is None:
+                            settled_at = perf_counter()
+
+                    def cursor(*_args):
+                        nonlocal last_guide
+                        now = perf_counter()
+                        row["guide_count"] += 1
+                        if last_guide is not None:
+                            row["guide_gap"].append((now - last_guide) * 1000)
+                        last_guide = now
+
+                    def position(x, y):
+                        point = viewer._graphics.mapFromScene(
+                            viewer.view_box.mapViewToScene(QPointF(x, y))
+                        )
+                        if not viewport.rect().contains(point):
+                            raise RuntimeError("hover fixture outside viewport")
+                        return point
+
+                    def send(kind, point, button, buttons, modifiers):
+                        app.sendEvent(
+                            viewport,
+                            QMouseEvent(
+                                kind,
+                                QPointF(point),
+                                QPointF(viewport.mapToGlobal(point)),
+                                button,
+                                buttons,
+                                modifiers,
+                            ),
+                        )
+
+                    viewer.cursor_moved.connect(cursor)
+                    panel.analysis_settled.connect(completed)
+                    panel.cached_analysis_presented.connect(completed)
+                    try:
+                        for i in range(args.repeats):
+                            start = position(270 + i * 8, 55)
+                            end = position(70 + i * 8, 255)
+                            previous = window._shared_roi
+                            send(QEvent.Type.MouseButtonPress, start, left, left, ctrl)
+                            send(QEvent.Type.MouseMove, end, none, left, ctrl)
+                            settled_at = None
+                            release = perf_counter()
+                            send(QEvent.Type.MouseButtonRelease, end, left, none, ctrl)
+                            current = window._shared_roi
+                            if current is not None and current != previous:
+                                row["committed"] += 1
+                                commits.add(current)
+                            last_guide = release
+                            for j in range(70):
+                                due = release + j * 0.005
+                                remaining = (due - perf_counter()) * 1000
+                                while remaining > 0:
+                                    loop = QEventLoop()
+                                    QTimer.singleShot(int(remaining) + 1, loop.quit)
+                                    loop.exec()
+                                    remaining = (due - perf_counter()) * 1000
+                                start_time = perf_counter()
+                                row["input_late"].append(max(0.0, (start_time - due) * 1000))
+                                send(
+                                    QEvent.Type.MouseMove,
+                                    position(100 + j * 3, 150 + j % 50 * 2),
+                                    none,
+                                    none,
+                                    no_modifiers,
+                                )
+                                row["handler"].append((perf_counter() - start_time) * 1000)
+                            wait_ready()
+                            if settled_at is None:
+                                raise RuntimeError("missing settled signal")
+                            row["settled"].append((settled_at - release) * 1000)
+                        row["distinct"] = len(commits)
+                    finally:
+                        viewer.cursor_moved.disconnect(cursor)
+                        panel.analysis_settled.disconnect(completed)
+                        panel.cached_analysis_presented.disconnect(completed)
+                        row["decode"] = decode_times[d:]
+                        row["stat"] = stat_times[s:]
+
                 phase("first", [lambda: window._select_document_ids(ids)])
                 assert window.central_stack.currentWidget() is window.multi_compare_view
                 arrays = tuple(window.documents[key].source for key in ids)
                 burst()
+                if args.hover:
+                    hover()
                 rois = [RoiBounds(10 + i * 3, 10 + i * 3, 200, 200) for i in range(args.repeats)]
                 phase("cold_roi", [lambda roi=roi: window._shared_roi_changed(roi) for roi in rois])
                 phase(
@@ -271,25 +395,30 @@ def run(args):
                 analysis.analyze_roi = compute
         return group
 
-    return [run_bits(bits) for bits in (12, 16)]
+    return [run_bits(bits) for bits in ((8, 12, 16) if args.include_8bit else (12, 16))]
 
 
 def format_summary(results):
     lines = []
     for group in results:
+        storage = "uint8" if group["bits"] == 8 else "uint16"
         lines.append(
-            f'{int(group["bits"])}-bit content in uint16 PNG; timeout={int(group["timeout"])}'
+            f'{int(group["bits"])}-bit content in {storage} PNG; timeout={int(group["timeout"])}'
         )
-        for phase in ("first", "burst_roi", "cold_roi", "warm_roi", "layout"):
+        for phase in ("first", "burst_roi", "hover_roi", "cold_roi", "warm_roi", "layout"):
             row = group["phases"].get(phase)
             if row is None:
                 lines.append(f"  {phase}: NOT_RUN")
                 continue
-            if phase == "burst_roi":
+            if phase in ("burst_roi", "hover_roi"):
                 status = (
                     "PASS"
                     if row["committed"] == row["expected"] == row.get("distinct", 0)
                     and row["settled"]
+                    and (
+                        phase != "hover_roi"
+                        or (len(row["settled"]) == row["expected"] and row["guide_count"] > 0)
+                    )
                     else "INCOMPLETE"
                 )
                 lines.append(
@@ -301,7 +430,17 @@ def format_summary(results):
                 lines.append(
                     f'  {phase}: {status} completed={len(row["settled"])}/{row["expected"]}'
                 )
-            for metric in ("handler", "settled", "event_gap", "input_late", "decode", "stat"):
+            if phase == "hover_roi":
+                lines.append(f'    guide_count={int(row["guide_count"])}')
+            for metric in (
+                "handler",
+                "settled",
+                "event_gap",
+                "input_late",
+                "guide_gap",
+                "decode",
+                "stat",
+            ):
                 if metric not in row:
                     continue
                 values = summary(row[metric])
@@ -329,6 +468,9 @@ def main():
     parser.add_argument("--size", choices=("small", "fhd", "uhd"), default="fhd")
     parser.add_argument("--repeats", type=int, choices=range(2, 21), default=8)
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--hover", action="store_true", help="Exercise cursor moves after Ctrl ROI")
+    parser.add_argument("--include-8bit", action="store_true")
+    parser.add_argument("--bins", choices=("Auto", "256", "1024", "4096"), default="Auto")
     parser.add_argument("--burst-interval-ms", type=int, default=40)
     args = parser.parse_args()
     if args.timeout <= 0 or args.burst_interval_ms <= 0:
@@ -347,6 +489,15 @@ def main():
             group["timeout"]
             or group["phases"]["burst_roi"]["committed"] != args.repeats
             or group["phases"]["burst_roi"].get("distinct", 0) != args.repeats
+            or (
+                args.hover
+                and (
+                    group["phases"].get("hover_roi", {}).get("committed") != args.repeats
+                    or group["phases"]["hover_roi"].get("distinct") != args.repeats
+                    or len(group["phases"]["hover_roi"]["settled"]) != args.repeats
+                    or group["phases"]["hover_roi"]["guide_count"] == 0
+                )
+            )
             for group in results
         )
     )

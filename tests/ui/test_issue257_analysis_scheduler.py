@@ -211,3 +211,114 @@ def test_retained_plot_and_table_items_are_updated_in_place(qtbot) -> None:
         assert all(line is None for line in panel._histogram_hover_lines)
     finally:
         panel.shutdown()
+
+
+def test_pointer_presentation_fences_chart_and_preserves_preview(qtbot, monkeypatch, tmp_path):
+    """Hold the chart event turn; a new ROI must revoke even a completed Stat."""
+    panel = analysis.ComparisonAnalysisPanel()
+    qtbot.addWidget(panel)
+    qtbot.addWidget(panel.histogram_panel)
+    panel.show()
+    panel.histogram_panel.show()
+    docs = [_document(100), _document(200)]
+    initial = RoiBounds(0, 0, 100, 100)
+    second = RoiBounds(2, 2, 90, 90)
+    third = RoiBounds(5, 5, 80, 80)
+    original_render = panel._render
+    settled = []
+    panel.analysis_settled.connect(lambda: settled.append(panel.get_presented_analysis_token()))
+
+    def hold_chart(*args, **kwargs):
+        original_render(*args, **kwargs)
+        panel._histogram_timer.stop()
+
+    def commit(bounds):
+        panel.set_roi_input_active(True)
+        panel.set_documents(docs, bounds)
+        panel.set_roi_input_active(False)
+
+    try:
+        panel.set_documents(docs, initial)
+        qtbot.waitUntil(lambda: _settled(panel))
+        old_curve = panel._histogram_curves[0][0]
+        old_count = panel.image_summary.item(0, 3).text()
+        monkeypatch.setattr(panel, "_render", hold_chart)
+        commit(second)
+        assert panel.statistics_activity.pending and panel.histogram_activity.pending
+        assert panel.image_summary.item(0, 3).text() == old_count
+        assert panel._histogram_curves[0][0] is old_curve
+        assert panel.get_current_analysis_token() is None
+        with pytest.raises(OSError, match="updating"):
+            panel.export_csv(tmp_path / "stale.csv")
+        qtbot.waitUntil(lambda: _settled(panel) and panel._pending_histogram is not None)
+        assert panel.get_current_analysis_token().roi_ref == (2, 2, 90, 90)
+        assert not panel.statistics_activity.pending and panel.histogram_activity.pending
+        assert panel.get_current_histogram_token() is None
+        assert panel.get_presented_histogram_token() is None
+        with pytest.raises(ValueError):
+            panel.read_presented_histogram_series()
+        assert panel._histogram_curves[0][0] is old_curve
+        assert len(settled) == 1
+
+        # New press pauses queued paint. New commit revokes the old result.
+        panel.set_roi_input_active(True)
+        panel._finish_deferred_histogram()
+        assert panel._histogram_curves[0][0] is old_curve
+        panel.set_documents(docs, third)
+        panel.set_roi_input_active(False)
+        qtbot.waitUntil(lambda: _settled(panel) and panel._pending_histogram is not None)
+        assert panel.get_current_histogram_token() is None
+        assert len(settled) == 1
+        panel._finish_deferred_histogram()
+        assert panel.get_current_histogram_token() == panel.get_presented_histogram_token()
+        assert panel.get_current_histogram_token().roi_ref == (5, 5, 80, 80)
+        assert all(
+            not overlay.pending for overlay in (panel.statistics_activity, panel.histogram_activity)
+        )
+        assert len(settled) == 2
+        assert settled[-1].roi_ref == (5, 5, 80, 80)
+        np.testing.assert_array_equal(
+            panel._histogram_curves[0][0].y, panel.last_results[0].histogram.counts[0]
+        )
+        # Hidden Pivot graphics are installed on switching to Pivot.
+        panel.statistics_view.setCurrentText("Pivot")
+        assert panel.pivot_table.rowCount() == 9
+        commit(second)
+        qtbot.waitUntil(lambda: panel._pending_histogram is not None)
+        panel.clear()
+        panel._finish_deferred_histogram()
+        assert panel.get_presented_histogram_token() is None
+        assert not panel.histogram_activity.pending
+    finally:
+        panel.shutdown()
+
+
+def test_spinner_is_delayed_nonmodal_and_does_not_change_layout(qtbot):
+    from PySide6.QtCore import Qt
+
+    panel = analysis.ComparisonAnalysisPanel()
+    qtbot.addWidget(panel)
+    panel.resize(450, 700)
+    panel.show()
+    try:
+        overlay = panel.statistics_activity
+        size = panel.statistics_stack.size()
+        overlay.set_pending(True)
+        assert overlay.isHidden()
+        assert overlay._delay.isActive()
+        overlay.set_pending(True)  # A newer request must not restart the delay.
+        assert overlay._delay.isActive()
+        overlay._reveal()
+        assert overlay.isVisible()
+        assert overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert panel.statistics_stack.size() == size
+        overlay.set_pending(False)
+        assert overlay.isHidden()
+        assert not overlay._animation.isActive()
+        assert not overlay._delay.isActive()
+        overlay.set_pending(True)
+        panel.shutdown()
+        assert not overlay.pending
+        assert not overlay._delay.isActive()
+    finally:
+        panel.shutdown()

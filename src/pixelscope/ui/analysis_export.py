@@ -400,6 +400,10 @@ class AnalysisExportController(QObject):
 
     def _statistics_ready(self) -> bool:
         panel = self.window.comparison_analysis_panel
+        if panel._pointer_presentation:
+            token = panel.get_current_analysis_token()
+            if token is None or token != panel.get_presented_analysis_token():
+                return False
         return bool(panel.table.rowCount() and panel.image_summary.rowCount())
 
     def _sync_difference_metric_context(self) -> None:
