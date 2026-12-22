@@ -2646,8 +2646,7 @@ class MainWindow(QMainWindow):
         ):
             return False
         if any(
-            len(bound) != len(page)
-            or any(a is not b for a, b in zip(bound, page, strict=True))
+            len(bound) != len(page) or any(a is not b for a, b in zip(bound, page, strict=True))
             for bound in (panel._documents, line._documents, difference._documents)
         ):
             return False
