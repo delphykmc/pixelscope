@@ -243,6 +243,7 @@ class ComparisonAnalysisPanel(QWidget):
         self.last_results: tuple[RoiAnalysisResult, ...] = ()
         self.roi_result_cache = RoiResultCache()
         self._pivot: StatisticsPivot | None = None
+        self._pivot_table_identity: tuple[tuple[str, int], ...] = ()
         self._pool = analysis_thread_pool()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -1751,7 +1752,8 @@ class ComparisonAnalysisPanel(QWidget):
             # Reveal only fully configured plots. Axis labels and ticks affect
             # PlotItem geometry, so they must be in place before the first show.
             for plot in self.plots[: min(6, visible_plot_count)]:
-                plot.show()
+                if plot.isHidden():
+                    plot.show()
         finally:
             if suspend_updates:
                 self.histogram_grid.setUpdatesEnabled(True)
@@ -1793,10 +1795,10 @@ class ComparisonAnalysisPanel(QWidget):
             old = previous[index] if previous else None
             if (
                 old is not None
-                and old.source.counts is source.counts
-                and old.source.edges is source.edges
                 and old.units == units
                 and old.range_mode == range_mode
+                and self._same_histogram_array(old.source.counts, source.counts)
+                and self._same_histogram_array(old.source.edges, source.edges)
             ):
                 item, x, y = old.item, old.x, old.y
             else:
@@ -1856,6 +1858,12 @@ class ComparisonAnalysisPanel(QWidget):
             changed = True
         if changed:
             plot.getViewBox().autoRange(padding=0.08)
+
+    @staticmethod
+    def _same_histogram_array(a: NDArray[np.generic], b: NDArray[np.generic]) -> bool:
+        # ROI results are immutable. Equal native arrays need not trigger a
+        # new pyqtgraph setData/autoRange even with different request tokens.
+        return a is b or (a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b))
 
     def _create_histogram_hover(self, plot_index: int) -> None:
         plot = self.plots[plot_index]
@@ -1972,6 +1980,7 @@ class ComparisonAnalysisPanel(QWidget):
     def _clear_pivot(self) -> None:
         """Never leave old numbers visible when W02's live token is invalid."""
         self._pivot = None
+        self._pivot_table_identity = ()
         self.pivot_table.clear()
         self.pivot_table.setRowCount(0)
         self.pivot_table.setColumnCount(0)
@@ -2074,41 +2083,65 @@ class ComparisonAnalysisPanel(QWidget):
 
     def _render_pivot(self, pivot: StatisticsPivot) -> None:
         """One row per metric/channel, one source column; horizontal scroll at 6."""
+        timer = AnalysisPhaseTimer("pivot.gui.render", documents=len(pivot.columns))
         table = self.pivot_table
+        headers = [
+            "Metric",
+            "Unit",
+            *[
+                f"{index} · {column.alias}"
+                + (" [Pivot Ref]" if column.source_key == pivot.reference_key else "")
+                for index, column in enumerate(pivot.columns, 1)
+            ],
+        ]
+        row_labels = [(f"{row.metric} · {row.channel}", row.definition.unit) for row in pivot.rows]
+        identity = tuple(
+            (column.source_key, column.source.generation) for column in pivot.columns
+        )
+        same_topology = (
+            self._pivot_table_identity == identity
+            and table.rowCount() == len(row_labels)
+            and table.columnCount() == len(headers)
+            and all(
+                (item := table.horizontalHeaderItem(index)) is not None
+                and item.text() == label
+                for index, label in enumerate(headers)
+            )
+            and all(
+                (item := table.item(row, column)) is not None and item.text() == label
+                for row, labels in enumerate(row_labels)
+                for column, label in enumerate(labels)
+            )
+        )
         table.setUpdatesEnabled(False)
         try:
-            table.clear()
-            table.setRowCount(len(pivot.rows))
-            table.setColumnCount(len(pivot.columns) + 2)
-            table.setHorizontalHeaderLabels(
-                [
-                    "Metric",
-                    "Unit",
-                    *[
-                        f"{index} · {column.alias}"
-                        + (" [Pivot Ref]" if column.source_key == pivot.reference_key else "")
-                        for index, column in enumerate(pivot.columns, 1)
-                    ],
-                ]
-            )
-            header = table.horizontalHeader()
-            header.resizeSection(0, 125)
-            header.resizeSection(1, 110)
+            if not same_topology:
+                table.clear()
+                table.setRowCount(len(pivot.rows))
+                table.setColumnCount(len(headers))
+                table.setHorizontalHeaderLabels(headers)
+                header = table.horizontalHeader()
+                header.resizeSection(0, 125)
+                header.resizeSection(1, 110)
             for index, column in enumerate(pivot.columns, 2):
-                header.resizeSection(index, 215)
+                if not same_topology:
+                    table.horizontalHeader().resizeSection(index, 215)
                 header_item = table.horizontalHeaderItem(index)
                 if header_item is not None:
-                    header_item.setToolTip(
+                    tooltip = (
                         f"Alias: {column.alias}\n"
                         f"Native layout: {column.source.channel_layout}\n"
                         f"Dtype: {column.source.native_dtype}\n"
                         f"Effective bits: {column.source.effective_bits}\n"
                         f"Source generation: {column.source.generation}"
                     )
+                    if header_item.toolTip() != tooltip:
+                        header_item.setToolTip(tooltip)
             mode = self.pivot_delta.currentText()
             for row_index, row in enumerate(pivot.rows):
-                table.setItem(row_index, 0, QTableWidgetItem(f"{row.metric} · {row.channel}"))
-                table.setItem(row_index, 1, QTableWidgetItem(row.definition.unit))
+                if not same_topology:
+                    table.setItem(row_index, 0, QTableWidgetItem(f"{row.metric} · {row.channel}"))
+                    table.setItem(row_index, 1, QTableWidgetItem(row.definition.unit))
                 for column_index, cell in enumerate(row.cells, 2):
                     display = cell.formatted_value()
                     if mode != "Values":
@@ -2116,10 +2149,6 @@ class ComparisonAnalysisPanel(QWidget):
                         delta_text = cell.formatted_delta(relative=is_relative)
                         delta_unit = "%" if is_relative else row.definition.unit
                         display = f"{display}  |  Δ {delta_text} {delta_unit}"
-                    item = QTableWidgetItem(display)
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-                    )
                     native_count = (
                         f"{cell.sample_count:,}" if cell.sample_count is not None else "N/A"
                     )
@@ -2140,10 +2169,18 @@ class ComparisonAnalysisPanel(QWidget):
                         )
                         if cell.delta_reason is not None:
                             tooltip += f"\nDelta limitation: {cell.delta_reason}"
-                    item.setToolTip(tooltip)
-                    table.setItem(row_index, column_index, item)
+                    self._update_table_cell(
+                        table,
+                        row_index,
+                        column_index,
+                        display,
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                        tooltip,
+                    )
+            self._pivot_table_identity = identity
         finally:
             table.setUpdatesEnabled(True)
+            timer.finish()
 
     def get_current_statistics_pivot(self) -> StatisticsPivot | None:
         """W09 read-only interface; None means pending, stale or not presented."""

@@ -1,4 +1,4 @@
-"""Scalar-only probe of two already painted images in the production workspace.
+"""Scalar-only probe of already painted images in the production workspace.
 
 Creates synthetic PNGs in a disposable subdirectory, never reads user images.
 Use --source-root to compare against an earlier checkout with the same harness.
@@ -37,6 +37,8 @@ def run(args):
         raise RuntimeError("incorrect source root")
     app = create_application(["issue257"])
     shape = {"small": (512, 512), "fhd": (1080, 1920), "uhd": (2160, 3840)}[args.size]
+    image_count = getattr(args, "images", 2)
+    show_pivot = getattr(args, "pivot", False)
 
     def run_bits(bits):
         with (
@@ -48,7 +50,7 @@ def run(args):
             QSettings().clear()
             paths = []
             rng = np.random.default_rng(257)
-            for index in range(2):
+            for index in range(image_count):
                 image = rng.integers(
                     0, 1 << bits, (*shape, 3), dtype=np.uint8 if bits == 8 else np.uint16
                 )
@@ -80,13 +82,44 @@ def run(args):
                     source_residency_bytes=1024**3, preload_enabled=False
                 )
             )
-            group = {"bits": bits, "phases": {}, "cache": None, "timeout": False}
+            group = {
+                "bits": bits,
+                "images": image_count,
+                "pivot": show_pivot,
+                "phases": {},
+                "cache": None,
+                "timeout": False,
+            }
+            stage_times = {
+                "stats_transaction": [],
+                "histogram_render": [],
+                "pivot_render": [],
+            }
+            stage_methods = {
+                "stats_transaction": "_render",
+                "histogram_render": "_render_histogram",
+                "pivot_render": "_render_pivot",
+            }
+            panel_type = analysis.ComparisonAnalysisPanel
+            originals = {key: getattr(panel_type, method) for key, method in stage_methods.items()}
+            for key, method in stage_methods.items():
+                setattr(panel_type, method, timed(originals[key], stage_times[key]))
+
+            def stage_offsets():
+                return {key: len(times) for key, times in stage_times.items()}
+
+            def collect_stages(row, offsets):
+                for key, times in stage_times.items():
+                    row[key] = times[offsets[key] :]
+
             try:
                 compose_main_window_presentation(window)
                 window.resize(1500, 900)
                 window.show()
                 panel = window.comparison_analysis_panel
                 panel.histogram_bins.setCurrentText(args.bins)
+                if show_pivot:
+                    panel.statistics_view.setCurrentText("Pivot")
                 if args.hover:
                     window.bottom_dock.show()
                     window.bottom_tabs.setCurrentIndex(0)
@@ -107,7 +140,7 @@ def run(args):
                             and panel._worker is None
                             and token is not None
                             and token == panel.get_presented_analysis_token()
-                            and len(panel.last_results) == 2
+                            and len(panel.last_results) == image_count
                             and panel.get_presented_histogram_token() is not None
                             and panel.get_current_histogram_token()
                             == panel.get_presented_histogram_token()
@@ -122,6 +155,7 @@ def run(args):
                 def phase(name, actions):
                     handlers, settled, gaps = [], [], []
                     d, s = len(decode_times), len(stat_times)
+                    offsets = stage_offsets()
                     row = {
                         "expected": len(actions),
                         "handler": handlers,
@@ -158,6 +192,7 @@ def run(args):
                         timer.stop()
                         row["decode"] = decode_times[d:]
                         row["stat"] = stat_times[s:]
+                        collect_stages(row, offsets)
 
                 def burst():
                     # Distinct ROIs, actual viewport events, absolute scheduled
@@ -171,6 +206,7 @@ def run(args):
                     left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
                     ctrl = Qt.KeyboardModifier.ControlModifier
                     d, s = len(decode_times), len(stat_times)
+                    offsets = stage_offsets()
                     row = {
                         "expected": args.repeats,
                         "committed": 0,
@@ -246,6 +282,7 @@ def run(args):
                         viewer.roi_changed.disconnect(callback)
                         row["decode"] = decode_times[d:]
                         row["stat"] = stat_times[s:]
+                        collect_stages(row, offsets)
 
                 def hover():
                     # Commit actual Ctrl gestures, then move the cursor at absolute
@@ -274,6 +311,7 @@ def run(args):
                     }
                     group["phases"]["hover_roi"] = row
                     d, s = len(decode_times), len(stat_times)
+                    offsets = stage_offsets()
                     commits = set()
                     last_guide = None
                     settled_at = None
@@ -359,6 +397,7 @@ def run(args):
                         panel.cached_analysis_presented.disconnect(completed)
                         row["decode"] = decode_times[d:]
                         row["stat"] = stat_times[s:]
+                        collect_stages(row, offsets)
 
                 phase("first", [lambda: window._select_document_ids(ids)])
                 assert window.central_stack.currentWidget() is window.multi_compare_view
@@ -391,6 +430,8 @@ def run(args):
                 window.close()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
+                for key, method in stage_methods.items():
+                    setattr(panel_type, method, originals[key])
                 image_load_worker.read_image = read
                 analysis.analyze_roi = compute
         return group
@@ -405,6 +446,8 @@ def format_summary(results):
         lines.append(
             f'{int(group["bits"])}-bit content in {storage} PNG; timeout={int(group["timeout"])}'
         )
+        if "images" in group:
+            lines.append(f'  images={int(group["images"])} pivot={int(group["pivot"])}')
         for phase in ("first", "burst_roi", "hover_roi", "cold_roi", "warm_roi", "layout"):
             row = group["phases"].get(phase)
             if row is None:
@@ -440,6 +483,9 @@ def format_summary(results):
                 "guide_gap",
                 "decode",
                 "stat",
+                "stats_transaction",
+                "histogram_render",
+                "pivot_render",
             ):
                 if metric not in row:
                     continue
@@ -470,6 +516,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--hover", action="store_true", help="Exercise cursor moves after Ctrl ROI")
     parser.add_argument("--include-8bit", action="store_true")
+    parser.add_argument("--images", type=int, choices=(2, 4, 6), default=2)
+    parser.add_argument("--pivot", action="store_true", help="Measure visible Pivot updates")
     parser.add_argument("--bins", choices=("Auto", "256", "1024", "4096"), default="Auto")
     parser.add_argument("--burst-interval-ms", type=int, default=40)
     args = parser.parse_args()
