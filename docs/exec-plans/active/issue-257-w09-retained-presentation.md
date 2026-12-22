@@ -33,7 +33,10 @@ names enter the allowlisted stdout.
 (8/12/16-bit content), distinct pointer ROIs with equal distributions, changed
 distributions, current token revocation/publication, exact data, cell/curve
 identity, column width/tooltip and clear. Existing scheduler and W07 Pivot
-regressions remain unchanged. No Qt/runtime performance claim is made from
+regressions remain unchanged. Benchmark ROI offsets scale with the fitted viewport so UHD/6-image gestures remain
+spatially distinct despite integer mouse coordinates. A scalar-only summary
+regression covers the new fields and backward-compatible legacy groups.
+No Qt/runtime performance claim is made from
 static inspection; the executor does not have a complete checkout or Qt
 dependencies. Owner Windows full suite and required CI are gates.
 

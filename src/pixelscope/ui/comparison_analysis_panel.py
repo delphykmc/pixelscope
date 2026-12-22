@@ -2095,9 +2095,7 @@ class ComparisonAnalysisPanel(QWidget):
             ],
         ]
         row_labels = [(f"{row.metric} · {row.channel}", row.definition.unit) for row in pivot.rows]
-        identity = tuple(
-            (column.source_key, column.source.generation) for column in pivot.columns
-        )
+        identity = tuple((column.source_key, column.source.generation) for column in pivot.columns)
         same_topology = (
             self._pivot_table_identity == identity
             and table.rowCount() == len(row_labels)

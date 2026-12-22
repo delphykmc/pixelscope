@@ -10,6 +10,7 @@ import argparse
 import sys
 import tempfile
 from contextlib import redirect_stdout
+from math import ceil
 from pathlib import Path
 from time import perf_counter
 
@@ -194,6 +195,17 @@ def run(args):
                         row["stat"] = stat_times[s:]
                         collect_stages(row, offsets)
 
+                def roi_step(viewer):
+                    # Distinct source offsets must also remain distinct after
+                    # mapping to integer viewport pixels (especially 6 UHD).
+                    a = viewer._graphics.mapFromScene(
+                        viewer.view_box.mapViewToScene(QPointF(0, 0))
+                    )
+                    b = viewer._graphics.mapFromScene(
+                        viewer.view_box.mapViewToScene(QPointF(200, 0))
+                    )
+                    return max(8, ceil(400 / max(1, abs(b.x() - a.x()))))
+
                 def burst():
                     # Distinct ROIs, actual viewport events, absolute scheduled
                     # deadlines. Never wait for Stat between mouse gestures.
@@ -223,8 +235,9 @@ def run(args):
                     previous = window._shared_roi
                     began = perf_counter()
                     actions = []
+                    step = roi_step(viewer)
                     for i in range(args.repeats):
-                        offset = 260 + i * 8
+                        offset = 260 + i * step
                         a = viewer._graphics.mapFromScene(
                             viewer.view_box.mapViewToScene(QPointF(offset, 50))
                         )
@@ -354,9 +367,10 @@ def run(args):
                     panel.analysis_settled.connect(completed)
                     panel.cached_analysis_presented.connect(completed)
                     try:
+                        step = roi_step(viewer)
                         for i in range(args.repeats):
-                            start = position(270 + i * 8, 55)
-                            end = position(70 + i * 8, 255)
+                            start = position(270 + i * step, 55)
+                            end = position(70 + i * step, 255)
                             previous = window._shared_roi
                             send(QEvent.Type.MouseButtonPress, start, left, left, ctrl)
                             send(QEvent.Type.MouseMove, end, none, left, ctrl)
