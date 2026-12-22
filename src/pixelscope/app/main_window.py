@@ -206,6 +206,7 @@ class MainWindow(QMainWindow):
         self._page_start = 0
         self._view_capacity = 1
         self._layout_mode = "Auto"
+        self._layout_reuse_page: tuple[tuple[str, int, int], ...] | None = None
         self._focus_document_id: str | None = None
         self._primary_page_slot = 0
         self._split_focus_document_id: str | None = None
@@ -2257,9 +2258,11 @@ class MainWindow(QMainWindow):
         selection_timer.finish()
         self.files_selection_committed.emit()
 
-    def _render_selection(
-        self, preserve_view: bool = False, *, layout_only: bool = False
-    ) -> None:
+    def _render_selection(self, preserve_view: bool = False) -> None:
+        # Consume the one-shot view-only intent at entry. Existing composed
+        # render hooks keep their original signature and run as before.
+        layout_reuse_page = self._layout_reuse_page
+        self._layout_reuse_page = None
         self.memo_sources_changed.emit()
         documents = self.selected_documents
         render_stage = "ready" if any(doc.source is not None for doc in documents) else "loading"
@@ -2328,7 +2331,11 @@ class MainWindow(QMainWindow):
 
         self._normalize_shared_roi(analysis_ready)
         self._normalize_shared_line(analysis_ready)
-        reuse_analysis = layout_only and self._can_reuse_resident_layout_analysis(comparison_page)
+        reuse_analysis = (
+            layout_reuse_page is not None
+            and layout_reuse_page == self._layout_page_identity(comparison_page)
+            and self._can_reuse_resident_layout_analysis(comparison_page)
+        )
         render_trace.checkpoint("normalize_roi")
 
         if not reuse_analysis:
@@ -2597,6 +2604,10 @@ class MainWindow(QMainWindow):
         if memo is not None:
             memo.refresh_overlays()
 
+    @staticmethod
+    def _layout_page_identity(page: list[ImageDocument]) -> tuple[tuple[str, int, int], ...]:
+        return tuple((doc.document_id, doc.generation, id(doc)) for doc in page)
+
     def _can_reuse_resident_layout_analysis(self, page: list[ImageDocument]) -> bool:
         """Only reuse settled Core bindings for a view-only, all-resident page."""
         panel = self.comparison_analysis_panel
@@ -2611,6 +2622,7 @@ class MainWindow(QMainWindow):
             or self._promoted_preload_tokens
             or self._split_channels
             or self.diff_action.isChecked()
+            or self._difference_document is not None
             or self._window_contributions
             or self._shared_line is not None
             or line._selection is not None
@@ -2743,7 +2755,7 @@ class MainWindow(QMainWindow):
             and previous_active_id == self._difference_document.document_id
         )
         changed = mode != self._layout_mode
-        previous_page = self.current_comparison_documents()
+        previous_page = self._layout_page_identity(self.current_comparison_documents())
         self._layout_mode = mode
         self.settings.setValue("ui/layout", mode)
         documents = self.selected_documents
@@ -2780,10 +2792,14 @@ class MainWindow(QMainWindow):
         self._allow_raw_profile_retry([document.document_id for document in current_page])
         if changed:
             self._reset_pixel_status()
-        same_page = len(previous_page) == len(current_page) and all(
-            old is new for old, new in zip(previous_page, current_page, strict=True)
+        current_identity = self._layout_page_identity(current_page)
+        self._layout_reuse_page = (
+            current_identity if changed and previous_page == current_identity else None
         )
-        self._render_selection(preserve_view=not changed, layout_only=changed and same_page)
+        try:
+            self._render_selection(preserve_view=not changed)
+        finally:
+            self._layout_reuse_page = None
         if mode == "Single View" and previous_was_difference:
             self._navigate_single_view("difference")
 

@@ -16,11 +16,14 @@ selection is updated if needed without rebuilding the empty plot.
 The reuse gate is conservative: ordinary fully ready sources, exact ordered
 document instances in all three producers, matching current/presented
 Statistics token and ROI scope, no in-flight foreground/analysis/Difference
-work, no selected line, no split or visible Difference, no unknown extension
+work, no selected line, no split or bound/visible Difference, no unknown extension
 semantics, and a complete selection of 2–6 images on one page. All other
 transitions use the existing full binding path, including explicit reload,
 pending/error tiles, page changes, active Line, RAW/YUV and split channels.
-No cache key, numerical, public API, Handoff or Enterprise contract change.
+The synchronous one-shot page identity intent is consumed at the base render
+entry; existing composed render wrapper signatures are unchanged and any
+unconsumed intent is cleared in finally. No cache key, numerical, public API,
+Handoff or Enterprise contract change.
 
 ## Regression and owner validation
 
