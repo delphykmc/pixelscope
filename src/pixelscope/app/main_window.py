@@ -2257,7 +2257,9 @@ class MainWindow(QMainWindow):
         selection_timer.finish()
         self.files_selection_committed.emit()
 
-    def _render_selection(self, preserve_view: bool = False) -> None:
+    def _render_selection(
+        self, preserve_view: bool = False, *, layout_only: bool = False
+    ) -> None:
         self.memo_sources_changed.emit()
         documents = self.selected_documents
         render_stage = "ready" if any(doc.source is not None for doc in documents) else "loading"
@@ -2326,13 +2328,15 @@ class MainWindow(QMainWindow):
 
         self._normalize_shared_roi(analysis_ready)
         self._normalize_shared_line(analysis_ready)
+        reuse_analysis = layout_only and self._can_reuse_resident_layout_analysis(comparison_page)
         render_trace.checkpoint("normalize_roi")
 
-        self.difference_panel.set_documents(
-            analysis_ready,
-            None,
-            self._shared_roi,
-        )
+        if not reuse_analysis:
+            self.difference_panel.set_documents(
+                analysis_ready,
+                None,
+                self._shared_roi,
+            )
         render_trace.checkpoint("difference_panel_set_documents")
         if len(analysis_ready) == 1:
             load_latency_trace.mark(
@@ -2532,7 +2536,8 @@ class MainWindow(QMainWindow):
         render_trace.checkpoint("source_residency_and_worker_cleanup")
 
         region_name = self.comparison_analysis_panel.region_scope.currentText()
-        self._set_comparison_statistics(region_name)
+        if not reuse_analysis:
+            self._set_comparison_statistics(region_name)
         render_trace.checkpoint("analysis_panel_set_documents")
         if len(analysis_ready) == 1:
             load_latency_trace.mark(
@@ -2558,15 +2563,18 @@ class MainWindow(QMainWindow):
                     ),
                     active,
                 )
-        line_sources = self._line_source_documents()
-        self.line_profile_panel.set_documents(
-            line_sources,
-            self._shared_line,
-            reference_priority_ids=self._line_reference_priority_ids(
-                visible_state,
-                active,
-            ),
-        )
+        reference_priority = self._line_reference_priority_ids(visible_state, active)
+        if reuse_analysis:
+            # The empty Line surface is already bound; Active/Primary priority
+            # can still change with the visible layout.
+            if reference_priority != self.line_profile_panel._reference_priority_ids:
+                self.line_profile_panel.set_reference_priority_ids(reference_priority)
+        else:
+            self.line_profile_panel.set_documents(
+                self._line_source_documents(),
+                self._shared_line,
+                reference_priority_ids=reference_priority,
+            )
         render_trace.checkpoint("line_profile_panel_set_documents")
         if cached_display is not None and self._view_capacity == 1 and active is not None:
             self._set_single_navigation(active.document_id)
@@ -2588,6 +2596,60 @@ class MainWindow(QMainWindow):
         memo = self.__dict__.get("named_review_coordinator")
         if memo is not None:
             memo.refresh_overlays()
+
+    def _can_reuse_resident_layout_analysis(self, page: list[ImageDocument]) -> bool:
+        """Only reuse settled Core bindings for a view-only, all-resident page."""
+        panel = self.comparison_analysis_panel
+        line = self.line_profile_panel
+        difference = self.difference_panel
+        core_delegate = self.__dict__.get("native_yuv_semantics_controller")
+        if (
+            self._closing
+            or not 2 <= len(page) <= COMPARISON_PAGE_SIZE
+            or len(page) != len(self.selected_documents)
+            or self._workers
+            or self._promoted_preload_tokens
+            or self._split_channels
+            or self.diff_action.isChecked()
+            or self._window_contributions
+            or self._shared_line is not None
+            or line._selection is not None
+            or line._worker is not None
+            or line.last_results
+            or panel._worker is not None
+            or panel._roi_input_active
+            or panel._pending_histogram is not None
+            or difference._worker is not None
+            or difference._preview_worker is not None
+            or difference._display_timer.isActive()
+            or panel._semantics_delegate not in (None, core_delegate)
+            or line._semantics_delegate not in (None, core_delegate)
+            or any(
+                doc.source is None
+                or doc.loading_state != "ready"
+                or doc.raw_profile is not None
+                or doc.yuv_frame is not None
+                for doc in page
+            )
+        ):
+            return False
+        if any(
+            len(bound) != len(page)
+            or any(a is not b for a, b in zip(bound, page, strict=True))
+            for bound in (panel._documents, line._documents, difference._documents)
+        ):
+            return False
+        # Do not reuse the bindings if a pending ROI, generation change, or
+        # stale Difference scope would require a normal selection transaction.
+        bounds = self._shared_roi if panel.region_scope.currentText() == "Active ROI" else None
+        token = panel.get_current_analysis_token()
+        return (
+            token is not None
+            and token == panel.get_presented_analysis_token()
+            and panel._bounds == bounds
+            and panel._active_roi_bounds == self._shared_roi
+            and difference._active_roi == self._shared_roi
+        )
 
     def _split_display_documents(
         self,
@@ -2681,6 +2743,7 @@ class MainWindow(QMainWindow):
             and previous_active_id == self._difference_document.document_id
         )
         changed = mode != self._layout_mode
+        previous_page = self.current_comparison_documents()
         self._layout_mode = mode
         self.settings.setValue("ui/layout", mode)
         documents = self.selected_documents
@@ -2717,7 +2780,10 @@ class MainWindow(QMainWindow):
         self._allow_raw_profile_retry([document.document_id for document in current_page])
         if changed:
             self._reset_pixel_status()
-        self._render_selection(preserve_view=not changed)
+        same_page = len(previous_page) == len(current_page) and all(
+            old is new for old, new in zip(previous_page, current_page, strict=True)
+        )
+        self._render_selection(preserve_view=not changed, layout_only=changed and same_page)
         if mode == "Single View" and previous_was_difference:
             self._navigate_single_view("difference")
 
