@@ -318,6 +318,10 @@ input-to-presentation path as the performance boundary.
   authority at request invalidation and explicitly publish current-result
   readiness at each surface's completion, including cache hits and errors.
   Never require another click to restore actions or export stale previews.
+  The composed export controller is the sole owner of Statistics menu/toolbar
+  readiness; generic selection/navigation refreshes must not enable exports
+  based on table header count. Publish incomplete state even for an empty
+  producer and test the composed actions after a generic action refresh.
 - Test real viewport input on two resident images, not only synthetic calls
   to a panel or repeated identical cache-hit ROI coordinates. Include distinct
   Ctrl-drags and immediate hover/zoom/pan while prior work is held, 8-bit and

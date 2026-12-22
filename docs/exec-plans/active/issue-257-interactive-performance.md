@@ -466,3 +466,13 @@ The regression cases also cover both valid and invalid provisional ROI and
 scene fallback during a gated failed reread. Initial hosted typecheck and
 extension-contract checks passed; formatter findings are addressed separately.
 Final-HEAD checks and native Windows tests remain required.
+
+Windows owner regression follow-up: three progressive-loading cases (both
+provisional ROI parameters and the early-error case) failed because the generic
+MainWindow action refresh could enable Statistics Export based on selection and
+column headers, independently of the composed export controller's current-result
+token check. Preserve the original assertions and make the composed controller
+the sole owner of menu/toolbar readiness and tooltips. Publish incomplete state
+even when the producer is already empty. Exercise the generic refresh and verify
+menu, toolbar and Copy remain disabled until the complete current result is
+published. Focused and full Windows revalidation remain pending.

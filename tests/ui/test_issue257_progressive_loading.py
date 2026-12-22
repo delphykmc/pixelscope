@@ -206,7 +206,12 @@ def test_partial_roi_waits_for_small_peer_and_never_exports_subset(
         assert window._shared_roi is not None
         assert panel._worker is None
         assert panel.get_current_analysis_token() is None
+        # Generic selection/navigation refresh must not override the export
+        # controller, even when column headers exist in an empty table.
+        window._update_action_states()
         assert not export.statistics_action.isEnabled()
+        assert not export.statistics_toolbar_action.isEnabled()
+        assert not export.statistics_copy_button.isEnabled()
         assert not export.histogram_action.isEnabled()
         assert "Waiting" in panel.status.text()
         line_panel = window.line_profile_panel
@@ -229,7 +234,10 @@ def test_partial_roi_waits_for_small_peer_and_never_exports_subset(
         assert panel.get_current_analysis_token().roi_ref == (
             (bounds.x, bounds.y, bounds.width, bounds.height) if fits_late_peer else None
         )
+        window._update_action_states()
         assert export.statistics_action.isEnabled()
+        assert export.statistics_toolbar_action.isEnabled()
+        assert export.statistics_copy_button.isEnabled()
     finally:
         release.set()
         window.close()
@@ -280,7 +288,10 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
         assert "Load failed" in tile.header.meta.text()
         assert not release.is_set()
         assert "incomplete" in panel.status.text()
+        window._update_action_states()
         assert not export.statistics_action.isEnabled()
+        assert not export.statistics_toolbar_action.isEnabled()
+        assert not export.statistics_copy_button.isEnabled()
         old_token = window._load_tokens[ids[1]]
         old_generation = failed.generation
         release.set()
@@ -340,7 +351,10 @@ def test_error_tile_publishes_before_slow_peer_and_recovers_on_retry(qtbot, monk
         assert tile.document is None
         assert failed.generation == old_generation + 2
         assert not tile._loading_timer.isActive()
+        window._update_action_states()
         assert not export.statistics_action.isEnabled()
+        assert not export.statistics_toolbar_action.isEnabled()
+        assert not export.statistics_copy_button.isEnabled()
     finally:
         release.set()
         retry_release.set()

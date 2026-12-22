@@ -953,26 +953,30 @@ class MainWindow(QMainWindow):
             self.sync_action.setToolTip(sync_tooltip)
             self.sync_action.setStatusTip(sync_tooltip)
 
-        statistics_available = (
-            bool(documents) and self.comparison_analysis_panel.table.columnCount() > 0
-        )
-        menu_export = self.action_map.get("Export Statistics CSV...")
-        if menu_export is not None:
-            menu_export.setEnabled(statistics_available)
-            menu_export.setToolTip(
-                "Export the current Statistics table as CSV"
-                if statistics_available
-                else "No statistics are available to export"
+        # The composed export controller owns current-result action authority.
+        # Generic selection/navigation refreshes must not override it while an
+        # analysis request is pending or an unavailable peer blocks publication.
+        if getattr(self, "analysis_export_controller", None) is None:
+            statistics_available = (
+                bool(documents) and self.comparison_analysis_panel.table.columnCount() > 0
             )
-        if hasattr(self, "export_toolbar_action"):
-            self.export_toolbar_action.setEnabled(statistics_available)
-            export_tooltip = (
-                "Export the current Statistics table as CSV"
-                if statistics_available
-                else "No statistics are available to export"
-            )
-            self.export_toolbar_action.setToolTip(export_tooltip)
-            self.export_toolbar_action.setStatusTip(export_tooltip)
+            menu_export = self.action_map.get("Export Statistics CSV...")
+            if menu_export is not None:
+                menu_export.setEnabled(statistics_available)
+                menu_export.setToolTip(
+                    "Export the current Statistics table as CSV"
+                    if statistics_available
+                    else "No statistics are available to export"
+                )
+            if hasattr(self, "export_toolbar_action"):
+                self.export_toolbar_action.setEnabled(statistics_available)
+                export_tooltip = (
+                    "Export the current Statistics table as CSV"
+                    if statistics_available
+                    else "No statistics are available to export"
+                )
+                self.export_toolbar_action.setToolTip(export_tooltip)
+                self.export_toolbar_action.setStatusTip(export_tooltip)
 
         if hasattr(self, "diff_action"):
             pair = self.difference_panel.selected_documents()

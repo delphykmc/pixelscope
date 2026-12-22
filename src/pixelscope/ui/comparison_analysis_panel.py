@@ -908,6 +908,8 @@ class ComparisonAnalysisPanel(QWidget):
         self.histogram_context.setText(message)
         if self.workflow_histogram_hint_controller is not None:
             self.workflow_histogram_hint_controller.hide()
+        # An already-empty producer still needs to publish incomplete state.
+        self.presentation_changed.emit()
 
     def set_documents(
         self,
