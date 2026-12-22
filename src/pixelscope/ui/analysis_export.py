@@ -405,6 +405,14 @@ class AnalysisExportController(QObject):
         difference_metrics_ready = self._difference_metrics_ready()
         self.statistics_action.setEnabled(statistics_ready)
         self.statistics_toolbar_action.setEnabled(statistics_ready)
+        statistics_tooltip = (
+            "Export the current Statistics table as CSV"
+            if statistics_ready
+            else "No statistics are available to export"
+        )
+        self.statistics_action.setToolTip(statistics_tooltip)
+        self.statistics_toolbar_action.setToolTip(statistics_tooltip)
+        self.statistics_toolbar_action.setStatusTip(statistics_tooltip)
         self.histogram_action.setEnabled(self._histogram_ready())
         self.line_profile_action.setEnabled(self._line_profile_ready())
         self.bundle_action.setEnabled(

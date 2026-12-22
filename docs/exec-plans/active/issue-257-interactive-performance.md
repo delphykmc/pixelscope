@@ -412,3 +412,67 @@ Nonblocking follow-ups: mixed-size initial synchronized fit when the first
 ready peer varies, partial-error/explicit ROI during partial peer loading,
 and remaining worst-case GUI latency. Do not infer all SMB cases or zero
 residual latency from the synthetic run or qualitative owner feedback.
+
+
+### W07 candidate: mixed-resolution initial fit and partial-load errors
+
+Preserve the existing settled Primary-first synchronized Fit policy. The
+initial fit intent is scoped to the visible ordered document IDs/generations
+and consumed when the final peer reaches a terminal state, regardless of read
+completion order. Ready tiles paint immediately. Explicit mouse/navigation,
+zoom, Fit, or Sync changes revoke the provisional automatic fit; subsequent
+completion preserves the user's view. With Sync off, newly ready tiles fit
+independently. Old replacement previews are not eligible synchronized anchors.
+
+Publish a failed tile immediately without waiting for other foreground reads.
+The failed slot retains its ID/generation and interpretation metadata, stops
+its spinner, clears any old preview, and labels the failure; terminal worker
+cleanup must not overwrite page Error with Ready. Stale tokens cannot change
+a newer generation. Reselect/reload uses the canonical existing owner.
+
+Statistics/Histogram and Line use the complete native Current Comparison Page,
+not the ready subset. While any selected page source is unresolved, revoke
+analysis/export authority and show a waiting or unavailable status without
+an analysis spinner. The ready view remains interactive; a provisional ROI
+is normalized against every ready reference extent at final publication.
+An ROI that does not fit a newly ready smaller source clears rather than
+silently exporting different coordinates. Removing/reloading an unavailable
+member restores analysis. Explicit Difference pair ownership remains unchanged.
+
+Synthetic regression coverage added to
+`tests/ui/test_issue257_progressive_loading.py`: both mixed-shape completion
+orders versus the canonical settled Fit, provisional ROI outside a slow
+smaller peer, early error while another peer is blocked, export revocation,
+deselection/retry, stale error callback, and failed reread of a retained preview.
+Existing gated ready-paint/explicit zoom tests remain. Linux executor startup
+failed; these Qt tests have not been executed here. Pinned hosted checks and
+owner Windows focused/full pytest and native interaction are required. No
+Handoff, Enterprise, numerical, or CI-policy changes.
+
+Windows (from repository root on the W07 branch):
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+.\.venv\Scripts\python.exe -m pytest -q tests/ui/test_issue257_progressive_loading.py tests/ui/test_issue257_resident_interaction.py tests/ui/test_issue257_analysis_scheduler.py
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Independent review follow-up: reject scene-level ROI/Line and point reads
+from retained pending previews as well as viewport-level input. Exclude stale
+preview anchors and choose a current ready Active tile on failure; explicit
+ROI Fit revokes provisional fit. A newly ready replacement with Sync Off fits
+independently. Revoke empty-page Line worker authority and ignore late errors.
+The regression cases also cover both valid and invalid provisional ROI and
+scene fallback during a gated failed reread. Initial hosted typecheck and
+extension-contract checks passed; formatter findings are addressed separately.
+Final-HEAD checks and native Windows tests remain required.
+
+Windows owner regression follow-up: three progressive-loading cases (both
+provisional ROI parameters and the early-error case) failed because the generic
+MainWindow action refresh could enable Statistics Export based on selection and
+column headers, independently of the composed export controller's current-result
+token check. Preserve the original assertions and make the composed controller
+the sole owner of menu/toolbar readiness and tooltips. Publish incomplete state
+even when the producer is already empty. Exercise the generic refresh and verify
+menu, toolbar and Copy remain disabled until the complete current result is
+published. Focused and full Windows revalidation remain pending.

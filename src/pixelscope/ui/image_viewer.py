@@ -615,13 +615,20 @@ class ImageViewer(QWidget):
         if document.preview is None:
             self._cancel_display_preview()
             self._pending_document = document
-            clear_previous = document.channel_layout.startswith("CHANNEL_")
+            self.hide_cursor()
+            self.set_roi_bounds(None)
+            self.set_line_selection(None)
+            clear_previous = (
+                document.loading_state == "error" or document.channel_layout.startswith("CHANNEL_")
+            )
             if clear_previous or previous is None or previous.preview is None:
                 self._document = None
                 self.image_item.clear()
                 self.image_item.setRect()
                 self._displayed_preview = None
                 self._displayed_gain = None
+                self._physical_zoom_target = None
+                self._last_valid_physical_zoom = None
             self._position_loading_item()
             self._loading_item.setVisible(document.loading_state != "error")
             if document.loading_state != "error":
@@ -931,7 +938,11 @@ class ImageViewer(QWidget):
         self.view_box.preserve_scale_on_resize = True
 
     def fit_image(self) -> None:
-        if self._document is None or self._document.preview is None:
+        if (
+            self._document is None
+            or self._document is not self.presented_document
+            or self._document.preview is None
+        ):
             return
         self._physical_zoom_target = None
         self._fit_mode = True
@@ -939,14 +950,23 @@ class ImageViewer(QWidget):
         self.view_box.setRange(QRectF(0, 0, width, height), padding=0.02)
 
     def zoom_100_percent(self) -> None:
-        if self._document is None or self._document.preview is None:
+        if (
+            self._document is None
+            or self._document is not self.presented_document
+            or self._document.preview is None
+        ):
             return
+        self.view_box.user_navigation_started.emit()
         height, width = self._reference_shape(self._document)
         self.set_physical_zoom(100.0, (width / 2.0, height / 2.0))
 
     def fit_roi(self, bounds: RoiBounds) -> None:
         """Frame a reference-space ROI with context via canonical physical zoom."""
-        if self._document is None or self._document.preview is None:
+        if (
+            self._document is None
+            or self._document is not self.presented_document
+            or self._document.preview is None
+        ):
             return
         percent = self.measure_physical_zoom().percent
         if percent is None:
@@ -967,7 +987,8 @@ class ImageViewer(QWidget):
         self.set_physical_zoom(percent * factor, (center_x, center_y))
 
     def zoom_by(self, factor: float) -> None:
-        if self._document is not None and factor > 0:
+        if self._document is not None and self._document is self.presented_document and factor > 0:
+            self.view_box.user_navigation_started.emit()
             self._clear_physical_target()
             self.view_box.scaleBy((factor, factor))
 
@@ -1092,17 +1113,24 @@ class ImageViewer(QWidget):
 
     def set_roi_bounds(self, bounds: RoiBounds | None) -> None:
         document = self._document
-        if bounds is None or document is None:
+        if bounds is None or document is None or document is not self.presented_document:
             self._roi_enabled = False
             self._roi.hide()
             return
-        clipped = clamp_roi(
-            self._reference_shape(document),
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-        )
+        try:
+            clipped = clamp_roi(
+                self._reference_shape(document),
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+            )
+        except ValueError:
+            # A hidden/late smaller tile may have no intersection with the
+            # provisional shared ROI. Never fabricate a different rectangle.
+            self._roi_enabled = False
+            self._roi.hide()
+            return
         self._roi_enabled = True
         self._roi.setRect(
             QRectF(
@@ -1147,17 +1175,22 @@ class ImageViewer(QWidget):
 
     def set_line_selection(self, selection: LineSelection | None) -> None:
         document = self._document
-        if selection is None or document is None:
+        if selection is None or document is None or document is not self.presented_document:
             self._line_selection = None
             self._line_item.hide()
             return
-        selected = clamp_line(
-            self._reference_shape(document),
-            selection.x1,
-            selection.y1,
-            selection.x2,
-            selection.y2,
-        )
+        try:
+            selected = clamp_line(
+                self._reference_shape(document),
+                selection.x1,
+                selection.y1,
+                selection.x2,
+                selection.y2,
+            )
+        except ValueError:
+            self._line_selection = None
+            self._line_item.hide()
+            return
         self._line_selection = selected
         assert selected.y2 is not None
         self._line_item.setData(
@@ -1179,7 +1212,12 @@ class ImageViewer(QWidget):
 
     def _on_roi_dragged(self, points: object, finished: bool) -> bool:
         document = self._document
-        if document is None or not isinstance(points, tuple) or len(points) != 2:
+        if (
+            document is None
+            or document is not self.presented_document
+            or not isinstance(points, tuple)
+            or len(points) != 2
+        ):
             return False
         start, end = points
         if not isinstance(start, QPointF) or not isinstance(end, QPointF):
@@ -1205,7 +1243,12 @@ class ImageViewer(QWidget):
 
     def _on_line_dragged(self, points: object, finished: bool) -> None:
         document = self._document
-        if document is None or not isinstance(points, tuple) or len(points) != 2:
+        if (
+            document is None
+            or document is not self.presented_document
+            or not isinstance(points, tuple)
+            or len(points) != 2
+        ):
             return
         start, end = points
         if not isinstance(start, QPointF) or not isinstance(end, QPointF):
@@ -1226,7 +1269,8 @@ class ImageViewer(QWidget):
 
     def _on_scene_mouse_moved(self, position: QPointF | Any) -> None:
         document = self._document
-        if document is None or not self._cursor_enabled:
+        if document is None or document is not self.presented_document or not self._cursor_enabled:
+            self.hide_cursor()
             return
         point = self.view_box.mapSceneToView(position)
         x, y = floor(point.x()), floor(point.y())

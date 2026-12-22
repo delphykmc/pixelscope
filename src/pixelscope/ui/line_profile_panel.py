@@ -438,7 +438,11 @@ class LineProfilePanel(QWidget):
         *,
         reference_priority_ids: tuple[str, ...] = (),
     ) -> None:
-        self._documents = [document for document in documents if document.source is not None]
+        ready = [document for document in documents if document.source is not None]
+        if not ready:
+            self.clear()
+            return
+        self._documents = ready
         self._selection = selection
         self._reference_priority_ids = reference_priority_ids
         self._sync_reference_selector()
@@ -605,12 +609,17 @@ class LineProfilePanel(QWidget):
 
     def _on_error(
         self,
-        _task_id: str,
+        task_id: str,
         _document_id: str | None,
         _generation: int,
         error: TaskError,
     ) -> None:
-        if self._plot_resources_disposed:
+        if (
+            self._plot_resources_disposed
+            or self._worker is None
+            or self._worker.task_id != task_id
+            or self._worker.is_cancelled
+        ):
             return
         self._set_status(f"Error: {error.message}")
 

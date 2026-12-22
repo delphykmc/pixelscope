@@ -190,10 +190,12 @@ class TileHeader(QWidget):
             self.meta.clear()
             self.zoom.setText("—")
             return
-        self._display_name = document.display_name
+        failed = document.loading_state == "error"
+        title = f"Load failed · {document.display_name}" if failed else document.display_name
+        self._display_name = title
         # display_name is already resolved globally; prepending the immediate
         # parent would obscure the shortest unique suffix (and duplicate it).
-        self._full_name = document.display_name
+        self._full_name = title
         self._tag_folder = document.source_path.parent if document.source_path is not None else None
         self.edit_tag.setVisible(self._tag_folder is not None)
         source_description = str(document.source_path or document.display_name)
@@ -205,6 +207,14 @@ class TileHeader(QWidget):
             )
             else source_description
         )
+        if failed:
+            self.name.setToolTip(
+                f"Load failed: {document.display_name}\n{document.error_state or ''}"
+            )
+            self.meta.setText("Load failed")
+            self.zoom.setText("—")
+            self._update_responsive_mode()
+            return
         shape = document.shape
         resolution = f"{shape[1]}×{shape[0]}" if len(shape) >= 2 else "—"
         file_format = (document.source_path or Path(document.display_name)).suffix.upper().lstrip(

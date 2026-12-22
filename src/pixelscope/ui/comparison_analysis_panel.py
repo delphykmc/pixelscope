@@ -885,6 +885,32 @@ class ComparisonAnalysisPanel(QWidget):
         else:
             hint.show()
 
+    def set_incomplete_comparison(
+        self,
+        roi: RoiBounds | None,
+        region_name: str,
+        *,
+        unavailable: bool,
+    ) -> None:
+        """Revoke result authority while a selected native source is not ready."""
+        if self._documents or self.last_results or self._request_signature:
+            self.clear()
+        self.set_active_roi(roi)
+        self.region_scope.blockSignals(True)
+        self.region_scope.setCurrentText(region_name if roi is not None else "Full image")
+        self.region_scope.blockSignals(False)
+        message = (
+            "Comparison incomplete: reload or deselect unavailable images"
+            if unavailable
+            else "Waiting for comparison images..."
+        )
+        self._set_activity(message, busy=False)
+        self.histogram_context.setText(message)
+        if self.workflow_histogram_hint_controller is not None:
+            self.workflow_histogram_hint_controller.hide()
+        # An already-empty producer still needs to publish incomplete state.
+        self.presentation_changed.emit()
+
     def set_documents(
         self,
         documents: list[ImageDocument],
