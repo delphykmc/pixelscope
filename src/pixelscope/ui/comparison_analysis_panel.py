@@ -2101,8 +2101,7 @@ class ComparisonAnalysisPanel(QWidget):
             and table.rowCount() == len(row_labels)
             and table.columnCount() == len(headers)
             and all(
-                (item := table.horizontalHeaderItem(index)) is not None
-                and item.text() == label
+                (item := table.horizontalHeaderItem(index)) is not None and item.text() == label
                 for index, label in enumerate(headers)
             )
             and all(

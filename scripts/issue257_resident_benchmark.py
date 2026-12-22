@@ -198,9 +198,7 @@ def run(args):
                 def roi_step(viewer):
                     # Distinct source offsets must also remain distinct after
                     # mapping to integer viewport pixels (especially 6 UHD).
-                    a = viewer._graphics.mapFromScene(
-                        viewer.view_box.mapViewToScene(QPointF(0, 0))
-                    )
+                    a = viewer._graphics.mapFromScene(viewer.view_box.mapViewToScene(QPointF(0, 0)))
                     b = viewer._graphics.mapFromScene(
                         viewer.view_box.mapViewToScene(QPointF(200, 0))
                     )
