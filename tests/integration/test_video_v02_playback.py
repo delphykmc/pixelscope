@@ -106,3 +106,27 @@ def test_close_does_not_publish_blocked_native_result(monkeypatch) -> None:
         unblock.set()
         _poll_until(controller, lambda outcome: controller.closed and outcome is None)
     assert released.is_set()
+
+
+def test_revision_cannot_rebind_after_failure_in_same_epoch(tmp_path) -> None:
+    import shutil
+
+    path = tmp_path / "a.mp4"
+    shutil.copyfile(FIXTURE_DIR / "h264_long_gop.mp4", path)
+    controller = VideoPlaybackController()
+
+    def read(epoch, index):
+        controller.request(VideoRequest(epoch, (path,), index))
+        return _poll_until(controller, lambda outcome: outcome is not None)
+
+    try:
+        assert read(1, 0).presentation is not None
+        assert read(1, 999).presentation is None  # reader closed; keep revision
+        with path.open("ab") as handle:
+            handle.write(b"revision-change")
+        assert read(1, 0).error == "VideoSourceChangedError"
+        assert read(1, 1).error == "VideoSourceChangedError"
+        assert read(2, 0).presentation is not None  # explicit reselection
+    finally:
+        controller.close()
+        _poll_until(controller, lambda _: controller.closed)

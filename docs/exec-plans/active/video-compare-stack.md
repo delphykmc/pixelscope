@@ -218,3 +218,11 @@ Follow existing consumed public contract notice/ack rules if applicable.
   from the production Files dock. V02b must implement typed routing,
   still-state isolation, action gating and window lifecycle before V02
   owner UI acceptance. No frame-accurate PTS or real-time guarantee.
+  Independent V02a review found P1 source-revision adoption after a failure
+  and P2 alignment confirmation changes during play. Corrections preserve
+  epoch revisions across decoder reopen, latch source invalidation until
+  explicit reselection, revoke pending playback on confirmation removal,
+  and refresh the decoded ordinal status. Independent re-review found
+  no remaining V02a blockers. Focused video tests include revision change,
+  single playback, source replacement and deactivate/reactivate (38 passed).
+  V02b production routing and native gates remain.

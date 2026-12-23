@@ -50,3 +50,39 @@ def test_video_panel_seek_pair_roi_view_and_drain(qtbot) -> None:
     finally:
         panel.shutdown()
         qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)
+
+
+def test_single_video_replacement_and_deactivate_reopen(qtbot) -> None:
+    panel = VideoPlaybackPanel()
+    qtbot.addWidget(panel)
+    panel.show()
+    a, b = FIXTURE_DIR / "h264_long_gop.mp4", FIXTURE_DIR / "mjpeg.avi"
+    try:
+        panel.open_paths((a,))
+        panel.seek(20)
+        panel.open_paths((b,))
+        qtbot.waitUntil(lambda: panel.presentation is not None, timeout=10000)
+        assert panel.presentation.frames[0].payload.source.path == b.resolve()
+        assert panel.presentation.reference_index == 0
+        assert len(panel.presentation.frames) == 1
+        assert panel.play_button.isEnabled()
+        panel.toggle_play()
+        qtbot.waitUntil(
+            lambda: panel.presentation is not None and panel.presentation.reference_index > 0,
+            timeout=10000,
+        )
+        panel.deactivate()
+        assert panel.presentation is None
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        panel.open_paths((a, b))
+        qtbot.waitUntil(lambda: panel.presentation is not None, timeout=10000)
+        assert len(panel.presentation.frames) == 2
+        assert not panel.play_button.isEnabled()
+        panel.confirm.setChecked(True)
+        assert "index sync" in panel.status.text()
+        panel.confirm.setChecked(False)
+        assert "decoded ordinal" in panel.status.text()
+        assert not panel.play_button.isEnabled()
+    finally:
+        panel.shutdown()
+        qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)

@@ -59,14 +59,22 @@ class VideoPlaybackSession:
     """
 
     def __init__(
-        self, paths: tuple[Path, ...], cache_bytes: int = DEFAULT_VIDEO_CACHE_BYTES
+        self,
+        paths: tuple[Path, ...],
+        cache_bytes: int = DEFAULT_VIDEO_CACHE_BYTES,
+        *,
+        revisions: tuple[VideoSourceRevision, ...] | None = None,
     ) -> None:
         if not 1 <= len(paths) <= 2:
             raise ValueError("Select one or two videos")
         if cache_bytes < 0:
             raise ValueError("Cache budget must be nonnegative")
         self._owner = current_thread()
-        self._streams = tuple(_Stream(VideoSourceRevision.capture(path)) for path in paths)
+        if revisions is None:
+            revisions = tuple(VideoSourceRevision.capture(path) for path in paths)
+        if len(revisions) != len(paths):
+            raise ValueError("Revision count must match source count")
+        self._streams = tuple(_Stream(revision) for revision in revisions)
         self._cache: OrderedDict[tuple[int, int], IndexedFrame[DecodedVideoFrame]] = OrderedDict()
         self._bytes = 0
         self._budget = cache_bytes

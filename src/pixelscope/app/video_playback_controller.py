@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Event
 
 from pixelscope.core.cancellation import CooperativeCancellation, cancellation_scope
+from pixelscope.io.video_decoder import VideoSourceChangedError, VideoSourceRevision
 from pixelscope.io.video_playback_session import VideoPlaybackSession, VideoPresentation
 
 
@@ -34,6 +35,8 @@ class _VideoWorker:
     def __init__(self) -> None:
         self.session: VideoPlaybackSession | None = None
         self.key: tuple[int, tuple[Path, ...]] | None = None
+        self.revisions: tuple[VideoSourceRevision, ...] | None = None
+        self.invalidated = False
 
     def decode(self, request: VideoRequest, cancel: Event) -> VideoOutcome:
         try:
@@ -41,8 +44,15 @@ class _VideoWorker:
                 key = (request.epoch, request.paths)
                 if self.key != key:
                     self.close()
-                    self.session = VideoPlaybackSession(request.paths)
                     self.key = key
+                if self.invalidated:
+                    raise VideoSourceChangedError("Reselect changed video source")
+                if self.revisions is None:
+                    self.revisions = tuple(
+                        VideoSourceRevision.capture(path) for path in request.paths
+                    )
+                if self.session is None:
+                    self.session = VideoPlaybackSession(request.paths, revisions=self.revisions)
                 assert self.session is not None
                 result = self.session.read(request.index, request.offset, verify=request.verify)
                 return VideoOutcome(request, result)
@@ -50,13 +60,20 @@ class _VideoWorker:
             return VideoOutcome(request, None, "Cancelled")
         except Exception as exc:
             # No source path or native exception text is published.
+            if isinstance(exc, VideoSourceChangedError):
+                self.invalidated = True
             with suppress(Exception):
-                self.close()
+                self._close_session()
             return VideoOutcome(request, None, type(exc).__name__)
 
     def close(self) -> None:
-        session, self.session = self.session, None
         self.key = None
+        self.revisions = None
+        self.invalidated = False
+        self._close_session()
+
+    def _close_session(self) -> None:
+        session, self.session = self.session, None
         if session is not None:
             session.close()
 

@@ -166,6 +166,10 @@ class VideoPlaybackPanel(QWidget):
     def _confirmation_changed(self, checked: bool) -> None:
         if not checked:
             self.pause()
+            if self._committed is not None and self.controller.busy:
+                self.seek(self._committed.reference_index)
+        if self._committed is not None and not self.controller.busy:
+            self._describe_presentation(self._committed)
         self._update_controls()
 
     def toggle_play(self) -> None:
@@ -218,7 +222,14 @@ class VideoPlaybackPanel(QWidget):
                 self._committed = None
                 for viewer in self.viewers:
                     viewer.set_document(None)
-                self.status.setText(f"Frame {outcome.request.index} unavailable ({outcome.error})")
+                if outcome.error == "VideoSourceChangedError":
+                    self.confirm.setChecked(False)
+                    self._roi = None
+                    self.status.setText("Video source changed; reselect the files.")
+                else:
+                    self.status.setText(
+                        f"Frame {outcome.request.index} unavailable ({outcome.error})"
+                    )
             else:
                 self._publish(outcome.presentation)
             self._update_controls()
@@ -260,6 +271,10 @@ class VideoPlaybackPanel(QWidget):
         finally:
             self.timeline.blockSignals(previous)
         self._set_value(self.frame_spin, index)
+        self._describe_presentation(presentation)
+
+    def _describe_presentation(self, presentation: VideoPresentation) -> None:
+        estimated = presentation.metadata[0].reported_frame_count
         pair_text = " · ".join(
             f"{'AB'[i]} frame {f.index}" for i, f in enumerate(presentation.frames)
         )
