@@ -2,7 +2,7 @@
 
 ChatGPT-assisted implementation. Stacked on PR #267 at
 `f00b79fa8fe5409c28d322b9a9d638fc58c3db91`. No changes to the existing
-Python playback path, UI, analysis, public interfaces, packaging or Handoff.
+Python playback path, UI, analysis, public interfaces, production packaging or Handoff.
 This is an experiment, not a supported PixelScope video engine. No stage
 merge until owner Windows validation and a subsequent integration decision.
 
@@ -13,7 +13,7 @@ Prove **one local 3840×2160 progressive SDR H.264 or HEVC video at 30 or
 The decoder accepts other FFmpeg-readable local containers for the same
 codec/timing contract, but no other container is qualified. No network I/O
 or URLs are supported acceptance inputs. No audio, seek, A/B, Python DLL,
-analysis, or packaging. No software fallback in hardware modes: fail visibly.
+analysis, or production packaging. No software fallback in hardware modes: fail visibly.
 A single owning thread drives FFmpeg demux/decode, D3D11 video processing
 and DXGI Present. One decoded AVFrame at a time; codec-managed surfaces and
 two swap buffers; no application frame queue or CPU texture transfer.
@@ -34,13 +34,59 @@ Space toggles pause and Escape/Close exits cooperatively between native
 calls; blocked input/driver operations cannot be interrupted. A pause
 invalidates automated performance acceptance.
 
-## Build (Windows x64)
+## Recommended owner test without development tools
+
+The branch-scoped [Windows workflow](../../.github/workflows/native-video-probe.yml)
+builds Release x64 with the static MSVC runtime, runs CTest and exercises the
+packaged software-decode path on a synthetic clip. Select a successful run for
+this branch's exact head SHA in GitHub Actions and download
+`pixelscope-video-probe-windows-x64-<full-sha>` from Artifacts (14-day retention).
+Extract into a writable directory. No Visual Studio, CMake, Python or administrator
+access is needed for the owner test. This is an unsigned experimental artifact,
+not a PixelScope release; follow the local execution/security policy.
+
+In PowerShell opened in the extracted directory:
+
+```powershell
+.\run-benchmark.ps1 -Video 'D:\Videos\4K30.mp4'
+# Or quick play-only check:
+.\run-benchmark.ps1 -Video 'D:\Videos\4K30.mp4' -Modes play
+```
+
+The helper verifies the EXE hash against build-info.json and, on first use,
+downloads the exact FFmpeg LGPL shared SDK from its upstream distributor into
+a local cache. This is not an installation or PATH change. The archive SHA-256
+is pinned in ffmpeg-lock.json, and CI checks it against the publisher checksum.
+Subsequent runs verify the cached archive and extract into a fresh temporary
+directory. If the test PC cannot download from GitHub, download the exact
+archive URL from ffmpeg-lock.json on an allowed PC and transfer the unmodified
+ZIP, then pass `-FfmpegArchive 'D:\transfer\ffmpeg-....zip'`.
+No automatic fallback to another version or mirror is allowed.
+
+The artifact intentionally does **not** redistribute FFmpeg binaries; the
+full original upstream SDK (including its notices) is used locally. This
+keeps production redistribution, corresponding-source compliance and
+integration out of the experiment. The upstream monthly build is pinned;
+if it is removed or the checksum changes, fail closed and review a new lock.
+Use Windows 10 22H2 or later x64 with a suitable GPU driver.
+
+The script runs each mode independently, preserves the exit code and scalar
+JSON (also on per-mode failure), reports GPU names/driver versions/refresh
+rate from WMI if available, and writes a timestamped benchmark JSON alongside
+the EXE. It does not include the video path, image data, machine name or
+account. Share only that JSON; visually observe the play window and record
+actual monitor cadence/GPU utilization separately. A zero script exit means
+all requested modes completed, not that 4K playback passed the performance
+gate. Software-only hosted smoke never establishes GPU acceptance.
+
+## Build (Windows x64, optional)
 
 Install Visual Studio 2022 with Desktop development with C++, Windows SDK,
 CMake 3.21+, and an approved FFmpeg **7.x or 8.x shared x64 development**
 distribution with matching MSVC import libraries (avcodec.lib, avformat.lib,
-avutil.lib), headers, and DLLs. Do not download binaries at build time or
-copy DLLs into PixelScope. FFmpeg license/configuration and distribution
+avutil.lib), headers, and DLLs. Do not download binaries from CMake or
+copy DLLs into PixelScope. The isolated CI provisioning script checks a pinned
+upstream archive before building. FFmpeg license/configuration and distribution
 approval are separate gates; do not distribute the probe or dependencies
 as a PixelScope release.
 
@@ -120,7 +166,7 @@ Report Task Manager Video Decode/3D utilization and GPU memory separately.
   resume and Escape/Close, and repeat open/close as separate processes.
 - Share only scalar diagnostics plus hardware/driver/FFmpeg version,
   codec/profile, clip duration, display refresh rate and observations.
-- Keep PR #267 and V02d Draft. No merge, packaging, V02e/V03 or
+- Keep PR #267 and V02d Draft. No merge, production packaging, V02e/V03 or
   integration decision until owner acceptance and review.
 
 Reference API contracts: [FFmpeg D3D11 device context](https://ffmpeg.org/doxygen/7.1/structAVD3D11VADeviceContext.html),
