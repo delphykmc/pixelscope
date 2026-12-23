@@ -60,6 +60,8 @@ knowledge belongs in focused documents under `docs/`.
 - `ui/beta_workspace_hardening.md`: Beta layout/floating-window contract, root causes,
   focused regression coverage, and Windows/multi-monitor manual checklist.
 - `ui/p1b_plots_plan.md`: completed and remaining P1-B plot work.
+- [`exec-plans/active/video-compare-stack.md`](exec-plans/active/video-compare-stack.md):
+  isolated Video comparison stack, decoder evidence gate, and final integration policy.
 - [`exec-plans/active/next-phase.md`](exec-plans/active/next-phase.md): required current
   pointer; P7-D Stage 1 Release Metadata & Manual Publication Foundation is active.
   Historical P5-G/P6 Enterprise integration no longer gates MAIN after Issue #121.
