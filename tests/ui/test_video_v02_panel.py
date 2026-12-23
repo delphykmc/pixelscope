@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QPointF
 from scripts.video_v01_fixtures import FIXTURE_DIR, HEIGHT, WIDTH, verify_truth
 
 from pixelscope.core.roi import RoiBounds
@@ -19,7 +20,9 @@ def test_video_panel_seek_pair_roi_view_and_drain(qtbot) -> None:
         assert panel.play_button.isEnabled()
         panel.zoom_100()
         old_roi = RoiBounds(40, 50, 60, 70)
-        panel._set_roi(old_roi)
+        # Exercise the actual viewport's ROI gesture signal, not the panel setter.
+        panel.viewers[0].view_box.roi_dragged.emit((QPointF(40, 50), QPointF(100, 120)), True)
+        assert panel.viewers[1].current_roi_bounds() == old_roi
         prior_range = panel.viewers[0].view_box.viewRange()
         panel.offset_spin.setValue(2)
         panel.seek(5)

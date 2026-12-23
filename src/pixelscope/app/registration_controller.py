@@ -249,6 +249,8 @@ class RegistrationController(QObject):
 
         if not isinstance(paths, list) or not all(isinstance(path, Path) for path in paths):
             return
+        if self.window.route_video_paths(paths):
+            return
         self.enqueue(paths)
 
     def enqueue(

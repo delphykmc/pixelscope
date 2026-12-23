@@ -38,8 +38,21 @@ class SessionController(SessionControllerBase):
         self._difference_restore_in_flight = False
         self.window.difference_panel.result_ready.connect(self._difference_restore_completed)
 
+    def cancel_pending_restore(self) -> None:
+        """Revoke pending still-image restoration before entering video context."""
+        if self._restore_timer.isActive() or self._difference_restore_in_flight:
+            self._restore_timer.stop()
+            self._pending_roi = None
+            self._pending_line = None
+            self._pending_difference = None
+            self._pending_display_gain = None
+            self._pending_split_channels = None
+            self._clear_pending_source_presentation()
+            self._difference_restore_in_flight = False
+            self._progress_abort()
+
     def _schedule_restore(self, delay_ms: int) -> None:
-        if getattr(self.window, "_closing", False):
+        if getattr(self.window, "_closing", False) or self.window.video_active:
             return
         self._restore_timer.start(max(0, delay_ms))
 

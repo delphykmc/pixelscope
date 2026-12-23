@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -110,6 +111,7 @@ from pixelscope.ui.settings_dialog import SettingsDialog
 from pixelscope.ui.structured_status_bar import StructuredStatusBar
 from pixelscope.ui.toolbar_icons import toolbar_icon
 from pixelscope.ui.user_guide_help import install_dialog_context_help
+from pixelscope.ui.video_playback_panel import VideoPlaybackPanel
 from pixelscope.workers.image_load_worker import ImageLoadWorker
 from pixelscope.workers.task_worker import TaskError, TaskWorker
 
@@ -173,6 +175,13 @@ class MainWindow(QMainWindow):
         self._dont_show_raw_json_profiles = self.application_settings.dont_show_raw_json_profiles
 
         self.documents: dict[str, ImageDocument] = {}
+        self.video_sources: dict[str, Path] = {}
+        self.video_panel: VideoPlaybackPanel | None = None
+        self._video_ids: tuple[str, ...] = ()
+        self._video_saved_actions: list[tuple[QAction, bool, bool]] = []
+        self._video_saved_widgets: list[tuple[QWidget, bool]] = []
+        self._video_saved_shortcuts: list[tuple[QShortcut, bool]] = []
+        self._video_close_pending = False
         self._document_id_by_path: dict[str, str] = {}
         self._raw_profile_paths: dict[str, Path] = {}
         self._raw_profiles: dict[str, RawProfile] = {}
@@ -307,6 +316,7 @@ class MainWindow(QMainWindow):
         self.difference_panel.preview_updated.connect(self._difference_preview_updated)
         self.difference_panel.map_cached.connect(lambda _pair: self._update_action_states())
         self.empty_workspace.open_images_requested.connect(self.open_images)
+        self.empty_workspace.open_videos_requested.connect(self.open_videos)
         self.empty_workspace.open_folders_requested.connect(self.open_folders)
         self._create_actions()
         self._create_toolbar()
@@ -315,7 +325,7 @@ class MainWindow(QMainWindow):
         self.structured_status = StructuredStatusBar()
         self.pixel_status = self.structured_status.coordinate
         self.statusBar().addPermanentWidget(self.structured_status, 1)
-        self.statusBar().showMessage("Drop images or folders, or use File > Open")
+        self.statusBar().showMessage("Drop images, videos or folders, or use File > Open")
         self._restore_ui_state()
 
     def _build_layout(self) -> None:
@@ -336,6 +346,7 @@ class MainWindow(QMainWindow):
         analysis_layout.addWidget(analysis_label)
         analysis_layout.addWidget(self.analysis_tabs)
         self.sidebar_splitter.addWidget(documents_container)
+        self._still_analysis_container = analysis_container
         self.sidebar_splitter.addWidget(analysis_container)
         self.sidebar_splitter.setStretchFactor(0, 2)
         self.sidebar_splitter.setStretchFactor(1, 3)
@@ -432,6 +443,7 @@ class MainWindow(QMainWindow):
         for menu in menus.values():
             menu.setStyleSheet(menu_style())
         add_action("File", "Open Images...", self.open_images, "Ctrl+O")
+        add_action("File", "Open Videos...", self.open_videos)
         add_action("File", "Open Folder...", self.open_folders, "Ctrl+Shift+O")
         for contribution in self._window_contributions:
             contribution.install_actions(self, "File", add_action)
@@ -866,6 +878,8 @@ class MainWindow(QMainWindow):
         self._update_comparison_page_controls()
 
     def _update_comparison_page_controls(self) -> None:
+        if self.video_active:
+            return
         start, end, total = self._comparison_page_range()
         page_count = (total + COMPARISON_PAGE_SIZE - 1) // COMPARISON_PAGE_SIZE
         current_page = start // COMPARISON_PAGE_SIZE + 1 if total else 0
@@ -905,6 +919,8 @@ class MainWindow(QMainWindow):
             next_action.setEnabled(has_next)
 
     def _update_action_states(self) -> None:
+        if self.video_active:
+            return
         documents = self.selected_documents
         six_image_diff = self._six_image_diff_locked()
         split_action = self.action_map.get("Split Channels")
@@ -1037,6 +1053,8 @@ class MainWindow(QMainWindow):
 
     @property
     def selected_documents(self) -> list[ImageDocument]:
+        if self.video_active:
+            return []
         selected_ids = {
             str(item.data(0, Qt.ItemDataRole.UserRole))
             for item in self.document_list.selected_document_items()
@@ -1157,6 +1175,194 @@ class MainWindow(QMainWindow):
             self._update_empty_workspace_state()
             self._evict_resident_documents()
 
+    @property
+    def video_active(self) -> bool:
+        return bool(self._video_ids)
+
+    @property
+    def video_controls_isolated(self) -> bool:
+        return self.video_active or bool(self._video_saved_widgets)
+
+    @staticmethod
+    def _is_video_path(path: Path) -> bool:
+        return path.suffix.lower() in (".mp4", ".avi")
+
+    @prepared_dialog()
+    def open_videos(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Open videos", self._open_dialog_directory(), "Videos (*.mp4 *.avi)"
+        )
+        if paths:
+            self.open_video_paths([Path(path) for path in paths])
+
+    def route_video_paths(self, paths: Sequence[Path]) -> bool:
+        """Handle explicit video or mixed drops before image discovery."""
+        if not any(self._is_video_path(path) for path in paths):
+            return False
+        if not all(self._is_video_path(path) for path in paths):
+            self.statusBar().showMessage("Select images or videos separately.", 5000)
+        else:
+            self.open_video_paths(paths)
+        return True
+
+    def open_video_paths(self, paths: Sequence[Path]) -> None:
+        if self._closing or self._video_close_pending:
+            return
+        unique = dict.fromkeys(Path(path).absolute() for path in paths)
+        if not 1 <= len(unique) <= 2 or not all(self._is_video_path(p) for p in unique):
+            self.statusBar().showMessage("Select one or two MP4/AVI videos.", 5000)
+            return
+        ids = []
+        for path in unique:
+            # Lexical identity only; decoder resolves/verifies actual source on its worker.
+            key = f"video:{os.path.normcase(str(path))}"
+            if key not in self.video_sources:
+                self.video_sources[key] = path
+                self.document_list.add_document_item(
+                    key, path.name, path, str(path), source_kind="video"
+                )
+            ids.append(key)
+        self._route_video_selection(ids, reopen=True)
+        self._update_empty_workspace_state()
+
+    def _set_files_selection(self, ids: Sequence[str]) -> None:
+        previous = self.document_list.blockSignals(True)
+        try:
+            self.document_list.clearSelection()
+            for key in ids:
+                item = self.document_list.document_item(key)
+                if item is not None:
+                    item.setSelected(True)
+            if ids:
+                first = self.document_list.document_item(ids[0])
+                if first is not None:
+                    self.document_list.setCurrentItem(
+                        first, 0, QItemSelectionModel.SelectionFlag.NoUpdate
+                    )
+        finally:
+            self.document_list.blockSignals(previous)
+
+    def _route_video_selection(self, ids: Sequence[str], *, reopen: bool = False) -> bool:
+        videos = tuple(key for key in ids if key in self.video_sources)
+        if not videos:
+            return False
+        if len(videos) != len(ids) or len(videos) > 2:
+            self._set_files_selection(self._video_ids or self._selection_order)
+            self.statusBar().showMessage("Select images or up to two videos, not both.", 5000)
+            return True
+        self._set_files_selection(videos)
+        if videos == self._video_ids and not reopen:
+            return True
+        registration = getattr(self, "large_folder_registration_controller", None)
+        if registration is not None:
+            registration.revoke_for_session_restore()
+        preparation = getattr(self, "path_preparation_controller", None)
+        if preparation is not None:
+            preparation.cancel()
+        self._invalidate_preload_plan(include_promoted=True)
+        self._cancel_obsolete_loads(set())
+        session = getattr(self, "session_controller", None)
+        if session is not None:
+            session.cancel_pending_restore()
+        quick_compare = getattr(self, "quick_compare_controller", None)
+        if quick_compare is not None:
+            quick_compare.cancel_pending_comparison()
+        memo = getattr(self, "named_review_coordinator", None)
+        if memo is not None:
+            memo.cancel_capture()
+            memo.restore.cancel()
+        if not self.video_active:
+            self._video_ids = videos
+            self._isolate_still_controls()
+        else:
+            self._video_ids = videos
+        if self.video_panel is None:
+            self.video_panel = VideoPlaybackPanel(self.central_stack)
+            self.video_panel.return_button.show()
+            self.video_panel.return_to_images.connect(self._return_to_images)
+            self.video_panel.drained.connect(self._video_drain_finished)
+            self.central_stack.addWidget(self.video_panel)
+        self.central_stack.setCurrentWidget(self.video_panel)
+        self.video_panel.open_paths(tuple(self.video_sources[key] for key in videos))
+        self.structured_status.set_active_document("Video comparison", "Decoded RGB8")
+        self._reset_pixel_status()
+        self._update_foreground_task_status()
+        self.statusBar().showMessage("Video comparison · decoded RGB8", 4000)
+        return True
+
+    def _isolate_still_controls(self) -> None:
+        allowed = {
+            self.action_map[key]
+            for key in (
+                "Open Images...",
+                "Open Videos...",
+                "Open Folder...",
+                "Exit",
+                "Remove Selected",
+            )
+        }
+        allowed.update(self._menu_map[key].menuAction() for key in ("File", "Edit"))
+        # Hide actions as well as disabling: composed controllers may independently
+        # refresh an action after a late image worker result.
+        for action in self.findChildren(QAction):
+            if action in allowed or action.isSeparator():
+                continue
+            self._video_saved_actions.append((action, action.isVisible(), action.isEnabled()))
+            action.setVisible(False)
+            action.setEnabled(False)
+        for widget in (
+            self.presentation_controls,
+            self._still_analysis_container,
+            self.main_toolbar,
+            self.bottom_dock,
+            *self._contributed_docks,
+        ):
+            self._video_saved_widgets.append((widget, not widget.isHidden()))
+            widget.hide()
+        for shortcut in (
+            *self._selection_shortcuts,
+            *self._primary_cycle_shortcuts,
+            *self._comparison_page_shortcuts,
+            *self._file_list_shortcuts,
+            *getattr(self.central_stack, "_display_gain_shortcuts", ()),
+        ):
+            self._video_saved_shortcuts.append((shortcut, shortcut.isEnabled()))
+            shortcut.setEnabled(False)
+
+    def _restore_still_controls(self) -> None:
+        from shiboken6 import isValid
+
+        for action, visible, enabled in self._video_saved_actions:
+            if isValid(action):
+                action.setVisible(visible)
+                action.setEnabled(enabled)
+        self._video_saved_actions.clear()
+        for widget, visible_widget in self._video_saved_widgets:
+            widget.setVisible(visible_widget)
+        self._video_saved_widgets.clear()
+        for shortcut, enabled_shortcut in self._video_saved_shortcuts:
+            shortcut.setEnabled(enabled_shortcut)
+        self._video_saved_shortcuts.clear()
+
+    def _leave_video(self) -> None:
+        self._video_ids = ()
+        if self.video_panel is not None:
+            self.video_panel.deactivate()
+        self._restore_still_controls()
+
+    def _return_to_images(self) -> None:
+        if not self.video_active or self._video_close_pending:
+            return
+        self._select_document_ids(
+            [key for key in self._selection_order if key in self.documents],
+            preserve_view=True,
+            preserve_overlays=True,
+        )
+
+    def _video_drain_finished(self) -> None:
+        if self._video_close_pending:
+            QTimer.singleShot(0, self.close)
+
     @prepared_dialog()
     def open_images(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -1174,6 +1380,8 @@ class MainWindow(QMainWindow):
 
         supplied_paths = [Path(path) for path in paths]
         if not supplied_paths:
+            return
+        if self.route_video_paths(supplied_paths):
             return
         if len(supplied_paths) == 1:
             load_latency_trace.begin("open_images_requested")
@@ -1571,7 +1779,7 @@ class MainWindow(QMainWindow):
         self._record_resident_source(result)
         self.residency_manager.touch(target_id)
         self._update_document_item(result)
-        if self._selected_load_batch_complete():
+        if not self.video_active and self._selected_load_batch_complete():
             load_latency_trace.mark("ready_render_selection_begin", document_id=target_id)
             self._render_selection(preserve_view=True)
             load_latency_trace.mark("ready_render_selection_returned", document_id=target_id)
@@ -1650,7 +1858,7 @@ class MainWindow(QMainWindow):
         )
         self.documents[target_id] = document
         self._update_document_item(document)
-        if self._selected_load_batch_complete():
+        if not self.video_active and self._selected_load_batch_complete():
             self._render_selection(preserve_view=True)
         elif target_id in {item.document_id for item in self.current_comparison_documents()}:
             self._publish_pending_foreground_view(document)
@@ -1668,7 +1876,7 @@ class MainWindow(QMainWindow):
         completion are authoritative event sources. No timer/polling loop or
         Review-owned source/selection manager is introduced.
         """
-        if self._closing or self._review_terminal_notifying:
+        if self._closing or self.video_active or self._review_terminal_notifying:
             return
         review = self.__dict__.get("named_review_coordinator")
         if review is None or review.restore.phase != "pending":
@@ -1697,6 +1905,9 @@ class MainWindow(QMainWindow):
         )
 
     def _update_foreground_task_status(self) -> None:
+        if self.video_active:
+            self.structured_status.task.setText("Video")
+            return
         page = self.current_comparison_documents()
         if any(document.loading_state == "error" for document in page):
             text = "Error"
@@ -2205,6 +2416,18 @@ class MainWindow(QMainWindow):
             for item in self.document_list.document_items()
             if item.isSelected()
         ]
+        if self._video_close_pending:
+            return
+        if any(key in self.video_sources for key in selected_ids):
+            ordered = [key for key in self._video_ids if key in selected_ids]
+            ordered.extend(key for key in selected_ids if key not in ordered)
+            if self._route_video_selection(ordered):
+                return
+        if self.video_active:
+            if set(selected_ids) == set(self._selection_order):
+                self._return_to_images()
+                return
+            self._leave_video()
         selected_set = set(selected_ids)
         added_ids = [
             document_id
@@ -2259,6 +2482,8 @@ class MainWindow(QMainWindow):
         self.files_selection_committed.emit()
 
     def _render_selection(self, preserve_view: bool = False) -> None:
+        if self.video_active or self._video_close_pending:
+            return
         # Consume the one-shot view-only intent at entry. Existing composed
         # render hooks keep their original signature and run as before.
         layout_reuse_page = self._layout_reuse_page
@@ -2722,6 +2947,8 @@ class MainWindow(QMainWindow):
         self._render_selection(preserve_view=False)
 
     def compare_selection(self) -> None:
+        if self.video_active:
+            return
         count = len(self.selected_documents)
         if count < 2:
             QMessageBox.information(
@@ -2847,6 +3074,8 @@ class MainWindow(QMainWindow):
         self.layout_selector.blockSignals(False)
 
     def _set_focus_document(self, document: object) -> None:
+        if self.video_active:
+            return
         document_id = document.document_id if isinstance(document, ImageDocument) else str(document)
         split_ids = {item.document_id for item in self._current_split_documents()}
         if self._channel_split_active and document_id in split_ids:
@@ -2946,6 +3175,8 @@ class MainWindow(QMainWindow):
         return page if all(document.source is not None for document in page) else []
 
     def _set_comparison_statistics(self, region_name: str) -> None:
+        if self.video_active:
+            return
         page = self.current_comparison_documents()
         ready = self._complete_comparison_sources()
         panel = self.comparison_analysis_panel
@@ -3444,9 +3675,13 @@ class MainWindow(QMainWindow):
         return self._activate_multi_document(target.document_id)
 
     def next_folder_position(self) -> None:
+        if self.video_active:
+            return
         self._apply_folder_navigation(1)
 
     def previous_folder_position(self) -> None:
+        if self.video_active:
+            return
         self._apply_folder_navigation(-1)
 
     def add_next_folder_at_same_position(self) -> None:
@@ -3602,7 +3837,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Folder positions · {positions}", 3000)
 
     def select_all_documents(self) -> None:
-        self.document_list.selectAll()
+        if self.video_active:
+            self._select_document_ids(list(self.video_sources))
+        elif self.video_sources:
+            self._select_document_ids(list(self.documents))
+        else:
+            self.document_list.selectAll()
 
     def remove_selected(self) -> None:
         selected_ids = [
@@ -3614,6 +3854,25 @@ class MainWindow(QMainWindow):
     def _remove_document_ids(self, selected_ids: object) -> None:
         if not isinstance(selected_ids, list):
             return
+        video_removed = set(selected_ids) & self.video_sources.keys()
+        if video_removed:
+            previous = self.document_list.blockSignals(True)
+            try:
+                for key in video_removed:
+                    self.video_sources.pop(key)
+                    self.document_list.remove_document_item(key)
+            finally:
+                self.document_list.blockSignals(previous)
+            remaining = tuple(key for key in self._video_ids if key not in video_removed)
+            if remaining != self._video_ids:
+                if remaining:
+                    self._route_video_selection(remaining)
+                else:
+                    self._return_to_images()
+            selected_ids = [key for key in selected_ids if key not in video_removed]
+            if not selected_ids:
+                self._update_empty_workspace_state()
+                return
         selected_set = set(selected_ids)
         required = {
             document.document_id
@@ -3659,6 +3918,12 @@ class MainWindow(QMainWindow):
         preserve_overlays: bool = False,
         reveal_document_id: str | None = None,
     ) -> None:
+        if self._video_close_pending:
+            return
+        if self._route_video_selection(document_ids, reopen=True):
+            return
+        if self.video_active:
+            self._leave_video()
         selection_trace = load_latency_trace.PhaseTimer(
             "select", document_id=document_ids[0] if len(document_ids) == 1 else None
         )
@@ -3867,6 +4132,8 @@ class MainWindow(QMainWindow):
         numerical: object,
         preview: object,
     ) -> None:
+        if self.video_active:
+            return
         if (
             not isinstance(title, str)
             or not isinstance(numerical, np.ndarray)
@@ -3930,6 +4197,8 @@ class MainWindow(QMainWindow):
         numerical: object,
         preview: object,
     ) -> None:
+        if self.video_active:
+            return
         if (
             not isinstance(title, str)
             or not isinstance(numerical, np.ndarray)
@@ -4183,6 +4452,8 @@ class MainWindow(QMainWindow):
     def _handle_dropped_paths(self, paths: object) -> None:
         if not isinstance(paths, list) or not all(isinstance(path, Path) for path in paths):
             return
+        if self.route_video_paths(paths):
+            return
         previous_ids = [document.document_id for document in self.selected_documents]
         previous_set = set(previous_ids)
         folders = [path for path in paths if path.is_dir()]
@@ -4228,7 +4499,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(" · ".join(messages), 5000)
 
     def _update_empty_workspace_state(self) -> None:
-        self.empty_workspace.set_registered_documents(bool(self.documents))
+        self.empty_workspace.set_registered_documents(
+            bool(self.documents or self.video_sources), has_video=bool(self.video_sources)
+        )
 
     def _update_document_item(self, document: ImageDocument) -> None:
         self.document_list.update_document_item(
@@ -4453,6 +4726,16 @@ class MainWindow(QMainWindow):
         if not self._confirm_close_request():
             event.ignore()
             return
+        if self.video_panel is not None:
+            self._video_close_pending = True
+            if not self.video_panel.shutdown():
+                event.ignore()
+                self.statusBar().showMessage("Closing video decoder…")
+                self.setEnabled(False)
+                return
+            # Persist the pre-video dock visibility, not the temporary mode.
+            self._video_ids = ()
+            self._restore_still_controls()
         named_review = self.__dict__.get("named_review_coordinator")
         self._closing = True
         if named_review is not None:

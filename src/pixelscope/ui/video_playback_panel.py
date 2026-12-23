@@ -29,6 +29,7 @@ class VideoPlaybackPanel(QWidget):
     """Private viewport adapters; only the committed pair is presentation authority."""
 
     drained = Signal()
+    return_to_images = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -63,6 +64,8 @@ class VideoPlaybackPanel(QWidget):
         self.next_button = QPushButton("+1")
         self.fit_button = QPushButton("Fit")
         self.zoom_button = QPushButton("100%")
+        self.return_button = QPushButton("Return to images")
+        self.return_button.hide()
         self.frame_spin = QSpinBox()
         self.frame_spin.setRange(0, 2_147_483_647)
         self.frame_spin.setPrefix("Frame ")
@@ -81,6 +84,7 @@ class VideoPlaybackPanel(QWidget):
             self.frame_spin,
             self.fit_button,
             self.zoom_button,
+            self.return_button,
         ):
             controls.addWidget(control)
         layout.addLayout(controls)
@@ -95,6 +99,7 @@ class VideoPlaybackPanel(QWidget):
         self.status = QLabel("Select video files")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.return_button.clicked.connect(self.return_to_images)  # type: ignore[attr-defined]
         self.play_button.clicked.connect(self.toggle_play)  # type: ignore[attr-defined]
         self.prev_button.clicked.connect(lambda: self.seek(max(0, self._requested - 1)))  # type: ignore[attr-defined]
         self.next_button.clicked.connect(lambda: self.seek(self._requested + 1))  # type: ignore[attr-defined]
@@ -123,6 +128,11 @@ class VideoPlaybackPanel(QWidget):
         self._committed = None
         self._roi = None
         self._set_value(self.offset_spin, 0)
+        previous = self.timeline.blockSignals(True)
+        try:
+            self.timeline.setRange(0, 0)
+        finally:
+            self.timeline.blockSignals(previous)
         self.confirm.setChecked(False)
         for i, viewer in enumerate(self.viewers):
             viewer.set_document(None)

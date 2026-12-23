@@ -1,6 +1,6 @@
 # Execution plan: Video comparison stack (Issue #265)
 
-Status: Active — V01b implemented; Windows capability and final review pending
+Status: Active — V02 production integration candidate; Windows validation pending
 Owner: PixelScope owner / ChatGPT-assisted development
 Branch: `integration/video-compare` / `video/v01-foundation`
 Last updated: 2026-12-23
@@ -226,3 +226,62 @@ Follow existing consumed public contract notice/ack rules if applicable.
   no remaining V02a blockers. Focused video tests include revision change,
   single playback, source replacement and deactivate/reactivate (38 passed).
   V02b production routing and native gates remain.
+
+- V02b: explicit File > Open Videos, video-only direct drops (Files and
+  presentation), and typed Files rows route to a lazily created private video
+  panel in the existing central stack. Image discovery/folder registration
+  remain still-only. Mixed and >2 video selections are rejected; A/B order
+  follows explicit opening or additive selection. Return to images restores
+  the previous still selection, layout/zoom/ROI and dock visibility; choosing
+  different still rows uses ordinary image selection semantics. Video rows
+  are not included in image catalog, image Session, Memo or analysis payloads.
+  Still-only actions/shortcuts and docks are isolated in video context.
+  Pending image registration/restore/quick-compare intent is revoked on video
+  entry. Explicit reopen renews the source epoch. Close is deferred until the
+  decoder worker physically drains; pre-video dock visibility is persisted.
+  Native decoder blocking calls remain noninterruptible. No timestamp sync,
+  real-time guarantee, video persistence or analysis yet.
+  Independent V02b review identified Memo temporary docking clearing ROI,
+  same-source reopen not renewing its epoch, and possible still Gain
+  shortcut leakage. Corrected and re-reviewed (no remaining blocker).
+  Linux offscreen broad focused run: 104 passed; extension-contract 53
+  passed; final panel/selection targeted rerun 6 passed. Native Windows
+  gestures, real clip performance and packaged playback remain unverified.
+
+### V02 Windows owner acceptance (PR #267)
+
+From the repository root, use the pinned CPython 3.10 environment and local
+source import. Do not merge the stacked PR.
+
+```powershell
+git fetch origin
+git switch video/v02-viewer-playback
+git pull --ff-only origin video/v02-viewer-playback
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe -c "import pixelscope, cv2; print(pixelscope.__file__, cv2.__version__)"
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_video_index_foundation.py tests/unit/test_video_decoder_contract.py tests/integration/test_video_v01_decoder.py tests/integration/test_video_v02_playback.py tests/ui/test_video_v02_panel.py tests/ui/test_video_v02_selection.py tests/ui/test_p1c_empty_state.py
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pixelscope
+```
+
+For the first local checkout use `git switch --track origin/video/v02-viewer-playback`.
+Manual checks:
+1. Open a still pair, choose Multi View, zoom/ROI and open Memo/Plots. Open
+   one video via File > Open Videos, then return to images: still selection,
+   ROI, zoom/layout and dock visibility should be restored. Temporary picks
+   follow existing Files selection invalidation rules.
+2. Open the synthetic MP4/AVI pair in tests/fixtures/video_v01, confirm
+   Same sequence, play/pause/step, drag the timeline, set B offset ±2;
+   inspect the displayed A/B ordinals. Ctrl+drag ROI, zoom/pan and step
+   again. Check the pair is never labeled as timestamp synchronized.
+3. Drop a video on Files and the viewer; select a single row and CTRL-select
+   a second video; attempt an image+video or three-video selection and verify
+   the prior valid selection is retained. Removing a row must not delete its file.
+4. Play/seek and switch rapidly to another video or image; close during
+   pending decode. Window stays responsive until the worker returns,
+   then closes. Video-only files are not included in still Session/Memo.
+5. Repeat with ordinary local and network MP4/AVI, FHD/UHD if available:
+   report practical startup, seek and play smoothness and close latency
+   observations (no source paths or confidential image content). Large
+   backward seeks still rely on the sequential decoder; no hard FPS target
+   or native PTS accuracy claim. Faulty/unavailable frame must be explicit.

@@ -153,6 +153,8 @@ class QuickCompareController(QObject):
         self.window._render_selection = OwnerCallback(self._render_selection)
 
     def _render_selection(self, preserve_view: bool = False) -> None:
+        if self.window.video_active:
+            return
         self._original_render_selection(preserve_view)
         self._update_three_view_controls()
 
@@ -228,6 +230,8 @@ class QuickCompareController(QObject):
     def handle_image_drop(self, paths: list[Path]) -> bool:
         if not paths:
             return False
+        if self.window.route_video_paths(paths):
+            return True
 
         registration = getattr(self.window, "large_folder_registration_controller", None)
         enqueue = getattr(registration, "enqueue", None)
@@ -432,6 +436,9 @@ class QuickCompareController(QObject):
 
         message = panel.status.text().strip() or "Difference is unavailable for the dropped pair"
         self.window.statusBar().showMessage(f"Quick Compare: {message}", 5000)
+        self._clear_pending_difference(clear_protected=True)
+
+    def cancel_pending_comparison(self) -> None:
         self._clear_pending_difference(clear_protected=True)
 
     def _clear_pending_difference(self, *, clear_protected: bool) -> None:
