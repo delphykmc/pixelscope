@@ -91,10 +91,19 @@ jobs:
           $generated = Join-Path $env:RUNNER_TEMP 'probe-generated-fhd.mp4'
           & ./build/native-video-artifact/generate-test-video.ps1 -Output $generated -Resolution fhd -Seconds 2 -FfmpegArchive $archive
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic generator smoke failed' }
-          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 1 -Modes sw -FfmpegArchive $archive
+          Remove-Item -LiteralPath $reportFile[0].FullName
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 2 -Modes sw -FfmpegArchive $archive
           if ($LASTEXITCODE -ne 0) { throw 'Generated clip decode smoke failed' }
           $generatedReport = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
-          foreach ($file in $generatedReport) { Remove-Item -LiteralPath $file.FullName }
+          if ($generatedReport.Count -ne 1) { throw 'Missing generated clip smoke report' }
+          $genMetrics = (Get-Content -LiteralPath $generatedReport[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($genMetrics.decoded -ne 60 -or $genMetrics.completed -ne $true -or
+              $genMetrics.width -ne 1920 -or $genMetrics.height -ne 1080 -or
+              $genMetrics.late_dropped -ne 0 -or $genMetrics.late_dropped_before_wait -ne 0 -or
+              $genMetrics.late_dropped_after_wait -ne 0 -or $genMetrics.timer_kind -ne 'not_applicable') {
+            throw 'Unexpected generated clip smoke result'
+          }
+          Remove-Item -LiteralPath $generatedReport[0].FullName
           # No third-party binary rehosting: the user obtains the identical
           # hash-checked archive from the upstream vendor when running the probe.
           Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force

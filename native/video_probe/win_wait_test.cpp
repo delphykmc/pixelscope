@@ -5,6 +5,7 @@
 int main() {
     probe::DeadlineWait wait(false);
     // Exercise the actual API without asserting scheduler latency.
+    wait.wait(0.002); // Always arm and enter the wait API, even under descheduling.
     const auto target = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
     do {
         wait.wait(std::chrono::duration<double>(target - std::chrono::steady_clock::now()).count());
