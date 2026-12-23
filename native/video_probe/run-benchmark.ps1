@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Video,
     [ValidateRange(1,600)][int]$Seconds = 60,
     [ValidateSet('sw','hw','render','play')][string[]]$Modes = @('sw','hw','render','play'),
+    [ValidateSet('highres','legacy')][string]$Timer = 'highres',
     [string]$FfmpegArchive
 )
 
@@ -40,7 +41,7 @@ try {
         $stderr = Join-Path (Split-Path -Parent $sdk) "$mode-err.txt"
         # Windows file names cannot contain double quotes. Explicitly quote the
         # absolute file path for Start-Process (including paths with spaces).
-        $p = Start-Process -FilePath $probe -ArgumentList @(('"' + $clip + '"'), $mode, "$Seconds") `
+        $p = Start-Process -FilePath $probe -ArgumentList @(('"' + $clip + '"'), $mode, "$Seconds", $Timer) `
             -WorkingDirectory $bin -NoNewWindow -Wait -PassThru `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $metrics = $null
@@ -71,6 +72,7 @@ try {
         logical_cpu_count = [Environment]::ProcessorCount
         gpu = $gpu
         requested_seconds = $Seconds
+        requested_timer = $Timer
         results = $results
     }
     $name = 'benchmark-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.json'

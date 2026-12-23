@@ -79,6 +79,57 @@ actual monitor cadence/GPU utilization separately. A zero script exit means
 all requested modes completed, not that 4K playback passed the performance
 gate. Software-only hosted smoke never establishes GPU acceptance.
 
+## V02d-2 timing experiment and synthetic UHD input
+
+Owner FHD baseline (head 3e383c608a9d, RTX 2060, 29.97 fps, WMI 59 Hz):
+SW 106.03 fps, HW 670.34 fps, render 58.80 accepted presents/s,
+play 1779 presents / 1799 decoded, 20 late drops (1.11%) in 60.05 s.
+Owner observed normal smooth play and fast unpaced render. This is evidence
+of FHD feasibility only; the render rate appears refresh/compositor limited.
+No measured cause of drops or 4K performance approval yet.
+
+The playback timer experiment defaults to a message-aware high-resolution
+Win32 waitable timer. If unavailable, a standard waitable timer is used and
+explicitly reported in `timer_kind`. A legacy Sleep comparison is retained.
+The absolute PTS epoch, one-frame late-drop threshold, Present sync interval,
+decoder ownership, swap chain and GPU surface pipeline remain unchanged.
+The loop rechecks the steady-clock deadline after either a timer or message
+wake; no active busy-spin or system-wide timer resolution change.
+
+```powershell
+.\run-benchmark.ps1 -Video 'D:\Videos\FHD.mp4' -Modes play -Timer legacy
+.\run-benchmark.ps1 -Video 'D:\Videos\FHD.mp4' -Modes play -Timer highres
+```
+
+Compare `timer_kind`, `late_dropped`, `late_dropped_before_wait`,
+`late_dropped_after_wait`, `decode_call_p95_ms`, `present_call_p95_ms`,
+`pre_wait_lateness_p95_ms`, and `wait_return_lateness_p95_ms`. A before-wait
+drop means already late before waiting (not necessarily decode-caused);
+an after-wait drop means the threshold was crossed after that sample.
+These are CPU observations, not display scanout times. On a completed play
+run the two drop counts sum to total late_dropped, and decoded equals
+presented plus dropped. Interrupted render/play reports unsubmitted_on_close.
+Pause invalidates performance acceptance as before. DXGI frame-latency
+waitable swap chain and multi-thread decode remain deferred until these
+measurements justify a second experiment.
+
+If no 4K file is available, generate a synthetic progressive CFR SDR video
+with the same pinned FFmpeg SDK, no encoder installation (can take minutes):
+
+```powershell
+.\generate-test-video.ps1 -Output '.\probe-4k30.mp4'
+# Optional NVIDIA GPU encode, if supported:
+.\generate-test-video.ps1 -Output '.\probe-4k30-nvenc.mp4' -Encoder h264_nvenc
+.\run-benchmark.ps1 -Video '.\probe-4k30.mp4'
+```
+
+Default is CPU libopenh264 (65 s, 3840×2160 at 30fps); CPU/encoder limits
+are reported explicitly, no overwrite or silent codec fallback.
+Use the same `-FfmpegArchive` argument for offline operation. The generator
+validates decoded stream metadata via ffprobe, not visual equivalence or
+real camera compression complexity. Hosted CI exercises a small FHD
+software-encoded clip and the waitable timer API, not GPU pacing.
+
 ## Build (Windows x64, optional)
 
 Install Visual Studio 2022 with Desktop development with C++, Windows SDK,

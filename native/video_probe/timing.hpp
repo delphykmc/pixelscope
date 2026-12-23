@@ -4,6 +4,14 @@
 #include <stdexcept>
 
 namespace probe {
+// Win32 relative waitable-timer due time in 100 ns units (negative).
+// Round away from zero to avoid intentionally waking before the deadline.
+inline std::int64_t relative_due_ticks(double remaining_s) {
+    if (!std::isfinite(remaining_s) || remaining_s <= 0 || remaining_s > 600)
+        throw std::runtime_error("invalid timer interval");
+    return -static_cast<std::int64_t>(std::ceil(remaining_s * 10000000.0));
+}
+enum class DropStage { none, before_wait, after_wait };
 // A deliberately narrow CFR contract. PTS is authoritative; the nominal rate
 // is only used for tolerance, end-of-window coverage and late-frame policy.
 class Timeline {
@@ -35,6 +43,10 @@ public:
     }
     bool late(double elapsed, double target) const {
         return elapsed - target >= period_;
+    }
+    DropStage classify_drop(double before_wait, double after_wait, double target) const {
+        if (!late(after_wait, target)) return DropStage::none;
+        return late(before_wait, target) ? DropStage::before_wait : DropStage::after_wait;
     }
     bool covered(double duration) const {
         return started_ && last_ - first_ + period_ >= duration - period_ * 0.01;

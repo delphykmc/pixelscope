@@ -1,4 +1,4 @@
-#include "timing.hpp"
+#include "win_wait.hpp"
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -348,7 +348,7 @@ static double percentile95(std::vector<double> values) {
     std::sort(values.begin(), values.end());
     return values[static_cast<size_t>(std::ceil(values.size() * 0.95)) - 1];
 }
-static int run(const wchar_t* input, const std::wstring& mode, int duration) {
+static int run(const wchar_t* input, const std::wstring& mode, int duration, bool legacy_timer) {
     const bool paced = mode == L"play";
     const bool render = paced || mode == L"render";
     const bool hw = mode != L"sw";
@@ -361,6 +361,8 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
     probe::Timeline timeline(fps);
     const int width = decoder.stream()->codecpar->width, height = decoder.stream()->codecpar->height;
     require(width > 0 && height > 0 && width <= 3840 && height <= 2160, "unsupported dimensions");
+    std::unique_ptr<probe::DeadlineWait> deadline_wait;
+    if (paced) deadline_wait = std::make_unique<probe::DeadlineWait>(legacy_timer);
     std::unique_ptr<Window> window;
     std::unique_ptr<Renderer> renderer;
     if (render) {
@@ -373,8 +375,10 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
     auto start = Clock::now(), epoch = start, last_present = start;
     double paused_s = 0, first_ms = 0, decode_s = 0, blit_s = 0, present_s = 0;
     uint64_t decoded = 0, presented = 0, dropped = 0;
+    uint64_t dropped_before_wait = 0, dropped_after_wait = 0;
     bool eof = false, closed = false, pause_used = false;
-    std::vector<double> gaps, lateness;
+    std::vector<double> gaps, lateness, decode_ms, present_ms;
+    std::vector<double> pre_wait_lateness, wait_return_lateness;
     // Single owning thread, no frame queue. FFmpeg owns a bounded codec surface
     // pool; the two-buffer flip chain owns the presentation buffers.
     auto pump = [&]() {
@@ -396,8 +400,9 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
     auto wait_until = [&](double target) {
         for (;;) {
             pump();
-            if (closed || seconds(epoch) >= target) break;
-            Sleep(seconds(epoch) + 0.003 < target ? 1 : 0);
+            const double remaining = target - seconds(epoch);
+            if (closed || remaining <= 0) break;
+            deadline_wait->wait(remaining);
         }
     };
     while (!timeline.covered(duration)) {
@@ -405,7 +410,9 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
         if (closed) break;
         auto decode_started = Clock::now();
         AVFrame* frame = decoder.next();
-        decode_s += seconds(decode_started);
+        const double decode_elapsed = seconds(decode_started);
+        decode_s += decode_elapsed;
+        if (frame) decode_ms.push_back(decode_elapsed * 1000);
         if (!frame) { eof = true; break; }
         require(frame->width == width && frame->height == height, "resolution change unsupported");
         require(!(frame->flags & AV_FRAME_FLAG_INTERLACED), "interlaced unsupported");
@@ -417,11 +424,20 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
             first_ms = seconds(opening) * 1000;
             epoch = Clock::now();
         }
-        if (paced) wait_until(pts);
-        else pump();
+        const double before_wait = seconds(epoch);
+        if (paced) {
+            pre_wait_lateness.push_back(std::max(0.0, before_wait - pts) * 1000);
+            wait_until(pts);
+        } else pump();
         if (closed) break;
-        if (paced && timeline.late(seconds(epoch), pts)) {
+        const double after_wait = seconds(epoch);
+        if (paced) wait_return_lateness.push_back(std::max(0.0, after_wait - pts) * 1000);
+        const auto drop = paced ? timeline.classify_drop(before_wait, after_wait, pts)
+                                : probe::DropStage::none;
+        if (drop != probe::DropStage::none) {
             ++dropped;
+            if (drop == probe::DropStage::before_wait) ++dropped_before_wait;
+            else ++dropped_after_wait;
         } else if (render) {
             auto t = Clock::now();
             renderer->draw(frame, static_cast<UINT>(decoded - 1));
@@ -430,6 +446,7 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
             renderer->present(paced);
             auto now = Clock::now();
             present_s += seconds(t, now);
+            present_ms.push_back(seconds(t, now) * 1000);
             if (presented) gaps.push_back(seconds(last_present, now) * 1000);
             if (paced) lateness.push_back(std::max(0.0, seconds(epoch, now) - pts) * 1000);
             last_present = now;
@@ -461,6 +478,14 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
               << ",\n  \"hw_d3d11_frames\": " << (hw ? decoded : 0)
               << ",\n  \"decoded\": " << decoded << ",\n  \"present_accepted\": " << presented
               << ",\n  \"late_dropped\": " << dropped
+              << ",\n  \"timer_kind\": \"" << (deadline_wait ? deadline_wait->kind() : "not_applicable") << "\""
+              << ",\n  \"late_dropped_before_wait\": " << dropped_before_wait
+              << ",\n  \"late_dropped_after_wait\": " << dropped_after_wait
+              << ",\n  \"unsubmitted_on_close\": " << (render ? decoded - presented - dropped : 0)
+              << ",\n  \"decode_call_p95_ms\": " << percentile95(decode_ms)
+              << ",\n  \"present_call_p95_ms\": " << percentile95(present_ms)
+              << ",\n  \"pre_wait_lateness_p95_ms\": " << percentile95(pre_wait_lateness)
+              << ",\n  \"wait_return_lateness_p95_ms\": " << percentile95(wait_return_lateness)
               << ",\n  \"drop_ratio\": " << drop_ratio
               << ",\n  \"wall_s\": " << wall << ",\n  \"active_s\": " << active
               << ",\n  \"decode_call_fps\": " << decoded / std::max(decode_s, 1e-9)
@@ -485,20 +510,22 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration) {
 int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_QUIET); // scalar diagnostics only; no media paths.
     try {
-        if (argc < 3 || argc > 4) {
-            std::cerr << "Usage: pixelscope_video_probe.exe <file> <sw|hw|render|play> [seconds=60]\n";
+        if (argc < 3 || argc > 5) {
+            std::cerr << "Usage: pixelscope_video_probe.exe <file> <sw|hw|render|play> [seconds=60] [highres|legacy]\n";
             return 1;
         }
         std::wstring mode = argv[2];
         require(mode == L"sw" || mode == L"hw" || mode == L"render" || mode == L"play", "invalid mode");
         int duration = 60;
-        if (argc == 4) {
+        if (argc >= 4) {
             size_t end = 0;
             std::wstring arg = argv[3];
             duration = std::stoi(arg, &end);
             require(end == arg.size() && duration > 0 && duration <= 600, "seconds must be 1..600");
         }
-        return run(argv[1], mode, duration);
+        const std::wstring timer = argc == 5 ? argv[4] : L"highres";
+        require(timer == L"highres" || timer == L"legacy", "invalid timer mode");
+        return run(argv[1], mode, duration, timer == L"legacy");
     } catch (const std::exception& error) {
         std::cerr << "probe failed: " << error.what() << '\n';
         return 1;

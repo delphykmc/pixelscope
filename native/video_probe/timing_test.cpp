@@ -17,6 +17,13 @@ int main() {
     check(t.covered(60));
     check(!t.late(0.030, 0));
     check(t.late(0.040, 0));
+    check(t.classify_drop(0.030, 0.031, 0) == probe::DropStage::none);
+    check(t.classify_drop(0.040, 0.041, 0) == probe::DropStage::before_wait);
+    check(t.classify_drop(0.001, 0.040, 0) == probe::DropStage::after_wait);
+    check(probe::relative_due_ticks(0.00000001) == -1);
+    check(probe::relative_due_ticks(0.001) == -10000);
+    rejects([] { probe::relative_due_ticks(0); });
+    rejects([] { probe::relative_due_ticks(std::numeric_limits<double>::infinity()); });
     Timeline ntsc(30000.0 / 1001);
     for (int i = 0; i < 1799; ++i) ntsc.accept(i * 1001.0 / 30000);
     check(ntsc.covered(60));

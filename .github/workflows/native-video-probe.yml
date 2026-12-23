@@ -54,7 +54,7 @@ jobs:
           $dist = (New-Item -ItemType Directory -Path build/native-video-artifact).FullName
           $exe = Join-Path $dist 'pixelscope_video_probe.exe'
           Copy-Item build/native-video-probe/Release/pixelscope_video_probe.exe $exe
-          foreach ($name in @('prepare-ffmpeg.ps1','run-benchmark.ps1','ffmpeg-lock.json','README.md')) {
+          foreach ($name in @('prepare-ffmpeg.ps1','run-benchmark.ps1','generate-test-video.ps1','ffmpeg-lock.json','README.md')) {
             Copy-Item "native/video_probe/$name" $dist
           }
           $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
@@ -86,7 +86,15 @@ jobs:
             throw 'Unexpected software decode smoke result'
           }
           $report.results[0] | ConvertTo-Json -Depth 10 | Write-Host
-          Remove-Item -LiteralPath $reportFile[0].FullName
+          if ($metrics.timer_kind -ne 'not_applicable') { throw 'Timer must not affect SW decode' }
+          # Exercise the same generator delivered to the owner without 4K load.
+          $generated = Join-Path $env:RUNNER_TEMP 'probe-generated-fhd.mp4'
+          & ./build/native-video-artifact/generate-test-video.ps1 -Output $generated -Resolution fhd -Seconds 2 -FfmpegArchive $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic generator smoke failed' }
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 1 -Modes sw -FfmpegArchive $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Generated clip decode smoke failed' }
+          $generatedReport = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          foreach ($file in $generatedReport) { Remove-Item -LiteralPath $file.FullName }
           # No third-party binary rehosting: the user obtains the identical
           # hash-checked archive from the upstream vendor when running the probe.
           Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force
