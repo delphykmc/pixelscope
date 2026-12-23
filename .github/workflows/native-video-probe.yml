@@ -1,0 +1,99 @@
+name: Native video probe (Windows x64)
+
+on:
+  push:
+    branches:
+      - video/v02d-native-probe
+    paths:
+      - "native/video_probe/**"
+      - ".github/workflows/native-video-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-video-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-probe:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and unpack locked FFmpeg SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/ffmpeg-probe" -VerifyPublisherChecksum
+          $version = & (Join-Path $sdk 'bin/ffmpeg.exe') -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg loader failed' }
+          $version | Write-Host
+          if (($version -join ' ') -match '(--enable-gpl|--enable-nonfree)') {
+            throw 'FFmpeg build enables GPL or nonfree configuration'
+          }
+          if (($version -join ' ') -notmatch 'n8\.1\.3-9-g29e619e767') {
+            throw 'FFmpeg version mismatch'
+          }
+          "PROBE_FFMPEG_ROOT=$sdk" >> $env:GITHUB_ENV
+      - name: Build MSVC Release x64 (static MSVC runtime)
+        shell: pwsh
+        run: |
+          cmake -S native/video_probe -B build/native-video-probe -G "Visual Studio 17 2022" -A x64 "-DFFMPEG_ROOT=$env:PROBE_FFMPEG_ROOT" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build build/native-video-probe --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'C++ build failed' }
+          ctest --test-dir build/native-video-probe -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest failed' }
+      - name: Stage probe-only portable artifact
+        shell: pwsh
+        run: |
+          $dist = (New-Item -ItemType Directory -Path build/native-video-artifact).FullName
+          $exe = Join-Path $dist 'pixelscope_video_probe.exe'
+          Copy-Item build/native-video-probe/Release/pixelscope_video_probe.exe $exe
+          foreach ($name in @('prepare-ffmpeg.ps1','run-benchmark.ps1','ffmpeg-lock.json','README.md')) {
+            Copy-Item "native/video_probe/$name" $dist
+          }
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          [ordered]@{
+            sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            configuration = 'MSVC x64 Release /MT'
+            exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            ffmpeg_sha256 = $lock.sha256
+          } | ConvertTo-Json | Set-Content (Join-Path $dist 'build-info.json') -Encoding UTF8
+      - name: Smoke-test staged EXE and benchmark wrapper (software decode only)
+        shell: pwsh
+        run: |
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          $archive = Join-Path "$env:RUNNER_TEMP/ffmpeg-probe" $lock.archive
+          $clip = Join-Path $env:RUNNER_TEMP 'probe-smoke-30.mp4'
+          # Re-time the existing public synthetic 24 fps fixture to 30 fps;
+          # stream copy avoids requiring GPL encoders or GPU hardware.
+          & (Join-Path $env:PROBE_FFMPEG_ROOT 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i tests/fixtures/video_v01/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $clip -Seconds 1 -Modes sw -FfmpegArchive $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged software decode failed' }
+          $reportFile = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          if ($reportFile.Count -ne 1) { throw 'Missing/duplicate smoke report' }
+          $report = Get-Content -LiteralPath $reportFile[0].FullName -Raw | ConvertFrom-Json
+          $metrics = $report.results[0].metrics
+          if ($metrics.mode -ne 'sw' -or $metrics.completed -ne $true -or $metrics.decoded -ne 30 -or $metrics.hw_d3d11_frames -ne 0) {
+            throw 'Unexpected software decode smoke result'
+          }
+          $report.results[0] | ConvertTo-Json -Depth 10 | Write-Host
+          Remove-Item -LiteralPath $reportFile[0].FullName
+          # No third-party binary rehosting: the user obtains the identical
+          # hash-checked archive from the upstream vendor when running the probe.
+          Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force
+      - name: Upload owner-test artifact (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelscope-video-probe-windows-x64-${{ github.sha }}
+          path: build/native-video-artifact/
+          if-no-files-found: error
+          retention-days: 14
