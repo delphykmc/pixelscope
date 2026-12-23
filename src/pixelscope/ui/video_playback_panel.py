@@ -42,8 +42,11 @@ class VideoPlaybackPanel(QWidget):
         self._playing = False
         self._syncing = False
         self._closing = False
-        self._deadline = 0.0
+        self._play_started = 0.0
+        self._play_origin = 0
+        self._play_fps = 24.0
         self._requested = 0
+        self._slider_dragging = False
         self.viewers = [ImageViewer(self, video_frames=True) for _ in range(2)]
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -95,6 +98,7 @@ class VideoPlaybackPanel(QWidget):
         layout.addLayout(pair_controls)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
         self.timeline.setRange(0, 0)
+        self.timeline.setTracking(False)
         layout.addWidget(self.timeline)
         self.status = QLabel("Select video files")
         self.status.setWordWrap(True)
@@ -104,13 +108,16 @@ class VideoPlaybackPanel(QWidget):
         self.prev_button.clicked.connect(lambda: self.seek(max(0, self._requested - 1)))  # type: ignore[attr-defined]
         self.next_button.clicked.connect(lambda: self.seek(self._requested + 1))  # type: ignore[attr-defined]
         self.frame_spin.valueChanged.connect(self.seek)  # type: ignore[attr-defined]
-        self.timeline.valueChanged.connect(self.seek)  # type: ignore[attr-defined]
+        self.timeline.sliderPressed.connect(self._slider_pressed)  # type: ignore[attr-defined]
+        self.timeline.sliderReleased.connect(self._slider_released)  # type: ignore[attr-defined]
+        self.timeline.valueChanged.connect(self._timeline_changed)  # type: ignore[attr-defined]
         self.offset_spin.valueChanged.connect(self._offset_changed)  # type: ignore[attr-defined]
         self.confirm.toggled.connect(self._confirmation_changed)  # type: ignore[attr-defined]
         self.fit_button.clicked.connect(self.fit)  # type: ignore[attr-defined]
         self.zoom_button.clicked.connect(self.zoom_100)  # type: ignore[attr-defined]
         self._timer = QTimer(self)
-        self._timer.setInterval(15)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(5)
         self._timer.timeout.connect(self._poll)  # type: ignore[attr-defined]
         self._update_controls()
 
@@ -148,6 +155,18 @@ class VideoPlaybackPanel(QWidget):
         finally:
             widget.blockSignals(previous)
 
+    def _slider_pressed(self) -> None:
+        self._slider_dragging = True
+        self.pause()
+
+    def _slider_released(self) -> None:
+        self._slider_dragging = False
+        self.seek(self.timeline.sliderPosition())
+
+    def _timeline_changed(self, index: int) -> None:
+        if not self._slider_dragging and (index != self._requested or not self.controller.busy):
+            self.seek(index)
+
     def seek(self, index: int) -> None:
         self.pause()
         self._submit(index, verify=True)
@@ -169,17 +188,22 @@ class VideoPlaybackPanel(QWidget):
         self.controller.request(
             VideoRequest(self._epoch, self._paths, self._requested, offset, verify)
         )
+        self._timer.start()
+        self._update_controls()
 
     def _offset_changed(self, _value: int) -> None:
         self.seek(self._requested)
 
     def _confirmation_changed(self, checked: bool) -> None:
+        was_playing = self._playing
         if not checked:
             self.pause()
-            if self._committed is not None and self.controller.busy:
-                self.seek(self._committed.reference_index)
-        if self._committed is not None and not self.controller.busy:
+        if self._committed is not None and (
+            was_playing or self._requested == self._committed.reference_index
+        ):
             self._describe_presentation(self._committed)
+            if was_playing and not checked:
+                self.seek(self._committed.reference_index)
         self._update_controls()
 
     def toggle_play(self) -> None:
@@ -187,6 +211,7 @@ class VideoPlaybackPanel(QWidget):
             self.pause()
             if self._committed is not None:
                 self.seek(self._committed.reference_index)
+            self._update_controls()
             return
         if (
             self._committed is None
@@ -194,12 +219,26 @@ class VideoPlaybackPanel(QWidget):
             or (len(self._paths) == 2 and not self.confirm.isChecked())
         ):
             return
+        fps = self._committed.metadata[0].reported_fps or 24.0
+        self._play_fps = min(60.0, max(1.0, fps))
+        self._play_origin = self._committed.reference_index
+        request = VideoRequest(
+            self._epoch,
+            self._paths,
+            self._play_origin + 1,
+            self._committed.offset,
+            False,
+        )
+        if not self.controller.start_playback(request):
+            return
         self._playing = True
-        self._deadline = monotonic()
+        self._play_started = monotonic()
+        self._timer.start()
         self.play_button.setText("Pause")
 
     def pause(self) -> None:
         self._playing = False
+        self.controller.stop_playback()
         self.play_button.setText("Play")
 
     def _update_controls(self) -> None:
@@ -211,11 +250,17 @@ class VideoPlaybackPanel(QWidget):
         for button in (self.prev_button, self.next_button, self.frame_spin, self.offset_spin):
             button.setEnabled(active)
         self.play_button.setEnabled(
-            active and self._committed is not None and (not pair or self.confirm.isChecked())
+            active
+            and self._committed is not None
+            and (not pair or self.confirm.isChecked())
+            and (self._playing or not self.controller.busy)
         )
 
     def _poll(self) -> None:
         outcome = self.controller.poll()
+        if self._playing:
+            due = self._play_origin + int((monotonic() - self._play_started) * self._play_fps)
+            outcome = self.controller.poll_playback(due)
         if self._closing:
             if self.controller.closed:
                 self._timer.stop()
@@ -227,7 +272,17 @@ class VideoPlaybackPanel(QWidget):
             self._timer.stop()
         if outcome is not None:
             if outcome.presentation is None:
+                was_playing = self._playing
                 self.pause()
+                if was_playing and outcome.error == "FrameUnavailableError" and self._committed:
+                    self._describe_presentation(self._committed)
+                    self.status.setText(
+                        self.status.text() + " · next requested frame unavailable; stopped"
+                    )
+                    self._update_controls()
+                    if not self.controller.busy:
+                        self._timer.stop()
+                    return
                 # No stale image can masquerade as the requested frame.
                 self._committed = None
                 for viewer in self.viewers:
@@ -243,19 +298,14 @@ class VideoPlaybackPanel(QWidget):
             else:
                 self._publish(outcome.presentation)
             self._update_controls()
-        if self._playing and not self.controller.busy and self._committed is not None:
-            now = monotonic()
-            if now >= self._deadline:
-                fps = self._committed.metadata[0].reported_fps or 24.0
-                period = 1.0 / min(60.0, max(1.0, fps))
-                # Bounded catch-up: decode intermediate frames in the worker;
-                # publish only complete pairs. Do not build a backlog on slow media.
-                step = min(4, 1 + int(max(0.0, now - self._deadline) / period))
-                self._deadline = now + period
-                self._submit(self._committed.reference_index + step, verify=False)
+        elif not self._playing and not self.controller.busy:
+            self._update_controls()
+        if not self._playing and not self.controller.busy:
+            self._timer.stop()
 
     def _publish(self, presentation: VideoPresentation) -> None:
         self._syncing = True
+        geometry_changed = self._committed is None
         try:
             for i, frame in enumerate(presentation.frames):
                 rgb = frame.payload.rgb
@@ -266,18 +316,26 @@ class VideoPlaybackPanel(QWidget):
                     bit_depth=8,
                     prepared_preview=rgb,
                 )
+                previous_document = self.viewers[i].document
+                geometry_changed |= (
+                    previous_document is None
+                    or previous_document.reference_shape != document.reference_shape
+                )
                 self.viewers[i].publish_video_frame(document)
             self._committed = presentation
-            self._set_roi(self._roi)
+            if geometry_changed:
+                self._set_roi(self._roi)
         finally:
             self._syncing = False
         index = presentation.reference_index
+        self._requested = index
         estimated = presentation.metadata[0].reported_frame_count
         maximum = max(index, min(2_147_483_647, (estimated or 1) - 1))
         previous = self.timeline.blockSignals(True)
         try:
             self.timeline.setMaximum(maximum)
-            self.timeline.setValue(index)
+            if not self._slider_dragging:
+                self.timeline.setValue(index)
         finally:
             self.timeline.blockSignals(previous)
         self._set_value(self.frame_spin, index)
@@ -294,7 +352,14 @@ class VideoPlaybackPanel(QWidget):
             if len(self._paths) == 2 and self.confirm.isChecked()
             else "decoded ordinal"
         )
-        self.status.setText(f"{pair_text}{count_text} · RGB8 · {alignment}, no verified PTS")
+        guidance = (
+            " · Confirm same sequence to play A/B"
+            if len(self._paths) == 2 and not self.confirm.isChecked()
+            else ""
+        )
+        self.status.setText(
+            f"{pair_text}{count_text} · RGB8 · {alignment}, no verified PTS{guidance}"
+        )
 
     def _set_roi(self, bounds: object) -> None:
         roi = bounds if isinstance(bounds, RoiBounds) else None

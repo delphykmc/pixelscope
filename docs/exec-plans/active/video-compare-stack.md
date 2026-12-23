@@ -285,3 +285,65 @@ Manual checks:
    observations (no source paths or confidential image content). Large
    backward seeks still rely on the sequential decoder; no hard FPS target
    or native PTS accuracy claim. Faulty/unavailable frame must be explicit.
+
+### V02c — playback engine stabilization (same stacked PR, before V03)
+
+Owner feedback: 4K/30 playback stutters, drag/drop and slider feel slow,
+dual Play is not obvious, paused pan/zoom works. Owner requested engine
+optimization first; dedicated non-modal video window and explicit paused
+frame analysis are deferred. No main/integration merge.
+
+- Persistent, bounded single-slot paired presentation producer; absolute
+  monotonic clock rather than scheduling a new exact request every frame.
+  When behind, skip presentation ordinals together (up to four extra per
+  decode); native intervening frames still decode and validate sequentially
+  without RGB conversion. A/B publish atomically with exact ordinal offset.
+- Concurrent A/B decode, one owner per native reader, shared 96 MiB retained
+  frame cache budget split across readers. Cooperative cancellation revokes
+  publication immediately; physical decoder return is still required.
+- Slider drag coalesces to a single exact seek on release; explicit pause
+  revalidates and settles the committed frame. Unavailable next playback
+  frame retains last presentation with an explicit status; explicit failed
+  seek clears it. No analysis contract for the retained terminal preview.
+- Preserve original RGB and physical zoom/ROI; avoid redundant same-shape
+  rect and ROI geometry updates. Clarify the pair confirmation requirement.
+- Observational Linux offscreen MP4V probe (Python 3.10.22, OpenCV 4.8.1).
+  Publication FPS is not actual native paint FPS. Synthetic clips and four
+  seeks per scenario are too short for statistical throughput claims.
+
+| 24 fps, 24 frames | Before pub fps | V02c pub fps | Before seek p95 ms | V02c seek p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| FHD single | 22.10 | 23.93 | 30.49 | 32.68 |
+| FHD pair | 22.65 | 23.90 | 95.87 | 73.30 |
+| UHD single | 22.52 | 18.42 | 259.09 | 151.81 |
+| UHD pair | 14.57 | 15.83 | 794.60 | 436.97 |
+
+30 fps, 48-frame V02c run: FHD single/pair 29.91/29.74 fps, UHD
+single/pair 7.80/12.75 fps, respectively. UHD single/pair publication
+skips 33/26 of 47 progressed ordinals; seek p95 818.32/1250.12 ms.
+There is no established UHD realtime improvement; the short 24 fps run
+even shows single-stream regression. Decoder thread cap and reduced
+display-preview experiments were not retained after observed regressions.
+Windows validation and further 4K profiling are required before V02
+acceptance. Direct drop registration is not separately optimized or
+measured here. Long-GOP distant seeking remains sequential exact decode,
+not verified native random access. Hardware decode and display pipeline
+optimization remain open candidates, not enabled changes.
+
+Owner diagnostic (scalar only, synthetic local clips, no file paths):
+```powershell
+.\.venv\Scripts\python.exe -m scripts.video_v02_playback_probe --frames 48 --fps 30
+```
+
+Repeat the existing Windows acceptance checks, with special attention to
+single/pair 4K30, slider release latency, pause/step exactness, source
+replacement, and end-of-stream. Report CPU/GPU utilization and subjective
+smoothness separately; do not infer native paint FPS from the probe.
+Do not advance to V03 on these Linux results alone.
+
+Independent re-review found no engine-semantic blocker and explicitly
+withheld UHD performance approval. Its pending-seek-during-slider-drag
+comment was addressed by retaining the thumb while dragging, with a
+deterministic UI regression test. Linux pinned focused run: 83 passed;
+final panel rerun: 4 passed (includes the new regression); extension
+contract: 53 passed; Ruff and mypy passed.

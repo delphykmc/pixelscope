@@ -1,14 +1,16 @@
-"""Worker-owned indexed playback data session; no Qt or catalog dependencies."""
+"""Worker-owned indexed playback; one decoder owner per stream, no Qt."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from threading import current_thread
+from threading import Event, current_thread
 from time import monotonic
 
-from pixelscope.core.cancellation import cancellation_checkpoint
+from pixelscope.core.cancellation import cancellation_checkpoint, cancellation_scope
 from pixelscope.core.video_pairing import plan_indexed_pair
 from pixelscope.io.video_decoder import (
     DecodedVideoFrame,
@@ -39,23 +41,55 @@ class VideoPresentation:
 
 
 class _Stream:
-    def __init__(self, source: VideoSourceRevision) -> None:
+    """Owner-affine reader and per-stream share of the total retained cache."""
+
+    def __init__(self, source: VideoSourceRevision, budget: int) -> None:
         self.source = source
         self.metadata: VideoMetadata | None = None
         self.reader = SequentialIndexReader(self._open)
+        self._budget = budget
+        self.cache: OrderedDict[int, IndexedFrame[DecodedVideoFrame]] = OrderedDict()
+        self.cache_bytes = 0
 
     def _open(self) -> OpenCVVideoDecoder:
         decoder = OpenCVVideoDecoder(self.source)
         self.metadata = decoder.metadata
         return decoder
 
+    def read(self, ordinal: int, cancel: Event | None = None) -> IndexedFrame[DecodedVideoFrame]:
+        if cancel is not None:
+            with cancellation_scope(cancel):
+                return self._read(ordinal)
+        return self._read(ordinal)
+
+    def _read(self, ordinal: int) -> IndexedFrame[DecodedVideoFrame]:
+        cancellation_checkpoint()
+        frame = self.cache.get(ordinal)
+        if frame is not None:
+            self.cache.move_to_end(ordinal)
+            return frame
+        frame = self.reader.read_at(ordinal)
+        size = frame.payload.rgb.nbytes
+        if size <= self._budget:
+            while self.cache and self.cache_bytes + size > self._budget:
+                _, removed = self.cache.popitem(last=False)
+                self.cache_bytes -= removed.payload.rgb.nbytes
+            self.cache[ordinal] = frame
+            self.cache_bytes += size
+        return frame
+
+    def close(self) -> None:
+        self.cache.clear()
+        self.cache_bytes = 0
+        self.reader.close()
+
 
 class VideoPlaybackSession:
-    """Single-thread session with byte-bounded retained decoded-frame LRU.
+    """A owns the calling worker; B owns a dedicated single worker.
 
-    Cache budget excludes current UI frame, in-flight pair and native decoder
-    buffers. Source revision checks on seeks and periodically during playback
-    are best effort, not hashing or an atomic file snapshot.
+    No pair publishes until both owners finish. The 96 MiB LRU budget is split
+    across streams; current UI/mailbox/in-flight RGB and native buffers are
+    separate. The coordinator may wait on B, never the GUI thread.
     """
 
     def __init__(
@@ -74,10 +108,20 @@ class VideoPlaybackSession:
             revisions = tuple(VideoSourceRevision.capture(path) for path in paths)
         if len(revisions) != len(paths):
             raise ValueError("Revision count must match source count")
-        self._streams = tuple(_Stream(revision) for revision in revisions)
-        self._cache: OrderedDict[tuple[int, int], IndexedFrame[DecodedVideoFrame]] = OrderedDict()
-        self._bytes = 0
-        self._budget = cache_bytes
+        self._a = _Stream(revisions[0], cache_bytes // len(paths))
+        self._b: _Stream | None = None
+        self._b_pool: ThreadPoolExecutor | None = None
+        if len(paths) == 2:
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-target")
+            try:
+                self._b = pool.submit(
+                    _Stream, revisions[1], cache_bytes - cache_bytes // 2
+                ).result()
+            except BaseException:
+                pool.shutdown(wait=True)
+                raise
+            self._b_pool = pool
+        self._revisions = revisions
         self._last_revision_check = 0.0
         self._closed = False
 
@@ -87,54 +131,49 @@ class VideoPlaybackSession:
 
     @property
     def cache_bytes(self) -> int:
-        return self._bytes
+        self._require_owner()
+        return self._a.cache_bytes + (self._b.cache_bytes if self._b is not None else 0)
 
     def _verify(self, force: bool) -> None:
         if force or monotonic() - self._last_revision_check >= 1.0:
             try:
-                for stream in self._streams:
-                    stream.source.assert_unchanged()
+                for revision in self._revisions:
+                    revision.assert_unchanged()
             except Exception:
                 self.close()
                 raise
             self._last_revision_check = monotonic()
 
-    def _frame(self, slot: int, ordinal: int) -> IndexedFrame[DecodedVideoFrame]:
-        key = (slot, ordinal)
-        frame = self._cache.get(key)
-        if frame is not None:
-            self._cache.move_to_end(key)
-            return frame
-        frame = self._streams[slot].reader.read_at(ordinal)
-        size = frame.payload.rgb.nbytes
-        if size <= self._budget:
-            while self._cache and self._bytes + size > self._budget:
-                _, removed = self._cache.popitem(last=False)
-                self._bytes -= removed.payload.rgb.nbytes
-            self._cache[key] = frame
-            self._bytes += size
-        return frame
-
-    def read(self, index: int, offset: int = 0, *, verify: bool = True) -> VideoPresentation:
+    def read(
+        self, index: int, offset: int = 0, *, verify: bool = True, cancel: Event | None = None
+    ) -> VideoPresentation:
         self._require_owner()
         if self._closed:
             raise RuntimeError("Playback session is closed")
         cancellation_checkpoint()
         self._verify(verify)
-        ordinals: tuple[int, ...]
-        if len(self._streams) == 2:
+        future: Future[IndexedFrame[DecodedVideoFrame]] | None = None
+        if self._b is not None:
             pair = plan_indexed_pair(index, target_offset=offset)
             if pair is None:
                 raise FrameUnavailableError(index, index)
-            ordinals = (pair.reference_index, pair.target_index)
-        else:
-            if index < 0 or offset:
-                raise ValueError("Single video requires nonnegative index and zero offset")
-            ordinals = (index,)
-        frames = tuple(self._frame(slot, ordinal) for slot, ordinal in enumerate(ordinals))
+            assert self._b_pool is not None
+            future = self._b_pool.submit(self._b.read, pair.target_index, cancel)
+        elif index < 0 or offset:
+            raise ValueError("Single video requires nonnegative index and zero offset")
+
+        try:
+            a = self._a.read(index, cancel)
+        except BaseException:
+            # Never close/reuse a decoder while a native read is still active.
+            if future is not None:
+                with suppress(Exception):
+                    future.result()
+            raise
+        frames = (a,) if future is None else (a, future.result())
         cancellation_checkpoint()
         self._verify(verify)
-        metadata = tuple(stream.metadata for stream in self._streams)
+        metadata = (self._a.metadata,) if self._b is None else (self._a.metadata, self._b.metadata)
         if any(item is None for item in metadata):
             raise RuntimeError("Decoded stream has no metadata")
         return VideoPresentation(
@@ -146,10 +185,11 @@ class VideoPlaybackSession:
         if self._closed:
             return
         self._closed = True
-        self._cache.clear()
-        self._bytes = 0
         try:
-            self._streams[0].reader.close()
+            self._a.close()
         finally:
-            if len(self._streams) == 2:
-                self._streams[1].reader.close()
+            if self._b_pool is not None and self._b is not None:
+                try:
+                    self._b_pool.submit(self._b.close).result()
+                finally:
+                    self._b_pool.shutdown(wait=True)

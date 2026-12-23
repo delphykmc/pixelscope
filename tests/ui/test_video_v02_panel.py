@@ -89,3 +89,51 @@ def test_single_video_replacement_and_deactivate_reopen(qtbot) -> None:
     finally:
         panel.shutdown()
         qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)
+
+
+def test_uncheck_while_playing_freezes_and_revalidates(qtbot) -> None:
+    panel = VideoPlaybackPanel()
+    qtbot.addWidget(panel)
+    panel.show()
+    try:
+        panel.open_paths((FIXTURE_DIR / "h264_long_gop.mp4", FIXTURE_DIR / "mjpeg.avi"))
+        qtbot.waitUntil(lambda: panel.presentation is not None, timeout=10000)
+        panel.confirm.setChecked(True)
+        panel.toggle_play()
+        qtbot.waitUntil(
+            lambda: panel.presentation is not None and panel.presentation.reference_index > 0,
+            timeout=10000,
+        )
+        last = panel.presentation.reference_index
+        panel.confirm.setChecked(False)
+        assert "index sync" not in panel.status.text()
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        assert panel.presentation.reference_index == last
+        assert "decoded ordinal" in panel.status.text()
+        assert not panel.play_button.isEnabled()
+    finally:
+        panel.shutdown()
+        qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)
+
+
+def test_slider_drag_keeps_thumb_during_pending_publication(qtbot) -> None:
+    panel = VideoPlaybackPanel()
+    qtbot.addWidget(panel)
+    panel.show()
+    try:
+        panel.open_paths((FIXTURE_DIR / "mjpeg.avi",))
+        qtbot.waitUntil(lambda: panel.presentation is not None, timeout=10000)
+        panel.seek(5)
+        panel.timeline.setSliderDown(True)
+        panel.timeline.setSliderPosition(20)
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        assert panel.presentation.reference_index == 5
+        assert panel.timeline.sliderPosition() == 20
+        panel.timeline.setSliderPosition(25)
+        assert not panel.controller.busy
+        panel.timeline.setSliderDown(False)
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        assert panel.presentation.reference_index == 25
+    finally:
+        panel.shutdown()
+        qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)

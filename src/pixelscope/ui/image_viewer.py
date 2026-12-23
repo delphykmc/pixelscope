@@ -708,7 +708,7 @@ class ImageViewer(QWidget):
             self.set_document(document)
             return
         self._document = document
-        self._upload_preview(document.preview, document)
+        self.image_item.setImage(document.preview, autoLevels=False, levels=None)
         self._displayed_preview = document.preview
         self._displayed_gain = 1.0
 
