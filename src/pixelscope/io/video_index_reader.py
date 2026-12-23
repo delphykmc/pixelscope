@@ -92,6 +92,16 @@ class SequentialIndexReader(Generic[T]):
             cancellation_checkpoint()
             ordinal = self._next_index
             try:
+                # An optional discard operation consumes and validates the same
+                # sequential decoder position without materializing RGB pixels.
+                discard = getattr(self._decoder, "discard", None)
+                if ordinal < index and callable(discard):
+                    if not discard():
+                        self._release()
+                        raise FrameUnavailableError(index, ordinal)
+                    self._next_index += 1
+                    cancellation_checkpoint()
+                    continue
                 payload = self._decoder.read()
             except Exception:
                 self._release()

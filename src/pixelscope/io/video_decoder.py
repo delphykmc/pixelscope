@@ -7,6 +7,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import current_thread
+from typing import cast
 
 import cv2
 import numpy as np
@@ -172,7 +173,7 @@ class OpenCVVideoDecoder:
         self._require_owner()
         self._source.assert_unchanged()
 
-    def read(self) -> DecodedVideoFrame | None:
+    def _read_bgr(self) -> NDArray[np.uint8] | None:
         capture = self._require_capture()
         cancellation_checkpoint()
         ok, bgr = capture.read()
@@ -192,6 +193,16 @@ class OpenCVVideoDecoder:
         if self._shape is not None and bgr.shape != self._shape:
             raise VideoDecodeError("Decoded video geometry changed")
         self._shape = bgr.shape
+        return cast(NDArray[np.uint8], bgr)
+
+    def discard(self) -> bool:
+        """Consume one sequential decoded frame; validate format without RGB allocation."""
+        return self._read_bgr() is not None
+
+    def read(self) -> DecodedVideoFrame | None:
+        bgr = self._read_bgr()
+        if bgr is None:
+            return None
         # bytes ownership also prevents re-enabling numpy's write flag.
         rgb_bytes = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).tobytes()
         rgb = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(bgr.shape)

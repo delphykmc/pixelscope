@@ -390,7 +390,7 @@ class NamedReviewCoordinator:
     @Slot(bool)
     def _dock_visibility_changed(self, visible: bool) -> None:
         """The dock X button and the View checkmark are one visibility state."""
-        if self._closed:
+        if self._closed or self.window.video_controls_isolated:
             return
         self._update_recording_availability()
         self.panel.record_button.setChecked(visible and self.panel.record_button.isEnabled())

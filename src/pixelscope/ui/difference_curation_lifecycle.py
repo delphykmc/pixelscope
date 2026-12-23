@@ -87,6 +87,8 @@ class DifferenceCurationLifecycle:
         return all(source_id in selected_ids for source_id in source_ids)
 
     def _render_selection(self, preserve_view: bool = False) -> None:
+        if self.window.video_active:
+            return
         # Ordinary logical Selected mutations can invalidate an explicitly
         # established Difference just as surely as Keep. If either provenance source
         # has left Selected, close the active binding before rendering the new
@@ -117,7 +119,7 @@ class DifferenceCurationLifecycle:
         self._enforce_action_state()
 
     def _enforce_action_state(self) -> None:
-        if self._syncing_action:
+        if self._syncing_action or self.window.video_active:
             return
         self._syncing_action = True
         try:

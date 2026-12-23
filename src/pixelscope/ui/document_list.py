@@ -81,6 +81,7 @@ class DocumentListWidget(QTreeWidget):
     FILE_TYPE_ROLE = Qt.ItemDataRole.UserRole + 3
     ACTIVE_ROLE = Qt.ItemDataRole.UserRole + 4
     DETAIL_ROLE = Qt.ItemDataRole.UserRole + 5
+    SOURCE_KIND_ROLE = Qt.ItemDataRole.UserRole + 6
 
     def __init__(self) -> None:
         super().__init__()
@@ -168,6 +169,7 @@ class DocumentListWidget(QTreeWidget):
         *,
         loading_state: str = "pending",
         resident: bool = False,
+        source_kind: str = "image",
     ) -> QTreeWidgetItem:
         trusted = self._registration_metadata
         folder: Path | None
@@ -177,7 +179,11 @@ class DocumentListWidget(QTreeWidget):
             group_key = trusted[2]
             new_key = trusted[3]
         else:
-            folder = source_path.parent.resolve() if source_path is not None else None
+            folder = (
+                (source_path.parent if source_kind == "video" else source_path.parent.resolve())
+                if source_path is not None
+                else None
+            )
             group_key = str(folder).casefold() if folder is not None else "<generated>"
             new_key = natural_sort_key(source_path) if source_path is not None else None
 
@@ -203,6 +209,7 @@ class DocumentListWidget(QTreeWidget):
         item.setData(0, self.PATH_ROLE, str(source_path or ""))
         item.setData(0, self.BASE_TEXT_ROLE, text)
         item.setData(0, self.FILE_TYPE_ROLE, file_type)
+        item.setData(0, self.SOURCE_KIND_ROLE, source_kind)
         item.setData(0, self.ACTIVE_ROLE, False)
         item.setData(0, self.DETAIL_ROLE, tooltip)
         insert_at = group.childCount()
@@ -217,6 +224,10 @@ class DocumentListWidget(QTreeWidget):
             loading_state=loading_state,
             resident=resident,
         )
+        if source_kind == "video":
+            item.setText(1, f"{file_type} · Video")
+            item.setIcon(0, self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+            item.setToolTip(0, tooltip)
         return item
 
     def update_document_item(self, document_id: str, text: str, tooltip: str) -> None:
@@ -418,6 +429,11 @@ class DocumentListWidget(QTreeWidget):
         open_action = menu.addAction("Open in viewer")
         focus_action = menu.addAction("Set as focus")
         compare_action = menu.addAction("Show selected in multi-view")
+        video = item.data(0, self.SOURCE_KIND_ROLE) == "video" or any(
+            row.data(0, self.SOURCE_KIND_ROLE) == "video" for row in self.selected_document_items()
+        )
+        focus_action.setEnabled(not video)
+        compare_action.setEnabled(not video)
         menu.addSeparator()
         remove_action = menu.addAction("Remove selected")
         selected = menu.exec(self.viewport().mapToGlobal(position))

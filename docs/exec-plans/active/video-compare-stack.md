@@ -1,6 +1,6 @@
 # Execution plan: Video comparison stack (Issue #265)
 
-Status: Active — V01b implemented; Windows capability and final review pending
+Status: Active — V02 production integration candidate; Windows validation pending
 Owner: PixelScope owner / ChatGPT-assisted development
 Branch: `integration/video-compare` / `video/v01-foundation`
 Last updated: 2026-12-23
@@ -208,3 +208,142 @@ Follow existing consumed public contract notice/ack rules if applicable.
   18,663,643 and 74,650,843 bytes, excluding native RSS. Synthetic single-source
   results do not establish production dual-stream real-time playback.
   Windows/native package qualification remains outstanding.
+- 2026-12-23: V01 PR #266 owner reported all requested Windows checks
+  passed; three hosted CI checks passed. No raw local performance report was
+  supplied. Packaged cumulative qualification remains a final gate.
+- 2026-12-23: V02a draft introduces a worker-owned indexed playback session,
+  bounded retained-frame LRU, latest-request scheduling, paired publication,
+  and opt-in private existing ImageViewer adapters with timeline, step,
+  offset, physical zoom and ROI. The isolated panel is not yet reachable
+  from the production Files dock. V02b must implement typed routing,
+  still-state isolation, action gating and window lifecycle before V02
+  owner UI acceptance. No frame-accurate PTS or real-time guarantee.
+  Independent V02a review found P1 source-revision adoption after a failure
+  and P2 alignment confirmation changes during play. Corrections preserve
+  epoch revisions across decoder reopen, latch source invalidation until
+  explicit reselection, revoke pending playback on confirmation removal,
+  and refresh the decoded ordinal status. Independent re-review found
+  no remaining V02a blockers. Focused video tests include revision change,
+  single playback, source replacement and deactivate/reactivate (38 passed).
+  V02b production routing and native gates remain.
+
+- V02b: explicit File > Open Videos, video-only direct drops (Files and
+  presentation), and typed Files rows route to a lazily created private video
+  panel in the existing central stack. Image discovery/folder registration
+  remain still-only. Mixed and >2 video selections are rejected; A/B order
+  follows explicit opening or additive selection. Return to images restores
+  the previous still selection, layout/zoom/ROI and dock visibility; choosing
+  different still rows uses ordinary image selection semantics. Video rows
+  are not included in image catalog, image Session, Memo or analysis payloads.
+  Still-only actions/shortcuts and docks are isolated in video context.
+  Pending image registration/restore/quick-compare intent is revoked on video
+  entry. Explicit reopen renews the source epoch. Close is deferred until the
+  decoder worker physically drains; pre-video dock visibility is persisted.
+  Native decoder blocking calls remain noninterruptible. No timestamp sync,
+  real-time guarantee, video persistence or analysis yet.
+  Independent V02b review identified Memo temporary docking clearing ROI,
+  same-source reopen not renewing its epoch, and possible still Gain
+  shortcut leakage. Corrected and re-reviewed (no remaining blocker).
+  Linux offscreen broad focused run: 104 passed; extension-contract 53
+  passed; final panel/selection targeted rerun 6 passed. Native Windows
+  gestures, real clip performance and packaged playback remain unverified.
+
+### V02 Windows owner acceptance (PR #267)
+
+From the repository root, use the pinned CPython 3.10 environment and local
+source import. Do not merge the stacked PR.
+
+```powershell
+git fetch origin
+git switch video/v02-viewer-playback
+git pull --ff-only origin video/v02-viewer-playback
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe -c "import pixelscope, cv2; print(pixelscope.__file__, cv2.__version__)"
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_video_index_foundation.py tests/unit/test_video_decoder_contract.py tests/integration/test_video_v01_decoder.py tests/integration/test_video_v02_playback.py tests/ui/test_video_v02_panel.py tests/ui/test_video_v02_selection.py tests/ui/test_p1c_empty_state.py
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pixelscope
+```
+
+For the first local checkout use `git switch --track origin/video/v02-viewer-playback`.
+Manual checks:
+1. Open a still pair, choose Multi View, zoom/ROI and open Memo/Plots. Open
+   one video via File > Open Videos, then return to images: still selection,
+   ROI, zoom/layout and dock visibility should be restored. Temporary picks
+   follow existing Files selection invalidation rules.
+2. Open the synthetic MP4/AVI pair in tests/fixtures/video_v01, confirm
+   Same sequence, play/pause/step, drag the timeline, set B offset ±2;
+   inspect the displayed A/B ordinals. Ctrl+drag ROI, zoom/pan and step
+   again. Check the pair is never labeled as timestamp synchronized.
+3. Drop a video on Files and the viewer; select a single row and CTRL-select
+   a second video; attempt an image+video or three-video selection and verify
+   the prior valid selection is retained. Removing a row must not delete its file.
+4. Play/seek and switch rapidly to another video or image; close during
+   pending decode. Window stays responsive until the worker returns,
+   then closes. Video-only files are not included in still Session/Memo.
+5. Repeat with ordinary local and network MP4/AVI, FHD/UHD if available:
+   report practical startup, seek and play smoothness and close latency
+   observations (no source paths or confidential image content). Large
+   backward seeks still rely on the sequential decoder; no hard FPS target
+   or native PTS accuracy claim. Faulty/unavailable frame must be explicit.
+
+### V02c — playback engine stabilization (same stacked PR, before V03)
+
+Owner feedback: 4K/30 playback stutters, drag/drop and slider feel slow,
+dual Play is not obvious, paused pan/zoom works. Owner requested engine
+optimization first; dedicated non-modal video window and explicit paused
+frame analysis are deferred. No main/integration merge.
+
+- Persistent, bounded single-slot paired presentation producer; absolute
+  monotonic clock rather than scheduling a new exact request every frame.
+  When behind, skip presentation ordinals together (up to four extra per
+  decode); native intervening frames still decode and validate sequentially
+  without RGB conversion. A/B publish atomically with exact ordinal offset.
+- Concurrent A/B decode, one owner per native reader, shared 96 MiB retained
+  frame cache budget split across readers. Cooperative cancellation revokes
+  publication immediately; physical decoder return is still required.
+- Slider drag coalesces to a single exact seek on release; explicit pause
+  revalidates and settles the committed frame. Unavailable next playback
+  frame retains last presentation with an explicit status; explicit failed
+  seek clears it. No analysis contract for the retained terminal preview.
+- Preserve original RGB and physical zoom/ROI; avoid redundant same-shape
+  rect and ROI geometry updates. Clarify the pair confirmation requirement.
+- Observational Linux offscreen MP4V probe (Python 3.10.22, OpenCV 4.8.1).
+  Publication FPS is not actual native paint FPS. Synthetic clips and four
+  seeks per scenario are too short for statistical throughput claims.
+
+| 24 fps, 24 frames | Before pub fps | V02c pub fps | Before seek p95 ms | V02c seek p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| FHD single | 22.10 | 23.93 | 30.49 | 32.68 |
+| FHD pair | 22.65 | 23.90 | 95.87 | 73.30 |
+| UHD single | 22.52 | 18.42 | 259.09 | 151.81 |
+| UHD pair | 14.57 | 15.83 | 794.60 | 436.97 |
+
+30 fps, 48-frame V02c run: FHD single/pair 29.91/29.74 fps, UHD
+single/pair 7.80/12.75 fps, respectively. UHD single/pair publication
+skips 33/26 of 47 progressed ordinals; seek p95 818.32/1250.12 ms.
+There is no established UHD realtime improvement; the short 24 fps run
+even shows single-stream regression. Decoder thread cap and reduced
+display-preview experiments were not retained after observed regressions.
+Windows validation and further 4K profiling are required before V02
+acceptance. Direct drop registration is not separately optimized or
+measured here. Long-GOP distant seeking remains sequential exact decode,
+not verified native random access. Hardware decode and display pipeline
+optimization remain open candidates, not enabled changes.
+
+Owner diagnostic (scalar only, synthetic local clips, no file paths):
+```powershell
+.\.venv\Scripts\python.exe -m scripts.video_v02_playback_probe --frames 48 --fps 30
+```
+
+Repeat the existing Windows acceptance checks, with special attention to
+single/pair 4K30, slider release latency, pause/step exactness, source
+replacement, and end-of-stream. Report CPU/GPU utilization and subjective
+smoothness separately; do not infer native paint FPS from the probe.
+Do not advance to V03 on these Linux results alone.
+
+Independent re-review found no engine-semantic blocker and explicitly
+withheld UHD performance approval. Its pending-seek-during-slider-drag
+comment was addressed by retaining the thumb while dragging, with a
+deterministic UI regression test. Linux pinned focused run: 83 passed;
+final panel rerun: 4 passed (includes the new regression); extension
+contract: 53 passed; Ruff and mypy passed.

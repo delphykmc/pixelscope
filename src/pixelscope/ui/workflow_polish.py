@@ -40,7 +40,7 @@ class FilesContextMenuController(QObject):
 
     def build_menu_for_item(self, item: Any | None) -> QMenu:
         menu = QMenu(self.tree)
-        for name in ("Open Images...", "Open Folder..."):
+        for name in ("Open Images...", "Open Videos...", "Open Folder..."):
             action = self.window.action_map.get(name)
             if isinstance(action, QAction):
                 menu.addAction(action)
@@ -52,6 +52,10 @@ class FilesContextMenuController(QObject):
         menu.addSeparator()
         if document_id is not None:
             document_key = str(document_id)
+            if self.window.video_active or document_key in self.window.video_sources:
+                remove = menu.addAction("Remove Selected from Files")
+                remove.triggered.connect(self._remove_selected_images)  # type: ignore[attr-defined]
+                return menu
             primary = menu.addAction("Set as Primary")
             current_page_ids = {
                 document.document_id for document in self.window.current_comparison_documents()

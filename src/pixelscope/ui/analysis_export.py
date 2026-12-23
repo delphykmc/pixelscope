@@ -401,6 +401,17 @@ class AnalysisExportController(QObject):
         if self._shutting_down or bool(getattr(self.window, "_closing", False)):
             return
         self._model_refresh_timer.stop()
+        if self.window.video_active:
+            for action in (
+                self.statistics_action,
+                self.statistics_toolbar_action,
+                self.histogram_action,
+                self.line_profile_action,
+                self.bundle_action,
+                self.difference_action,
+            ):
+                action.setEnabled(False)
+            return
         statistics_ready = self._statistics_ready()
         difference_metrics_ready = self._difference_metrics_ready()
         self.statistics_action.setEnabled(statistics_ready)
