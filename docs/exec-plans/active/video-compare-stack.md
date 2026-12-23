@@ -208,3 +208,13 @@ Follow existing consumed public contract notice/ack rules if applicable.
   18,663,643 and 74,650,843 bytes, excluding native RSS. Synthetic single-source
   results do not establish production dual-stream real-time playback.
   Windows/native package qualification remains outstanding.
+- 2026-12-23: V01 PR #266 owner reported all requested Windows checks
+  passed; three hosted CI checks passed. No raw local performance report was
+  supplied. Packaged cumulative qualification remains a final gate.
+- 2026-12-23: V02a draft introduces a worker-owned indexed playback session,
+  bounded retained-frame LRU, latest-request scheduling, paired publication,
+  and opt-in private existing ImageViewer adapters with timeline, step,
+  offset, physical zoom and ROI. The isolated panel is not yet reachable
+  from the production Files dock. V02b must implement typed routing,
+  still-state isolation, action gating and window lifecycle before V02
+  owner UI acceptance. No frame-accurate PTS or real-time guarantee.

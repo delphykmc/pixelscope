@@ -47,7 +47,7 @@ from pixelscope.core.raw_display import render_raw_preview
 from pixelscope.core.roi import RoiBounds, clamp_roi
 from pixelscope.io.raw_profile import RawProfile
 from pixelscope.ui.design_tokens import tile_style
-from pixelscope.ui.display_gain import display_gain_state, is_display_gain_capable
+from pixelscope.ui.display_gain import DisplayGainState, display_gain_state, is_display_gain_capable
 from pixelscope.ui.physical_zoom import PhysicalZoomMeasurement, ZoomApplyResult, measure_basis
 from pixelscope.ui.tile_header import TileHeader
 from pixelscope.workers.task_worker import TaskWorker
@@ -243,9 +243,10 @@ class ImageViewer(QWidget):
     geometry_settled = Signal()
     display_preview_settled = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, video_frames: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("ImageViewer")
+        self._video_frames = video_frames
         self._document: ImageDocument | None = None
         self._pending_document: ImageDocument | None = None
         self._displayed_preview: object | None = None
@@ -256,7 +257,7 @@ class ImageViewer(QWidget):
         self._graphics_resources_disposed = False
         self._paint_notified_identity: tuple[str, int, int] | None = None
         self._paint_pending_identity: tuple[str, int, int] | None = None
-        self._display_gain_state = display_gain_state()
+        self._display_gain_state = DisplayGainState(self) if video_frames else display_gain_state()
         self._display_gain_state.gain_changed.connect(self._display_gain_changed)
         self._slot = 1
         self._role = ""
@@ -679,6 +680,37 @@ class ImageViewer(QWidget):
         self._update_zoom()
         self._ensure_display_preview()
         view_trace.checkpoint("document_signals_and_gain")
+
+    def publish_video_frame(self, document: ImageDocument) -> None:
+        """Replace only a private video viewport's immutable frame and pixels.
+
+        First bind uses ordinary geometry setup. Subsequent same-geometry
+        publications intentionally do not reset ROI/Memo, re-fit, emit the
+        document-change signal, or schedule the still-image Gain pipeline.
+        Video frame adapters are never registered in the Files image catalog.
+        """
+        if not self._video_frames:
+            raise RuntimeError("Video publication requires a private video viewport")
+        if (
+            document.source_path is not None
+            or document.source is None
+            or document.preview is not document.source
+            or document.channel_layout != "RGB"
+            or document.bit_depth != 8
+            or document.source.dtype != np.uint8
+            or document.source.ndim != 3
+            or document.source.shape[2] != 3
+            or document.source.flags.writeable
+        ):
+            raise ValueError("Expected an ephemeral decoded RGB8 frame")
+        previous = self._document
+        if previous is None or previous.reference_shape != document.reference_shape:
+            self.set_document(document)
+            return
+        self._document = document
+        self._upload_preview(document.preview, document)
+        self._displayed_preview = document.preview
+        self._displayed_gain = 1.0
 
     def _display_gain_changed(self, _gain: float) -> None:
         self._ensure_display_preview()

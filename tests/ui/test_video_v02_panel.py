@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+from scripts.video_v01_fixtures import FIXTURE_DIR, HEIGHT, WIDTH, verify_truth
+
+from pixelscope.core.roi import RoiBounds
+from pixelscope.ui.video_playback_panel import VideoPlaybackPanel
+
+
+def test_video_panel_seek_pair_roi_view_and_drain(qtbot) -> None:
+    panel = VideoPlaybackPanel()
+    qtbot.addWidget(panel)
+    panel.resize(1000, 650)
+    panel.show()
+    try:
+        panel.open_paths((FIXTURE_DIR / "h264_long_gop.mp4", FIXTURE_DIR / "mjpeg.avi"))
+        qtbot.waitUntil(lambda: panel.presentation is not None, timeout=10000)
+        assert not panel.play_button.isEnabled()
+        panel.confirm.setChecked(True)
+        assert panel.play_button.isEnabled()
+        panel.zoom_100()
+        old_roi = RoiBounds(40, 50, 60, 70)
+        panel._set_roi(old_roi)
+        prior_range = panel.viewers[0].view_box.viewRange()
+        panel.offset_spin.setValue(2)
+        panel.seek(5)
+        qtbot.waitUntil(
+            lambda: panel.presentation is not None and panel.presentation.reference_index == 5,
+            timeout=10000,
+        )
+        pair = panel.presentation
+        assert [frame.index for frame in pair.frames] == [5, 7]
+        assert panel.viewers[0].document is not None
+        assert panel.viewers[1].document is not None
+        assert verify_truth(panel.viewers[0].document.source, 5, WIDTH, HEIGHT)
+        assert verify_truth(panel.viewers[1].document.source, 7, WIDTH, HEIGHT)
+        assert panel.viewers[0].current_roi_bounds() == old_roi
+        assert panel.viewers[1].current_roi_bounds() == old_roi
+        assert panel.viewers[0].view_box.viewRange() == prior_range
+        panel.toggle_play()
+        qtbot.waitUntil(
+            lambda: panel.presentation is not None and panel.presentation.reference_index > 5,
+            timeout=10000,
+        )
+        panel.toggle_play()
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        panel.seek(999)
+        qtbot.waitUntil(lambda: not panel.controller.busy, timeout=10000)
+        assert panel.presentation is None
+        assert all(viewer.document is None for viewer in panel.viewers)
+    finally:
+        panel.shutdown()
+        qtbot.waitUntil(lambda: panel.controller.closed, timeout=10000)
