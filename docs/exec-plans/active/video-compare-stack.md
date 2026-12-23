@@ -1,6 +1,6 @@
 # Execution plan: Video comparison stack (Issue #265)
 
-Status: Active — V01 kickoff; backend capability unverified
+Status: Active — V01b implemented; Windows capability and final review pending
 Owner: PixelScope owner / ChatGPT-assisted development
 Branch: `integration/video-compare` / `video/v01-foundation`
 Last updated: 2026-12-23
@@ -65,7 +65,7 @@ Handoff is frozen; no Enterprise work, dependency upgrade or release.
   fixtures. This slice is not registered in production, has no actual
   OpenCV adapter and makes no supported-codec or timing guarantee.
 
-### V01b — decoder adapter and capability probe (pending)
+### V01b — decoder adapter and capability probe (implemented; Windows gate pending)
 
 Implement a read-only OpenCV adapter for the existing pinned dependency,
 keeping RGB8 decoded channel order/domain and immutable frame storage explicit.
@@ -87,6 +87,57 @@ Measure exact seek latency and memory across FHD/UHD local and network paths
 as available. Slow sequential fallback is acceptable as a correctness oracle,
 not as proof of interactive performance. If random seek remains unverified,
 restrict unsupported seek or use a verified backend; do not fake frame accuracy.
+
+V01b adds `io/video_decoder.py`: read-only `CAP_FFMPEG` capture on its
+creating worker, explicit opt-out of automatic orientation, RGB8 contiguous
+bytes-backed immutable frame payload, metadata-only source revision checks
+at open/seek/explicit operation boundaries (no per-frame filesystem stat),
+and 64 MiB RGB output ceiling after native decode. This ceiling does not bound
+native codec allocations. Known unsupported layouts/geometry changes fail
+closed; a false native read gives no frame, not confirmed EOF. Real PTS,
+native bit depth/color/range and source integrity remain unknown.
+
+`seek_candidate()` is diagnostic only: a successful backend set/read does
+not authenticate the ordinal. V02 must use the sequential oracle (and bounded
+verified-frame caching) for authoritative arbitrary-source seeks, or
+explicitly qualify per-source candidate identity against the sequential
+oracle; do not promote the fixture result into an exactness guarantee for
+all files. Large backward seeks may be slow; show pending/cancellable state.
+Index sync requires user confirmation of corresponding input sequences.
+
+The three generated clips in [video fixtures](../../../tests/fixtures/video_v01/README.md)
+carry independent frame-index and RGB patch truth. No external FFmpeg executable
+is needed to run the committed fixture tests. The generator is optional and
+used only to regenerate synthetic clips. The allowlisted capability probe
+checks all sequential frames, all ordinals in non-monotonic order plus
+repeats, out-of-range failure, and exact decoded hash equivalence. It logs
+no paths, pixels or hashes; native OpenCV error messages may appear on stderr
+for corrupt files. `--performance` generates short FHD/UHD MP4V fixtures
+using the installed writer; writer failure is not proof of decode failure.
+`--work-dir` selects an existing local or network scratch directory.
+Performance values include truth/hash checks and are observations rather than
+hard speed gates. Python-traced memory excludes native codec buffers and RSS.
+
+Windows owner commands (run from this checkout, use the pinned environment):
+
+```powershell
+git fetch origin
+git switch --track origin/video/v01-foundation # first checkout only
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe -c "import pixelscope, cv2, numpy; print(pixelscope.__file__, cv2.__version__, numpy.__version__)"
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_video_index_foundation.py tests/unit/test_video_decoder_contract.py tests/integration/test_video_v01_decoder.py tests/unit/test_architecture_boundaries.py
+.\.venv\Scripts\python.exe -m scripts.video_v01_probe --performance
+.\.venv\Scripts\python.exe scripts/check_docs.py
+```
+
+If the branch exists locally already, switch to it and fast-forward from origin.
+For a network measurement, repeat the probe with `--work-dir` pointing to an
+existing writable network scratch directory; share only its JSON output.
+If Unicode access fails, report it (do not infer general codec failure).
+The existing package uses OpenCV already and no new runtime dependency or
+PyInstaller modification is made. Confirm the Windows OpenCV FFmpeg DLL
+and real packaged playback in the final cumulative integration validation;
+V01 source-only cannot prove a frozen executable can decode.
 
 ### V01 exit gate (before V02)
 
@@ -147,3 +198,13 @@ Follow existing consumed public contract notice/ack rules if applicable.
   from verified baseline; V01a initiated as a non-production foundation.
 - 2026-12-23: V01a pure deterministic tests run using available Python 3.12
   (not target 3.10). No codec, Windows UI or packaging validation yet.
+
+- 2026-12-23: V01b implemented and tested in a dedicated pinned Linux CPython
+  3.10.22 / numpy 1.24.4 / OpenCV 4.8.1 environment. Three 320x240 codec
+  fixtures each verified 48/48 truth and 51/51 seek matches; 24-frame
+  FHD/UHD MP4V probes each verified 24/24 truth and 27/27 seek matches.
+  Observed FHD sequential decode+hash+truth 55.853 fps / seek p95 55.719 ms;
+  UHD 12.385 fps / seek p95 209.707 ms; Python-traced allocation peaks
+  18,663,643 and 74,650,843 bytes, excluding native RSS. Synthetic single-source
+  results do not establish production dual-stream real-time playback.
+  Windows/native package qualification remains outstanding.

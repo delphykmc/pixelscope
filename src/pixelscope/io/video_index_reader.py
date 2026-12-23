@@ -21,9 +21,11 @@ class SequentialDecoder(Protocol[T_co]):
     None alone is not evidence of a clean EOF or an authoritative frame count.
     """
 
-    def read(self) -> T_co | None: ...
+    def read(self) -> T_co | None:
+        ...
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        ...
 
 
 class FrameUnavailableError(RuntimeError):
