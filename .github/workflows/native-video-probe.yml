@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - video/v02d-native-probe
-    paths:
-      - "native/video_probe/**"
-      - ".github/workflows/native-video-probe.yml"
   workflow_dispatch:
 
 permissions:
@@ -114,3 +111,93 @@ jobs:
           path: build/native-video-artifact/
           if-no-files-found: error
           retention-days: 14
+
+  # Temporary owner-test transport only; never merge this destination branch.
+  publish-owner-zip:
+    needs: build-probe
+    if: github.repository == 'delphykmc/pixelscope' && github.ref == 'refs/heads/video/v02d-native-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout distribution branch only
+        uses: actions/checkout@v4
+        with:
+          ref: artifacts/native-video-probe
+      - name: Download successful staged probe
+        uses: actions/download-artifact@v4
+        with:
+          name: pixelscope-video-probe-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/owner-probe
+      - name: Package exact approved files and verify provenance
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import zipfile
+
+          source = Path(os.environ["RUNNER_TEMP"]) / "owner-probe"
+          allowed = {
+              "pixelscope_video_probe.exe", "prepare-ffmpeg.ps1",
+              "run-benchmark.ps1", "generate-test-video.ps1",
+              "ffmpeg-lock.json", "README.md", "build-info.json",
+          }
+          if {p.name for p in source.iterdir()} != allowed:
+              raise SystemExit("Unexpected artifact contents")
+          if any(not (source / n).is_file() or (source / n).is_symlink()
+                 for n in allowed):
+              raise SystemExit("Artifact entries must be regular files")
+          info = json.loads((source / "build-info.json").read_text(encoding="utf-8-sig"))
+          lock = json.loads((source / "ffmpeg-lock.json").read_text(encoding="utf-8-sig"))
+          if (info["sha"] != os.environ["GITHUB_SHA"]
+                  or str(info["run_id"]) != os.environ["GITHUB_RUN_ID"]
+                  or str(info["run_attempt"]) != os.environ["GITHUB_RUN_ATTEMPT"]
+                  or info["configuration"] != "MSVC x64 Release /MT"
+                  or info["ffmpeg_sha256"].lower() != lock["sha256"].lower()):
+              raise SystemExit("Artifact provenance mismatch")
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          exe = source / "pixelscope_video_probe.exe"
+          if sha(exe) != info["exe_sha256"].lower() or exe.read_bytes()[:2] != b"MZ":
+              raise SystemExit("EXE verification failed")
+          archive = Path("pixelscope-video-probe-latest.zip")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+              for name in sorted(allowed):
+                  z.write(source / name, arcname=name)
+          with zipfile.ZipFile(archive) as z:
+              if set(z.namelist()) != allowed or z.testzip() is not None:
+                  raise SystemExit("ZIP integrity check failed")
+          if archive.stat().st_size > 5 * 1024 * 1024:
+              raise SystemExit("Unexpected package size; refusing publication")
+          info.update(zip_sha256=sha(archive), zip_bytes=archive.stat().st_size)
+          Path("build-info.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+          PYTHON
+      - name: Commit verified package to distribution branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_ref=refs/heads/video/v02d-native-probe
+          destination_ref=refs/heads/artifacts/native-video-probe
+          # Do not publish a stale completed build after a newer source push.
+          current="$(git ls-remote --exit-code origin "$source_ref" | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Source branch advanced; skipping stale publication."
+            exit 0
+          fi
+          [[ "$(git symbolic-ref HEAD)" == "$destination_ref" ]]
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- pixelscope-video-probe-latest.zip build-info.json
+          if git diff --cached --quiet; then
+            echo "Identical package already published."
+            exit 0
+          fi
+          git commit -m "Publish verified native video probe ${GITHUB_SHA}" \
+            -m "Source run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            -m "Co-authored-by: ChatGPT <noreply@openai.com>"
+          # No force, no tags, no other destination.
+          git push origin "HEAD:$destination_ref"

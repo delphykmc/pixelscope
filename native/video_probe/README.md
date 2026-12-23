@@ -41,6 +41,15 @@ builds Release x64 with the static MSVC runtime, runs CTest and exercises the
 packaged software-decode path on a synthetic clip. Select a successful run for
 this branch's exact head SHA in GitHub Actions and download
 `pixelscope-video-probe-windows-x64-<full-sha>` from Artifacts (14-day retention).
+Alternatively, public GitHub users without an Actions login can download
+[the latest verified ZIP](https://github.com/delphykmc/pixelscope/blob/artifacts/native-video-probe/pixelscope-video-probe-latest.zip)
+from the temporary CI-managed distribution branch. Use its Download raw file
+button and check the ZIP SHA-256 in that branch's `build-info.json`.
+Only successful Windows build/CTest/software smoke runs on this source branch
+publish there. The distribution branch must never be merged into any source
+branch; it contains the probe-only ZIP, provenance and a short README.
+No FFmpeg binaries are rehosted. Check the source SHA before testing; failed
+or superseded builds do not replace the latest successfully published ZIP.
 Extract into a writable directory. No Visual Studio, CMake, Python or administrator
 access is needed for the owner test. This is an unsigned experimental artifact,
 not a PixelScope release; follow the local execution/security policy.
