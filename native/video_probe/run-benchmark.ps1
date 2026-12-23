@@ -40,7 +40,7 @@ try {
         $stderr = Join-Path (Split-Path -Parent $sdk) "$mode-err.txt"
         # Windows file names cannot contain double quotes. Explicitly quote the
         # absolute file path for Start-Process (including paths with spaces).
-        $p = Start-Process -FilePath $probe -ArgumentList @('"' + $clip + '"', $mode, "$Seconds") `
+        $p = Start-Process -FilePath $probe -ArgumentList @(('"' + $clip + '"'), $mode, "$Seconds") `
             -WorkingDirectory $bin -NoNewWindow -Wait -PassThru `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $metrics = $null
@@ -81,3 +81,4 @@ try {
     Remove-Item -LiteralPath (Split-Path -Parent $sdk) -Recurse -Force
 }
 if ($bad) { exit 2 }
+exit 0
