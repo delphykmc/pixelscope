@@ -210,7 +210,7 @@ jobs:
   # Dedicated direct-file distribution; never merge into source branches.
   publish-owner-files:
     needs: build-probe
-    if: github.repository == 'delphykmc/pixelscope' && github.ref == 'refs/heads/video/v02d-nstream-probe'
+    if: ${{ false }} # Publisher ownership transferred to V02d-7; keep build/regression only
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
