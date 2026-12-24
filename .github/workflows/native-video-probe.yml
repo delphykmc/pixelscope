@@ -51,7 +51,7 @@ jobs:
           $dist = (New-Item -ItemType Directory -Path build/native-video-artifact).FullName
           $exe = Join-Path $dist 'pixelscope_video_probe.exe'
           Copy-Item build/native-video-probe/Release/pixelscope_video_probe.exe $exe
-          foreach ($name in @('prepare-ffmpeg.ps1','run-benchmark.ps1','generate-test-video.ps1','ffmpeg-lock.json','README.md')) {
+          foreach ($name in @('prepare-ffmpeg.ps1','probe-support.ps1','run-benchmark.ps1','generate-test-video.ps1','ffmpeg-lock.json','README.md')) {
             Copy-Item "native/video_probe/$name" $dist
           }
           $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
@@ -86,10 +86,10 @@ jobs:
           if ($metrics.timer_kind -ne 'not_applicable') { throw 'Timer must not affect SW decode' }
           # Exercise the same generator delivered to the owner without 4K load.
           $generated = Join-Path $env:RUNNER_TEMP 'probe-generated-fhd.mp4'
-          & ./build/native-video-artifact/generate-test-video.ps1 -Output $generated -Resolution fhd -Seconds 2 -FfmpegArchive $archive
+          & ./build/native-video-artifact/generate-test-video.ps1 -Output $generated -Resolution fhd -Seconds 2
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic generator smoke failed' }
           Remove-Item -LiteralPath $reportFile[0].FullName
-          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 2 -Modes sw -FfmpegArchive $archive
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 2 -Modes sw
           if ($LASTEXITCODE -ne 0) { throw 'Generated clip decode smoke failed' }
           $generatedReport = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
           if ($generatedReport.Count -ne 1) { throw 'Missing generated clip smoke report' }
@@ -101,6 +101,33 @@ jobs:
             throw 'Unexpected generated clip smoke result'
           }
           Remove-Item -LiteralPath $generatedReport[0].FullName
+          # Known short clip: metadata rejection must produce JSON without GPU initialization.
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 60 -Modes play
+          if ($LASTEXITCODE -ne 2) { throw 'Short clip should be rejected' }
+          $rejected = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          if ($rejected.Count -ne 1) { throw 'Missing rejection report' }
+          $r = Get-Content $rejected[0].FullName -Raw | ConvertFrom-Json
+          if ($r.schema -ne 2 -or $r.results[0].metrics.completed -ne $false -or
+              'INSUFFICIENT_CLIP_DURATION' -notin $r.results[0].rejected_reasons) { throw 'Wrong rejection diagnostics' }
+          Remove-Item -LiteralPath $rejected[0].FullName
+          # Remove two source frames without re-timing the remaining timestamps.
+          $vfr = Join-Path $env:RUNNER_TEMP 'probe-vfr.mp4'
+          & (Join-Path $env:PROBE_FFMPEG_ROOT 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=2' -vf 'select=not(between(n\,10\,11))' -fps_mode vfr -c:v libopenh264 -pix_fmt yuv420p $vfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR fixture generation failed' }
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $vfr -Seconds 2 -Modes sw
+          if ($LASTEXITCODE -ne 2) { throw 'Strict CFR must reject the source gap' }
+          $rejected = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          $r = Get-Content $rejected[0].FullName -Raw | ConvertFrom-Json
+          if ($r.results[0].metrics.pts_violation_count -lt 1 -or $r.input.packet_timing.max_pts_interval_ms -lt 90) { throw 'Missing VFR diagnostics' }
+          Remove-Item -LiteralPath $rejected[0].FullName
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $vfr -Seconds 2 -Modes sw -AllowVfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR diagnostic decode failed' }
+          $accepted = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          $r = Get-Content $accepted[0].FullName -Raw | ConvertFrom-Json
+          if ($r.results[0].metrics.decoded -ne 58 -or $r.results[0].metrics.max_pts_interval_ms -lt 90 -or
+              $r.results[0].metrics.playback_submission_target_met -ne $false) { throw 'Wrong VFR metrics' }
+          Remove-Item -LiteralPath $accepted[0].FullName
+          if (@(Get-ChildItem build/native-video-artifact/ffmpeg-cache -Directory -Filter 'sdk-*').Count -ne 0) { throw 'Leaked SDK folder' }
           # No third-party binary rehosting: the user obtains the identical
           # hash-checked archive from the upstream vendor when running the probe.
           Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force
@@ -143,7 +170,7 @@ jobs:
           source = Path(os.environ["RUNNER_TEMP"]) / "owner-probe"
           allowed = {
               "pixelscope_video_probe.exe", "prepare-ffmpeg.ps1",
-              "run-benchmark.ps1", "generate-test-video.ps1",
+              "run-benchmark.ps1", "generate-test-video.ps1", "probe-support.ps1",
               "ffmpeg-lock.json", "README.md", "build-info.json",
           }
           if {p.name for p in source.iterdir()} != allowed:

@@ -32,5 +32,10 @@ int main() {
     rejects([] { Timeline x(30); x.accept(0); x.accept(0.1); });
     rejects([] { Timeline x(30); x.accept(0); x.accept(0.030); x.accept(0.060); });
     rejects([] { Timeline x(30); x.accept(std::numeric_limits<double>::quiet_NaN()); });
+    Timeline vfr(30, true);
+    check(vfr.accept(10) == 0);
+    check(std::abs(vfr.accept(10.09999) - 0.09999) < 1e-9);
+    rejects([&] { vfr.accept(10.09); });
+    rejects([] { Timeline x(30, true); x.accept(0); x.accept(0); });
     std::cout << "timing contract PASS\n";
 }

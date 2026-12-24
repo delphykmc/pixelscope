@@ -139,6 +139,46 @@ validates decoded stream metadata via ffprobe, not visual equivalence or
 real camera compression complexity. Hosted CI exercises a small FHD
 software-encoded clip and the waitable timer API, not GPU pacing.
 
+## V02d-3 — compatibility diagnostics and offline cache
+
+Owner reported synthetic-video playback tests passed; performance numbers are
+not yet available. A separate phone clip was reported as HEVC Main10 HLG,
+BT.2020, rotated, short, with PTS gaps near 100 ms. This is not evidence of
+engine lateness or HDR rendering support.
+
+The optional explicit `-FfmpegArchive` takes priority over
+`PIXELSCOPE_FFMPEG_ARCHIVE`, the verified persistent cache ZIP and automatic
+download. The verified explicit archive is copied to the cache once; neither
+the original nor the cached ZIP is deleted by normal cleanup. A cache lease
+serializes packaged invocations; SDK folders older than one day are cleaned
+on start and current SDK removal is best-effort in finally. Setup failures
+produce a scalar report with a stable stage code even if no EXE ran.
+
+```powershell
+.\generate-test-video.ps1 -Output '.\probe-4k30.mp4' -FfmpegArchive 'D:\deps\ffmpeg.zip'
+.\run-benchmark.ps1 -Video '.\probe-4k30.mp4'
+.\run-benchmark.ps1 -Video '.\phone.mp4' -AllowShort -AllowVfr
+```
+
+Schema 2 includes input metadata and demux-only packet timing (sorted PTS,
+bounded requested window plus one second, up to 100,000 retained samples).
+Packet indices are zero-based sorted packet indices, **not decoded frame
+indices**. The decoded timeline reports actual observed interval min/max and
+zero-based violation indices up to 256 plus total count; strict decoding
+still stops on the first invalid timestamp. Packet timing supplies independent
+candidate evidence even when metadata rejects before benchmark decoder
+initialization. Missing or unmeasured values are null or explicitly labeled.
+All actionable metadata reasons are collected per mode; HDR/unsupported color
+and display matrices block render/play, not decode-only. Neither rotation nor
+HDR rendering is implemented. No raw FFmpeg logs or local paths in reports.
+`-AllowShort` reduces requested window to whole seconds within known stream
+duration (minimum one second); it is diagnostic, not a 60-second gate.
+`-AllowVfr` permits strictly increasing irregular PTS in diagnostic playback,
+with nominal rate 1–120 fps, no timestamp synthesis and no claim of CFR gate
+success. Engine late drops remain separate from input PTS gaps. Invalid,
+missing or nonmonotonic actual timestamps still reject. An input gap is not
+proof that the camera dropped frames. Existing strict CFR acceptance unchanged.
+
 ## Build (Windows x64, optional)
 
 Install Visual Studio 2022 with Desktop development with C++, Windows SDK,

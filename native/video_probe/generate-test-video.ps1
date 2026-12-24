@@ -7,6 +7,7 @@ param(
     [string]$FfmpegArchive
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'probe-support.ps1')
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 if ([IO.Path]::GetExtension($out) -ne '.mp4') { throw 'Output must have an .mp4 extension.' }
 if (Test-Path -LiteralPath $out) { throw 'Output already exists; refusing to overwrite.' }
@@ -17,8 +18,12 @@ $height = if ($Resolution -eq 'uhd') { 2160 } else { 1080 }
 $bitrate = if ($Resolution -eq 'uhd') { '20M' } else { '8M' }
 $expectedCodec = if ($Encoder -eq 'hevc_nvenc') { 'hevc' } else { 'h264' }
 $partial = Join-Path $parent ('.probe-' + [guid]::NewGuid() + '.mp4')
-$sdk = & (Join-Path $PSScriptRoot 'prepare-ffmpeg.ps1') -Destination (Join-Path $PSScriptRoot 'ffmpeg-cache') -ArchivePath $FfmpegArchive
+$sdk = $null
+$lease = $null
 try {
+    $cache = Join-Path $PSScriptRoot 'ffmpeg-cache'
+    $lease = Enter-ProbeCache $cache
+    $sdk = & (Join-Path $PSScriptRoot 'prepare-ffmpeg.ps1') -Destination $cache -ArchivePath $FfmpegArchive
     $ffmpeg = Join-Path $sdk 'bin/ffmpeg.exe'
     $ffprobe = Join-Path $sdk 'bin/ffprobe.exe'
     Write-Host "Generating synthetic ${width}x${height} 30fps SDR ($Encoder)..."
@@ -37,7 +42,8 @@ try {
     Move-Item -LiteralPath $partial -Destination $out
     Write-Host 'Synthetic video ready (not a substitute for a real camera clip).'
 } finally {
-    if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial }
-    Remove-Item -LiteralPath (Split-Path -Parent $sdk) -Recurse -Force
+    Remove-ProbeTemp $partial
+    if ($sdk) { Remove-ProbeTemp (Split-Path -Parent $sdk) }
+    if ($lease) { $lease.Dispose() }
 }
 exit 0

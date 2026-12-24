@@ -10,6 +10,8 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/log.h>
+#include <libavutil/pixdesc.h>
+#include <libavutil/display.h>
 }
 #include <algorithm>
 #include <chrono>
@@ -61,6 +63,72 @@ static AVPixelFormat hardware_format(AVCodecContext*, const AVPixelFormat* forma
         if (*formats == AV_PIX_FMT_D3D11) return *formats;
     return AV_PIX_FMT_NONE; // Never silently benchmark software as hardware.
 }
+// Retain observations across exceptions; output only scalar/non-path data.
+struct Diagnostics {
+    std::string codec, pix_fmt, transfer, primaries, matrix;
+    int width = 0, height = 0;
+    double fps = 0, duration_s = 0, rotation = 0;
+    bool rotation_known = false, allow_vfr = false;
+    std::vector<std::string> reasons;
+    std::vector<uint64_t> violations;
+    uint64_t samples = 0, violation_count = 0;
+    double first = 0, last = 0, min_gap = 0, max_gap = 0;
+    void reason(const std::string& r) {
+        if (std::find(reasons.begin(), reasons.end(), r) == reasons.end()) reasons.push_back(r);
+    }
+    void observe(double pts) {
+        if (!samples) first = pts;
+        else {
+            const double delta = pts - last;
+            if (samples == 1) min_gap = max_gap = delta;
+            else { min_gap = std::min(min_gap, delta); max_gap = std::max(max_gap, delta); }
+            if (delta <= 0 || (fps > 0 && (std::abs(delta * fps - 1) > 0.15 ||
+                     std::abs((pts - first) * fps - samples) > 0.15))) {
+                ++violation_count;
+                if (violations.size() < 256) violations.push_back(samples);
+            }
+        }
+        last = pts; ++samples;
+    }
+    static void string(const std::string& value) {
+        std::cout << '"';
+        for (unsigned char c : value) {
+            if (c == '"' || c == 92) std::cout << char(92) << static_cast<char>(c);
+            else if (c >= 32 && c < 127) std::cout << static_cast<char>(c);
+            else std::cout << '?';
+        }
+        std::cout << '"';
+    }
+    void fields() const {
+        std::cout << ",\n  \"codec\": "; string(codec);
+        std::cout << ",\n  \"pix_fmt\": "; string(pix_fmt);
+        std::cout << ",\n  \"color_transfer\": "; string(transfer);
+        std::cout << ",\n  \"color_primaries\": "; string(primaries);
+        std::cout << ",\n  \"color_space\": "; string(matrix);
+        std::cout << ",\n  \"source_duration_s\": ";
+        if (duration_s > 0) std::cout << duration_s; else std::cout << "null";
+        std::cout << ",\n  \"rotation_deg\": ";
+        if (rotation_known) std::cout << rotation; else std::cout << "null";
+        std::cout << ",\n  \"allow_vfr\": " << allow_vfr
+                  << ",\n  \"pts_sample_count\": " << samples
+                  << ",\n  \"min_pts_interval_ms\": ";
+        if (samples > 1) std::cout << min_gap * 1000; else std::cout << "null";
+        std::cout << ",\n  \"max_pts_interval_ms\": ";
+        if (samples > 1) std::cout << max_gap * 1000; else std::cout << "null";
+        std::cout << ",\n  \"pts_violation_count\": " << violation_count
+                  << ",\n  \"violation_frame_indices\": [";
+        for (size_t i = 0; i < violations.size(); ++i) {
+            if (i) std::cout << ',';
+            std::cout << violations[i];
+        }
+        std::cout << "],\n  \"rejected_reasons\": [";
+        for (size_t i = 0; i < reasons.size(); ++i) {
+            if (i) std::cout << ',';
+            string(reasons[i]);
+        }
+        std::cout << ']';
+    }
+};
 class Decoder {
     std::unique_ptr<AVFormatContext, FormatDelete> format_;
     std::unique_ptr<AVCodecContext, CodecDelete> codec_;
@@ -69,7 +137,7 @@ class Decoder {
     bool hw_, flushing_ = false;
     int stream_ = -1;
 public:
-    Decoder(const std::string& path, bool hw) : hw_(hw) {
+    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag) : hw_(hw) {
         require(packet_ && frame_, "packet/frame allocation");
         AVFormatContext* raw = nullptr;
         int result = avformat_open_input(&raw, path.c_str(), nullptr, nullptr);
@@ -79,6 +147,35 @@ public:
         const AVCodec* decoder = nullptr;
         stream_ = av_find_best_stream(format_.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
         av(stream_, "find video stream");
+        const auto* par = stream()->codecpar;
+        auto name = [](const char* p) { return p ? p : "unknown"; };
+        diag.codec = name(avcodec_get_name(par->codec_id));
+        diag.pix_fmt = name(av_get_pix_fmt_name(static_cast<AVPixelFormat>(par->format)));
+        diag.transfer = name(av_color_transfer_name(par->color_trc));
+        diag.primaries = name(av_color_primaries_name(par->color_primaries));
+        diag.matrix = name(av_color_space_name(par->color_space));
+        diag.width = par->width; diag.height = par->height; diag.fps = fps();
+        if (stream()->duration != AV_NOPTS_VALUE)
+            diag.duration_s = stream()->duration * av_q2d(stream()->time_base);
+        if (diag.duration_s <= 0 && format_->duration != AV_NOPTS_VALUE)
+            diag.duration_s = format_->duration / static_cast<double>(AV_TIME_BASE);
+        const auto* side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+        if (side && side->size >= 9 * sizeof(int32_t)) {
+            diag.rotation = av_display_rotation_get(reinterpret_cast<const int32_t*>(side->data));
+            diag.rotation_known = std::isfinite(diag.rotation);
+            // Reject any display matrix, including mirrored/unknown transforms.
+            if (render) diag.reason("UNSUPPORTED_DISPLAY_MATRIX");
+        }
+        if (par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_HEVC) diag.reason("UNSUPPORTED_CODEC");
+        if (diag.width <= 0 || diag.height <= 0 || diag.width > 3840 || diag.height > 2160) diag.reason("UNSUPPORTED_DIMENSIONS");
+        if (!std::isfinite(diag.fps) || (diag.allow_vfr ? diag.fps < 1 || diag.fps > 120 : diag.fps < 29.9 || diag.fps > 30.1))
+            diag.reason("UNSUPPORTED_NOMINAL_FPS");
+        if (diag.duration_s > 0 && diag.duration_s + 0.05 < duration) diag.reason("INSUFFICIENT_CLIP_DURATION");
+        if (par->field_order != AV_FIELD_UNKNOWN && par->field_order != AV_FIELD_PROGRESSIVE) diag.reason("INTERLACED");
+        if (render && (par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67)) diag.reason("UNSUPPORTED_HDR_TRANSFER");
+        if (render && par->color_space != AVCOL_SPC_BT709 && par->color_space != AVCOL_SPC_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_MATRIX");
+        if (render && par->color_primaries != AVCOL_PRI_BT709 && par->color_primaries != AVCOL_PRI_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_PRIMARIES");
+        require(diag.reasons.empty(), "metadata preflight rejected");
         require(decoder != nullptr, "no decoder");
         require(decoder->id == AV_CODEC_ID_H264 || decoder->id == AV_CODEC_ID_HEVC,
                 "only H.264/HEVC supported");
@@ -301,6 +398,9 @@ public:
                 "HDR unsupported");
         require(frame->colorspace == AVCOL_SPC_BT709 || frame->colorspace == AVCOL_SPC_UNSPECIFIED,
                 "only BT.709 SDR matrix supported");
+        require(frame->color_primaries == AVCOL_PRI_BT709 || frame->color_primaries == AVCOL_PRI_UNSPECIFIED,
+                "only BT.709 SDR primaries supported");
+        require(!av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX), "display matrix unsupported");
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE in{};
         in.YCbCr_Matrix = 1; // BT.709; unspecified defaults to BT.709, display only.
         in.Nominal_Range = frame->color_range == AVCOL_RANGE_JPEG
@@ -348,7 +448,7 @@ static double percentile95(std::vector<double> values) {
     std::sort(values.begin(), values.end());
     return values[static_cast<size_t>(std::ceil(values.size() * 0.95)) - 1];
 }
-static int run(const wchar_t* input, const std::wstring& mode, int duration, bool legacy_timer) {
+static int run(const wchar_t* input, const std::wstring& mode, int duration, bool legacy_timer, Diagnostics& diag) {
     const bool paced = mode == L"play";
     const bool render = paced || mode == L"render";
     const bool hw = mode != L"sw";
@@ -356,9 +456,9 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration, boo
     require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY),
             "input must be an existing file");
     auto opening = Clock::now();
-    Decoder decoder(utf8(input), hw);
+    Decoder decoder(utf8(input), hw, render, duration, diag);
     const double fps = decoder.fps();
-    probe::Timeline timeline(fps);
+    probe::Timeline timeline(fps, diag.allow_vfr);
     const int width = decoder.stream()->codecpar->width, height = decoder.stream()->codecpar->height;
     require(width > 0 && height > 0 && width <= 3840 && height <= 2160, "unsupported dimensions");
     std::unique_ptr<probe::DeadlineWait> deadline_wait;
@@ -416,9 +516,16 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration, boo
         if (!frame) { eof = true; break; }
         require(frame->width == width && frame->height == height, "resolution change unsupported");
         require(!(frame->flags & AV_FRAME_FLAG_INTERLACED), "interlaced unsupported");
-        require(frame->best_effort_timestamp != AV_NOPTS_VALUE, "missing timestamp");
-        const double pts = timeline.accept(static_cast<double>(frame->best_effort_timestamp) *
-                                           av_q2d(decoder.stream()->time_base));
+        if (frame->best_effort_timestamp == AV_NOPTS_VALUE) {
+            ++diag.violation_count;
+            if (diag.violations.size() < 256) diag.violations.push_back(diag.samples);
+            throw std::runtime_error("missing timestamp");
+        }
+        const double raw_pts = static_cast<double>(frame->best_effort_timestamp) * av_q2d(decoder.stream()->time_base);
+        diag.observe(raw_pts);
+        const double pts = timeline.accept(raw_pts);
+        // A gap beyond the requested window is diagnostic, not a frame to present.
+        if (diag.allow_vfr && pts >= duration) break;
         ++decoded;
         if (decoded == 1) {
             first_ms = seconds(opening) * 1000;
@@ -464,9 +571,10 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration, boo
     const bool completed = timeline.covered(duration) && !closed && !eof;
     const double present_fps = presented / std::max(active, 1e-9);
     const double drop_ratio = static_cast<double>(dropped) / std::max<uint64_t>(decoded, 1);
-    const bool target = paced && completed && !pause_used && width == 3840 && height == 2160 &&
+    const bool target = !diag.allow_vfr && paced && completed && !pause_used && width == 3840 && height == 2160 &&
                         active >= duration && std::abs(present_fps - fps) <= fps * 0.005 &&
                         drop_ratio <= 0.001 && duration >= 60;
+    if (!completed) diag.reason(closed ? "WINDOW_CLOSED" : "EARLY_EOF");
     std::cout << std::boolalpha << std::fixed << std::setprecision(4)
               << "{\n  \"mode\": \"" << (paced ? "play" : render ? "render" : hw ? "hw" : "sw")
               << "\",\n  \"width\": " << width << ",\n  \"height\": " << height
@@ -504,18 +612,23 @@ static int run(const wchar_t* input, const std::wstring& mode, int duration, boo
               << ",\n  \"adapter_vendor_id\": " << (renderer ? renderer->vendor : 0)
               << ",\n  \"adapter_device_id\": " << (renderer ? renderer->adapter_device : 0)
               << ",\n  \"ffmpeg_avcodec_version\": " << avcodec_version()
-              << ",\n  \"playback_submission_target_met\": " << target << "\n}\n";
+              << ",\n  \"playback_submission_target_met\": " << target;
+    diag.fields();
+    std::cout << "\n}\n";
     return completed ? 0 : 2;
 }
 int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_QUIET); // scalar diagnostics only; no media paths.
+    Diagnostics diag;
+    std::string mode_name = "unknown";
     try {
-        if (argc < 3 || argc > 5) {
-            std::cerr << "Usage: pixelscope_video_probe.exe <file> <sw|hw|render|play> [seconds=60] [highres|legacy]\n";
-            return 1;
+        if (argc < 3 || argc > 6) {
+            std::cerr << "Usage: pixelscope_video_probe.exe <file> <sw|hw|render|play> [seconds=60] [highres|legacy] [allow-vfr]\n";
+            throw std::runtime_error("invalid arguments");
         }
         std::wstring mode = argv[2];
         require(mode == L"sw" || mode == L"hw" || mode == L"render" || mode == L"play", "invalid mode");
+        mode_name.assign(mode.begin(), mode.end());
         int duration = 60;
         if (argc >= 4) {
             size_t end = 0;
@@ -523,11 +636,25 @@ int wmain(int argc, wchar_t** argv) {
             duration = std::stoi(arg, &end);
             require(end == arg.size() && duration > 0 && duration <= 600, "seconds must be 1..600");
         }
-        const std::wstring timer = argc == 5 ? argv[4] : L"highres";
+        const std::wstring timer = argc >= 5 ? argv[4] : L"highres";
         require(timer == L"highres" || timer == L"legacy", "invalid timer mode");
-        return run(argv[1], mode, duration, timer == L"legacy");
+        if (argc == 6) {
+            require(std::wstring(argv[5]) == L"allow-vfr", "invalid VFR option");
+            diag.allow_vfr = true;
+        }
+        return run(argv[1], mode, duration, timer == L"legacy", diag);
     } catch (const std::exception& error) {
+        // std::stoi may throw a standard message; no input path is emitted.
+        diag.reason(error.what());
         std::cerr << "probe failed: " << error.what() << '\n';
+        std::cout << std::boolalpha << std::fixed << std::setprecision(4)
+                  << "{\"mode\":";
+        Diagnostics::string(mode_name);
+        std::cout << ",\"completed\":false,\"width\":" << diag.width
+                  << ",\"height\":" << diag.height << ",\"nominal_fps\":"
+                  << (std::isfinite(diag.fps) ? diag.fps : 0);
+        diag.fields();
+        std::cout << "}\n";
         return 1;
     }
 }

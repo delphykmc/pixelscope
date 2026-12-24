@@ -18,10 +18,11 @@ class Timeline {
     double period_;
     double first_ = 0, last_ = 0;
     bool started_ = false;
+    bool allow_vfr_;
     std::uint64_t ordinal_ = 0;
 public:
-    explicit Timeline(double fps) : period_(1.0 / fps) {
-        if (!std::isfinite(fps) || fps < 29.9 || fps > 30.1)
+    explicit Timeline(double fps, bool allow_vfr = false) : period_(1.0 / fps), allow_vfr_(allow_vfr) {
+        if (!std::isfinite(fps) || (allow_vfr ? fps < 1 || fps > 120 : fps < 29.9 || fps > 30.1))
             throw std::runtime_error("expected 30 or 29.97 fps");
     }
     double period() const { return period_; }
@@ -32,10 +33,11 @@ public:
             started_ = true;
         } else {
             const double delta = pts - last_;
-            if (std::abs(delta - period_) > period_ * 0.15)
+            if (delta <= 0) throw std::runtime_error("non-monotonic PTS");
+            if (!allow_vfr_ && std::abs(delta - period_) > period_ * 0.15)
                 throw std::runtime_error("unsupported non-CFR or discontinuous PTS");
             ++ordinal_;
-            if (std::abs((pts - first_) - ordinal_ * period_) > period_ * 0.15)
+            if (!allow_vfr_ && std::abs((pts - first_) - ordinal_ * period_) > period_ * 0.15)
                 throw std::runtime_error("unsupported cumulative CFR drift");
             last_ = pts;
         }
