@@ -65,3 +65,52 @@ Windows CI compiles all three executables and runs only software/timing
 smoke checks; native GPU rendering and owner performance remain mandatory.
 The distribution branch contains generated EXEs/scripts only, no third-party
 DLLs, no source clips, and must never be merged into product branches.
+
+## V02d-7: bounded asynchronous scheduling
+
+The previous section describes the V02d-6 sequential baseline; for V02d-7
+the same executable additionally accepts `--queue=0..3` before input paths.
+The PowerShell wrapper defaults to `-QueueDepth 2`; use `-QueueDepth 0` to
+measure the sequential reference. Same input, source format, duration, timer,
+output layout and drop gate must be used for paired comparisons.
+
+One producer serially advances the independent decoders and checks the PTS
+timeline; the UI/render thread owns the window, VP composition and Present.
+The producer reserves one available FIFO slot before decoding. AVFrame clones
+retain existing FFmpeg buffer references without CPU image copies. At most
+three complete sets are queued, plus the consumer set and decoder-internal
+references; FFmpeg receives queue depth + 2 extra hardware frames per decoder
+for async mode. This bounds application queue storage but is not a VRAM
+budget or measurement. The shared immediate context enables D3D11 multithread
+protection; compound operations keep the FFmpeg context lock. GPU command
+execution remains driver-controlled and is not proven concurrent.
+
+Prefill the queue before anchoring the first playback deadline. Pausing
+preserves the FIFO and shifts the clock; closing cancels the queue and joins
+the producer before decoder/device teardown. Producer errors drain the
+already-matched prefix then reach the main error/JSON path. Cancellation is
+cooperative between decode calls, not an interrupt of a blocked I/O or driver
+call. Queue depth, peak, produced/consumed counts, producer full waits,
+consumer empty waits and prefill time are recorded. CPU timing is not actual
+GPU execution or scanout. Native gate is unchanged.
+
+Owner reported GTX 1650 V02d-6: 2-stream pass, 3-stream 29.8975 fps / 6 drops,
+4-stream native 28.8808 fps / 67 drops, unpaced render 53.2894 fps,
+4-stream preview 5 drops. The async target is no regression for 2-stream,
+<=1 dropped set per 1800 for native 3/4-stream, and preview diagnostic
+comparison, not a native pass. These were owner-reported results, not CI.
+
+After `git pull --ff-only` from the existing owner distribution branch:
+
+```powershell
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+.\run-nstream-benchmark.ps1 -Videos @($v,$v,$v,$v) -Modes play -QueueDepth 0
+.\run-nstream-benchmark.ps1 -Videos @($v,$v,$v,$v) -Modes play -QueueDepth 2
+.\run-nstream-benchmark.ps1 -Videos @($v,$v,$v,$v) -Modes play -QueueDepth 3
+.\run-nstream-benchmark.ps1 -Videos @($v,$v,$v,$v) -Modes play -QueueDepth 2 -Preview
+```
+
+Use comma-separated explicit arrays (no scalar multiplication).
+Then check 1/2/3-stream at the best queue depth. Share console summaries or
+JSON only. Actual screen-sized adaptive composition and GPU execution/VRAM
+telemetry remain follow-up work, as do seek, DLL and UI integration.
