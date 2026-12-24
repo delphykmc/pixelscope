@@ -18,7 +18,8 @@ public:
     UINT vendor = 0, adapter = 0, output_width = 0, output_height = 0;
     UINT max_input_streams = 0, max_stream_states = 0;
     PairRenderer(AVD3D11VADeviceContext* gpu, HWND hwnd, UINT width, UINT height,
-                 double fps, bool preview) : gpu_(gpu), width_(width), height_(height) {
+                 double fps, bool preview, UINT& reported_vendor, UINT& reported_adapter,
+                 UINT& reported_streams, UINT& reported_states) : gpu_(gpu), width_(width), height_(height) {
         output_width = preview ? width : width * 2;
         output_height = preview ? height / 2 : height;
         require(output_height > 0, "invalid output dimensions");
@@ -31,7 +32,7 @@ public:
         hr(dxgi->GetAdapter(&a), "dual DXGI adapter");
         DXGI_ADAPTER_DESC info{};
         hr(a->GetDesc(&info), "dual adapter info");
-        vendor = info.VendorId; adapter = info.DeviceId;
+        reported_vendor = vendor = info.VendorId; reported_adapter = adapter = info.DeviceId;
         ComPtr<IDXGIFactory2> factory;
         hr(a->GetParent(IID_PPV_ARGS(&factory)), "dual DXGI factory");
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
@@ -43,7 +44,7 @@ public:
         hr(video_->CreateVideoProcessorEnumerator(&content, &enumerator_), "dual processor enumerator");
         D3D11_VIDEO_PROCESSOR_CAPS caps{};
         hr(enumerator_->GetVideoProcessorCaps(&caps), "dual processor caps");
-        max_input_streams = caps.MaxInputStreams; max_stream_states = caps.MaxStreamStates;
+        reported_streams = max_input_streams = caps.MaxInputStreams; reported_states = max_stream_states = caps.MaxStreamStates;
         require(max_input_streams >= 2 && max_stream_states >= 2, "GPU_VIDEO_PROCESSOR_TWO_STREAMS_UNSUPPORTED");
         UINT output_caps = 0;
         hr(enumerator_->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM, &output_caps), "dual output format check");
@@ -136,7 +137,7 @@ struct PairReport {
     std::vector<std::string> reasons;
     bool completed=false, closed=false, pause_used=false, shared_device=false, preview=false, target=false;
     int requested=60;
-    uint64_t decoded_a=0, decoded_b=0, pairs=0, presented=0, dropped=0, before=0, after=0;
+    uint64_t decoded_a=0, decoded_b=0, pairs=0, presented=0, dropped=0, before=0, after=0, expected_pairs=0;
     UINT output_width=0, output_height=0, vendor=0, adapter=0, max_input_streams=0, max_stream_states=0;
     double active=0, wall=0, cpu=0, max_skew=0, decode_a_s=0, decode_b_s=0, blit_s=0, present_s=0, first_pair_ms=0;
     uint64_t rss_start=0, rss_max=0, rss_end=0;
@@ -152,7 +153,7 @@ struct PairReport {
             <<",\"requested_media_s\":"<<requested<<",\"decoded_a\":"<<decoded_a<<",\"decoded_b\":"<<decoded_b
             <<",\"hw_d3d11_frames_a\":"<<(mode!="sw"&&shared_device?decoded_a:0)
             <<",\"hw_d3d11_frames_b\":"<<(mode!="sw"&&shared_device?decoded_b:0)
-            <<",\"paired\":"<<pairs<<",\"present_accepted\":"<<presented<<",\"late_dropped_pairs\":"<<dropped
+            <<",\"expected_pairs\":"<<expected_pairs<<",\"paired\":"<<pairs<<",\"present_accepted\":"<<presented<<",\"late_dropped_pairs\":"<<dropped
             <<",\"late_dropped_before_wait\":"<<before<<",\"late_dropped_after_wait\":"<<after
             <<",\"unsubmitted_pairs\":"<<((mode=="play"||mode=="render")?pairs-presented-dropped:0)
             <<",\"drop_ratio\":"<<static_cast<double>(dropped)/std::max<uint64_t>(pairs,1)
@@ -208,6 +209,7 @@ static void run_pair(const wchar_t* path_a, const wchar_t* path_b, bool legacy, 
     r.stage="pair_contract";
     require(r.a.width==r.b.width && r.a.height==r.b.height,"PAIR_DIMENSIONS_MISMATCH");
     probe::PairTimeline timeline(r.a.fps,r.b.fps);
+    r.expected_pairs=static_cast<uint64_t>(std::ceil(r.requested*r.a.fps-0.01));
     std::unique_ptr<Window> window;
     std::unique_ptr<PairRenderer> renderer;
     std::unique_ptr<probe::DeadlineWait> waiter;
@@ -219,7 +221,7 @@ static void run_pair(const wchar_t* path_a, const wchar_t* path_b, bool legacy, 
         int win_width=std::min(1280,r.a.width*2);
         int win_height=std::max(1,win_width*r.a.height/(r.a.width*2));
         window=std::make_unique<Window>(win_width,win_height,L"PixelScope Dual Probe | A left / B right | Space / Esc");
-        renderer=std::make_unique<PairRenderer>(a.gpu(),window->handle,r.a.width,r.a.height,r.a.fps,r.preview);
+        renderer=std::make_unique<PairRenderer>(a.gpu(),window->handle,r.a.width,r.a.height,r.a.fps,r.preview,r.vendor,r.adapter,r.max_input_streams,r.max_stream_states);
         r.vendor=renderer->vendor;r.adapter=renderer->adapter;
         r.max_input_streams=renderer->max_input_streams;r.max_stream_states=renderer->max_stream_states;
     }
@@ -283,7 +285,7 @@ static void run_pair(const wchar_t* path_a, const wchar_t* path_b, bool legacy, 
         const double fps=r.presented/std::max(r.active,1e-9);
         r.target=paced&&r.completed&&!r.pause_used&&!r.preview&&r.shared_device&&r.a.width==3840&&r.a.height==2160&&
                  r.requested>=60&&r.active>=r.requested&&r.presented+r.dropped==r.pairs&&
-                 r.pairs==static_cast<uint64_t>(std::ceil(r.requested*r.a.fps-0.01))&&
+                 r.pairs==r.expected_pairs&&
                  std::abs(fps-r.a.fps)<=r.a.fps*0.005&&static_cast<double>(r.dropped)/std::max<uint64_t>(r.pairs,1)<=0.001;
         r.stage=r.completed?"complete":"incomplete";
     }catch(...){

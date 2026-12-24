@@ -15,6 +15,7 @@ int main() {
     for (int n=0;n<1799;++n) nt.accept(n*1001.0/30000,2+n*1001.0/30000);
     check(nt.covered(60) && nt.pairs()==1799);
     rejects([]{probe::PairTimeline x(30,30000.0/1001);});
+    rejects([]{probe::PairTimeline x(29.95,29.95);});
     rejects([]{probe::PairTimeline x(30,30);x.accept(0,0);x.accept(0.1,1.0/30);});
     rejects([]{probe::PairTimeline x(30,30);x.accept(0,0);x.accept(0,1.0/30);});
     rejects([]{probe::PairTimeline x(30,30);x.accept(0,0);x.accept(0.029,0.037);});

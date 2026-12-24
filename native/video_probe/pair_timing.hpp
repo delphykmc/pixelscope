@@ -10,6 +10,11 @@ class PairTimeline {
     std::uint64_t pairs_ = 0;
 public:
     PairTimeline(double fps_a, double fps_b) : a_(fps_a), b_(fps_b) {
+        auto supported = [](double fps) {
+            return std::abs(fps - 30.0) <= 0.001 || std::abs(fps - 30000.0/1001) <= 0.001;
+        };
+        if (!supported(fps_a) || !supported(fps_b))
+            throw std::runtime_error("PAIR_RATE_UNSUPPORTED");
         if (std::abs(fps_a - fps_b) > 0.001)
             throw std::runtime_error("PAIR_RATE_MISMATCH");
     }

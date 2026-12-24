@@ -162,6 +162,9 @@ jobs:
           # No third-party binary rehosting: the user obtains the identical
           # hash-checked archive from the upstream vendor when running the probe.
           Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force
+          # The final test intentionally returned nonzero and its rejection was asserted.
+          # Avoid the Actions pwsh footer propagating that expected native status.
+          exit 0
       - name: Upload owner-test artifact (not a release)
         uses: actions/upload-artifact@v4
         with:
