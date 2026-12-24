@@ -1,0 +1,7 @@
+ffmpeg-cache/
+*-benchmark-*.json
+benchmark-*.json
+*.mp4
+*.mkv
+*.mov
+*.avi
