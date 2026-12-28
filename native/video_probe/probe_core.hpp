@@ -255,7 +255,7 @@ struct Window {
     HWND handle = nullptr;
     bool closed = false, paused = false;
     bool navigation_enabled=false;
-    WPARAM navigation_key=0;
+    std::vector<WPARAM> navigation_keys;
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
@@ -269,7 +269,7 @@ struct Window {
             }
             if (self->navigation_enabled && msg == WM_KEYDOWN &&
                 (w==VK_LEFT||w==VK_RIGHT||w==VK_PRIOR||w==VK_NEXT||w==VK_HOME||w==VK_END)) {
-                self->navigation_key=w; return 0;
+                self->navigation_keys.push_back(w); return 0;
             }
             if (msg == WM_KEYDOWN && w == VK_SPACE && !(l & (1L << 30))) {
                 self->paused = !self->paused;

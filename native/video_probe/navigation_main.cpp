@@ -2,6 +2,7 @@
 #include "navigation_state.hpp"
 #include <d3d11_4.h>
 #include <thread>
+#include <atomic>
 #include <optional>
 #include <limits>
 
@@ -28,6 +29,7 @@ struct NavReport {
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t decode_work=0;
+    bool inflight_cancel_verified=false;
     double index_ms=0;
     void emit() const {
         auto sorted=latency;std::sort(sorted.begin(),sorted.end());
@@ -38,6 +40,7 @@ struct NavReport {
                  <<",\"stream_count\":"<<inputs.size()<<",\"index_seconds\":"<<requested_seconds<<",\"indexed_sets\":"<<indexed
                  <<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
+                 <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
                  <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
@@ -125,6 +128,10 @@ static void run(const std::vector<const wchar_t*>& paths,NavReport& r){
     }
     probe::NavigationMailbox<NavResult> mailbox;
     std::vector<std::optional<size_t>> position(paths.size());
+    // Auto-only synchronization hook: park a real request after its first
+    // decode, so cancellation is tested in-flight rather than as a race.
+    std::atomic<bool> hold_after_decode{false};
+    std::atomic<uint64_t> held_generation{0};
     std::thread worker([&]{
         while(auto request=mailbox.take()){
             NavResult result;result.request=*request;const auto started=Clock::now();
@@ -146,6 +153,11 @@ static void run(const std::vector<const wchar_t*>& paths,NavReport& r){
                         if(!mailbox.current(request->generation)){cancelled=true;break;}
                         require(work<r.indexed+18000,"NAV_SEEK_WORK_LIMIT");
                         auto* f=dec[i]->next();const auto pts=checked_pts(f,in.diag);++result.decoded;
+                        if(hold_after_decode.load()){
+                            held_generation.store(request->generation);
+                            while(hold_after_decode.load()&&mailbox.current(request->generation))Sleep(1);
+                            if(!mailbox.current(request->generation)){cancelled=true;break;}
+                        }
                         if(pts<in.index.at(0)){require(!previous,"NAV_SEEK_REWIND");continue;}
                         const auto ordinal=in.index.find(pts);
                         require(ordinal.has_value()&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
@@ -205,7 +217,13 @@ static void run(const std::vector<const wchar_t*>& paths,NavReport& r){
             issue(last);issue(0);issue(mid);wait();
             // Cancel an outstanding seek (pause), then resume from the next
             // committed ordinal rather than the superseded seek's target.
-            issue(last);mailbox.cancel();pending=false;Sleep(10);
+            hold_after_decode.store(true);issue(last);
+            while(held_generation.load()!=generation){
+                if(window){window->pump();require(!window->closed,"NAV_WINDOW_CLOSED");}
+                require(seconds(issued)<30,"NAV_CANCEL_TEST_TIMEOUT");Sleep(1);
+            }
+            mailbox.cancel();pending=false;hold_after_decode.store(false);
+            r.inflight_cancel_verified=true;
             require(!mailbox.poll(),"NAV_CANCELLED_RESULT");
             issue(current+1);wait();issue(current+1);wait();
             require(r.accepted==11&&current==mid+2&&r.stale_results==0,"NAV_AUTO_ACCOUNTING");
@@ -213,16 +231,17 @@ static void run(const std::vector<const wchar_t*>& paths,NavReport& r){
             issue(0);bool was_paused=true;auto next_due=Clock::now();
             while(!window->closed){
                 window->pump();if(window->closed)break;
-                const auto key=window->navigation_key;window->navigation_key=0;
-                if(key){
-                    const size_t base=pending?desired:(has_current?current:0);
-                    size_t target=base;
-                    if(key==VK_LEFT)target=base?base-1:0;
-                    if(key==VK_RIGHT)target=std::min(last,base+1);
-                    if(key==VK_PRIOR)target=base>30?base-30:0;
-                    if(key==VK_NEXT)target=std::min(last,base+30);
-                    if(key==VK_HOME)target=0;
-                    if(key==VK_END)target=last;
+                if(!window->navigation_keys.empty()){
+                    size_t target=pending?desired:(has_current?current:0);
+                    for(auto key:window->navigation_keys){
+                        if(key==VK_LEFT)target=target?target-1:0;
+                        if(key==VK_RIGHT)target=std::min(last,target+1);
+                        if(key==VK_PRIOR)target=target>30?target-30:0;
+                        if(key==VK_NEXT)target=std::min(last,target+30);
+                        if(key==VK_HOME)target=0;
+                        if(key==VK_END)target=last;
+                    }
+                    window->navigation_keys.clear();
                     window->paused=true;issue(target);was_paused=true;
                 }else if(window->paused&&!was_paused&&pending){
                     mailbox.cancel();pending=false;desired=current;

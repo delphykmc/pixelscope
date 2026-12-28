@@ -238,7 +238,7 @@ jobs:
             if ($files.Count -ne 1) { throw 'Navigation report count' }
             $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).metrics
             if ($m.completed -ne $true -or $m.indexed_sets -ne 60 -or $m.stream_count -ne $n -or
-                $m.accepted -ne 11 -or $m.stale_results -ne 0 -or $m.sw_luma_checks -ne (11*$n) -or
+                $m.accepted -ne 11 -or $m.stale_results -ne 0 -or $m.inflight_cancel_verified -ne $true -or $m.sw_luma_checks -ne (11*$n) -or
                 ($m.accepted_ordinals -join ',') -ne '0,29,30,29,59,0,58,1,29,30,31') { throw 'Navigation accounting or identity failed' }
             Remove-Item -LiteralPath $files[0].FullName
           }
