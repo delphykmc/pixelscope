@@ -272,7 +272,7 @@ jobs:
   # Dedicated direct-file distribution; never merge into source branches.
   publish-owner-files:
     needs: build-probe
-    if: github.repository == 'delphykmc/pixelscope' && github.ref == 'refs/heads/video/v02d-navigation-probe'
+    if: ${{ false }} # V02d-9 owns the shared direct-file distribution
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
