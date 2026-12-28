@@ -4,7 +4,7 @@ Standalone Win32/FFmpeg/D3D11 probe on top of the V02d asynchronous 1–4 stream
 
 ## Owner validation (Windows x64)
 
-Pull the existing direct-file artifact branch after its build-info.json identifies the V02d-8 source commit. Use the existing hash-locked FFmpeg archive/cache; if not cached, pass `-FfmpegArchive <path>`.
+Pull the existing direct-file artifact branch after its build-info.json identifies the V02d-9 source commit (session_baseline_sha present). Use the existing hash-locked FFmpeg archive/cache; if not cached, pass `-FfmpegArchive <path>`.
 
 ```powershell
 $v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
@@ -49,4 +49,4 @@ cmake --build temp/video-probe-build --config Release
 ctest --test-dir temp/video-probe-build -C Release --output-on-failure
 ```
 
-CI builds the binaries and validates automatic navigation on software-decoded synthetic fixtures (1–4 streams, long GOP and VFR rejection). Hardware navigation requires a physical Windows GPU owner test before merge.
+CI builds the binaries and validates automatic navigation on software-decoded synthetic fixtures (1–4 streams, long GOP and VFR rejection), cache hits with cache enabled, and continuous dual-stream resume/playback with cache disabled. Hardware navigation requires a physical Windows GPU owner test before merge.
