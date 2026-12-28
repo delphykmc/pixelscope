@@ -1,10 +1,10 @@
-# V02d-9: unified navigation and async playback probe
+# V02d-10: native engine API and lifecycle probe
 
 Standalone Win32/FFmpeg/D3D11 probe on top of the V02d asynchronous 1–4 stream benchmark. It does not integrate with Python or enable A/B, analysis, HDR or VFR support. The original independent N-stream benchmark remains unchanged as the performance control.
 
 ## Owner validation (Windows x64)
 
-Pull the existing direct-file artifact branch after its build-info.json identifies the V02d-9 source commit (session_baseline_sha present). Use the existing hash-locked FFmpeg archive/cache; if not cached, pass `-FfmpegArchive <path>`.
+Pull the existing direct-file artifact branch after its build-info.json identifies the V02d-10 source commit (engine_api_baseline_sha present). Use the existing hash-locked FFmpeg archive/cache; if not cached, pass `-FfmpegArchive <path>`.
 
 ```powershell
 $v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
@@ -50,3 +50,20 @@ ctest --test-dir temp/video-probe-build -C Release --output-on-failure
 ```
 
 CI builds the binaries and validates automatic navigation on software-decoded synthetic fixtures (1–4 streams, long GOP and VFR rejection), cache hits with cache enabled, and continuous dual-stream resume/playback with cache disabled. Hardware navigation requires a physical Windows GPU owner test before merge.
+
+
+## V02d-10 native engine source API
+
+`pixelscope_native_video_engine` is a C++17 static CMake library. `native_engine.hpp` exposes a PImpl source-level API without FFmpeg/D3D structs. The Win32 navigation executable is a host/diagnostic adapter and calls the same API for rendering and software tests. This is not yet a stable C ABI, DLL or Python binding.
+
+- Construct, call and destroy on one host/render thread. Every public method (except the destructor) rejects a foreign thread before accessing live state. The host owns a valid HWND and the message pump; attach after open for render mode and keep the window valid until close.
+- `open(options)` synchronously opens, validates and indexes the bounded prefix; state Ready. No demux or decode is performed on the host after open; the decoder worker owns the cursor. Future product integration should call synchronous open off the UI's event loop, on the chosen engine owner thread.
+- `seek(ordinal)` supersedes the old generation; tick commits only its exact complete set; state Seeking then Paused. `play()` resumes after the last committed ordinal (or starts at zero when ready or ended), and rejects while a seek is pending. `pause()` cancels work and preserves position. `stop()` cancels, resets the logical position to none and clears retained cache entries, but keeps the indexed sources and renderer available; it does not blank the last displayed texture.
+- `tick()` services one result or pacing deadline and returns a suggested wait interval in seconds; the host waits/pumps messages. It does not sleep internally, but GPU Present can synchronously block. `snapshot()` provides typed state, ordinal, pending target, counters and error. Programmer misuse throws logic/argument exceptions without changing operational state. Fatal media/renderer/worker errors raise runtime exceptions and enter Faulted; close before retry. Diagnostic JSON is returned as a string and preserves the last session after close; qualification flags are probe-only, not product guarantees.
+- `close()` is idempotent: invalidate generation, join worker, drain GPU, release renderer/cache/queue, clear/flush the context before reusing the HWND, release decoder/device. Reopening resets all live state and counters. In-flight decode cancellation is cooperative between decoder calls. No hard wall-clock guarantee for a blocked local I/O or driver call; no unsafe thread termination. Open remains synchronous and prefix-only, and resize, audio, Python, analysis and C ABI are outside this phase.
+
+Owner lifecycle test (same engine and same HWND, three cycles):
+```powershell
+.\run-navigation-probe.ps1 -Videos @($v,$v,$v,$v) -IndexSeconds 2 -Mode render -LifecycleCycles 3
+```
+Expected lifecycle_verified=true, lifecycle_cycles=3, failed_open_recovered=true, close_inflight_verified=true, stale_results=0; stop_max_ms and close_max_ms are measured, not hard gates. It exercises partial-open failure and recovery, wrong-thread and illegal-operation rejection, actual in-flight Stop and Close (deterministic decoder barrier), restart at zero, and reused HWND. CI tests the lifecycle in SW; the physical GPU owner test is required for swap-chain recreation. Re-run the existing automatic cache comparison, interactive controls and 60 s integrated Playback plus independent legacy N-stream benchmark before merging.
