@@ -138,7 +138,7 @@ class Decoder {
     bool hw_, flushing_ = false;
     int stream_ = -1;
 public:
-    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr) : hw_(hw) {
+    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr, int extra_hw_frames = 0) : hw_(hw) {
         require(packet_ && frame_, "packet/frame allocation");
         AVFormatContext* raw = nullptr;
         int result = avformat_open_input(&raw, path.c_str(), nullptr, nullptr);
@@ -202,6 +202,7 @@ public:
             codec_->hw_device_ctx = device;
             codec_->get_format = hardware_format;
             codec_->thread_count = 1; // Single hardware submission owner.
+            if (extra_hw_frames > 0) codec_->extra_hw_frames = extra_hw_frames;
         }
         av(avcodec_open2(codec_.get(), decoder, nullptr), "open decoder");
     }
