@@ -1,0 +1,314 @@
+name: Async N-stream native video probe (Windows x64)
+
+on:
+  push:
+    branches:
+      - video/v02d-async-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-video-async-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-probe:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and unpack locked FFmpeg SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/ffmpeg-probe" -VerifyPublisherChecksum
+          $version = & (Join-Path $sdk 'bin/ffmpeg.exe') -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg loader failed' }
+          $version | Write-Host
+          if (($version -join ' ') -match '(--enable-gpl|--enable-nonfree)') {
+            throw 'FFmpeg build enables GPL or nonfree configuration'
+          }
+          if (($version -join ' ') -notmatch 'n8\.1\.3-9-g29e619e767') {
+            throw 'FFmpeg version mismatch'
+          }
+          "PROBE_FFMPEG_ROOT=$sdk" >> $env:GITHUB_ENV
+      - name: Build MSVC Release x64 (static MSVC runtime)
+        shell: pwsh
+        run: |
+          cmake -S native/video_probe -B build/native-video-probe -G "Visual Studio 17 2022" -A x64 "-DFFMPEG_ROOT=$env:PROBE_FFMPEG_ROOT" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build build/native-video-probe --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'C++ build failed' }
+          ctest --test-dir build/native-video-probe -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest failed' }
+      - name: Stage probe-only portable artifact
+        shell: pwsh
+        run: |
+          $dist = (New-Item -ItemType Directory -Path build/native-video-artifact).FullName
+          $exe = Join-Path $dist 'pixelscope_video_probe.exe'
+          Copy-Item build/native-video-probe/Release/pixelscope_video_probe.exe $exe
+          $dual = Join-Path $dist 'pixelscope_dual_video_probe.exe'
+          Copy-Item build/native-video-probe/Release/pixelscope_dual_video_probe.exe $dual
+          $nstream = Join-Path $dist 'pixelscope_nstream_video_probe.exe'
+          Copy-Item build/native-video-probe/Release/pixelscope_nstream_video_probe.exe $nstream
+          foreach ($name in @('run-nstream-benchmark.ps1','NSTREAM.md','prepare-ffmpeg.ps1','probe-support.ps1','run-benchmark.ps1','run-dual-benchmark.ps1','generate-test-video.ps1','DUAL.md','ffmpeg-lock.json','README.md')) {
+            Copy-Item "native/video_probe/$name" $dist
+          }
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          [ordered]@{
+            sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            configuration = 'MSVC x64 Release /MT'
+            exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            async_baseline_sha = "a7f6a84909a4caa453eeb22d49a6db1f8f156201"
+            nstream_exe_sha256 = (Get-FileHash -LiteralPath $nstream -Algorithm SHA256).Hash
+            dual_baseline_sha = "2780a4912da46c7a6d9dd1960c52d892941000eb"
+            dual_exe_sha256 = (Get-FileHash -LiteralPath $dual -Algorithm SHA256).Hash
+            single_baseline_sha = "4c4a7f4e0f112778b3c4a160efd99e1640e726f7"
+            ffmpeg_sha256 = $lock.sha256
+          } | ConvertTo-Json | Set-Content (Join-Path $dist 'build-info.json') -Encoding UTF8
+      - name: Smoke-test staged EXE and benchmark wrapper (software decode only)
+        shell: pwsh
+        run: |
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          $archive = Join-Path "$env:RUNNER_TEMP/ffmpeg-probe" $lock.archive
+          $clip = Join-Path $env:RUNNER_TEMP 'probe-smoke-30.mp4'
+          # Re-time the existing public synthetic 24 fps fixture to 30 fps;
+          # stream copy avoids requiring GPL encoders or GPU hardware.
+          & (Join-Path $env:PROBE_FFMPEG_ROOT 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i tests/fixtures/video_v01/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $clip -Seconds 1 -Modes sw -FfmpegArchive $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged software decode failed' }
+          $reportFile = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          if ($reportFile.Count -ne 1) { throw 'Missing/duplicate smoke report' }
+          $report = Get-Content -LiteralPath $reportFile[0].FullName -Raw | ConvertFrom-Json
+          $metrics = $report.results[0].metrics
+          if ($metrics.mode -ne 'sw' -or $metrics.completed -ne $true -or $metrics.decoded -ne 30 -or $metrics.hw_d3d11_frames -ne 0) {
+            throw 'Unexpected software decode smoke result'
+          }
+          $report.results[0] | ConvertTo-Json -Depth 10 | Write-Host
+          if ($metrics.timer_kind -ne 'not_applicable') { throw 'Timer must not affect SW decode' }
+          # Exercise the same generator delivered to the owner without 4K load.
+          $generated = Join-Path $env:RUNNER_TEMP 'probe-generated-fhd.mp4'
+          & ./build/native-video-artifact/generate-test-video.ps1 -Output $generated -Resolution fhd -Seconds 2
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic generator smoke failed' }
+          Remove-Item -LiteralPath $reportFile[0].FullName
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 2 -Modes sw
+          if ($LASTEXITCODE -ne 0) { throw 'Generated clip decode smoke failed' }
+          $generatedReport = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          if ($generatedReport.Count -ne 1) { throw 'Missing generated clip smoke report' }
+          $genMetrics = (Get-Content -LiteralPath $generatedReport[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($genMetrics.decoded -ne 60 -or $genMetrics.completed -ne $true -or
+              $genMetrics.width -ne 1920 -or $genMetrics.height -ne 1080 -or
+              $genMetrics.late_dropped -ne 0 -or $genMetrics.late_dropped_before_wait -ne 0 -or
+              $genMetrics.late_dropped_after_wait -ne 0 -or $genMetrics.timer_kind -ne 'not_applicable') {
+            throw 'Unexpected generated clip smoke result'
+          }
+          Remove-Item -LiteralPath $generatedReport[0].FullName
+          # Known short clip: metadata rejection must produce JSON without GPU initialization.
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $generated -Seconds 60 -Modes play
+          if ($LASTEXITCODE -ne 2) { throw 'Short clip should be rejected' }
+          $rejected = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          if ($rejected.Count -ne 1) { throw 'Missing rejection report' }
+          $r = Get-Content $rejected[0].FullName -Raw | ConvertFrom-Json
+          if ($r.schema -ne 2 -or $r.results[0].metrics.completed -ne $false -or
+              'INSUFFICIENT_CLIP_DURATION' -notin $r.results[0].rejected_reasons) { throw 'Wrong rejection diagnostics' }
+          Remove-Item -LiteralPath $rejected[0].FullName
+          # Remove two source frames without re-timing the remaining timestamps.
+          $vfr = Join-Path $env:RUNNER_TEMP 'probe-vfr.mp4'
+          & (Join-Path $env:PROBE_FFMPEG_ROOT 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=2' -vf 'select=not(between(n\,10\,11))' -fps_mode vfr -c:v libopenh264 -pix_fmt yuv420p $vfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR fixture generation failed' }
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $vfr -Seconds 2 -Modes sw
+          if ($LASTEXITCODE -ne 2) { throw 'Strict CFR must reject the source gap' }
+          $rejected = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          $r = Get-Content $rejected[0].FullName -Raw | ConvertFrom-Json
+          if ($r.results[0].metrics.pts_violation_count -lt 1 -or $r.input.packet_timing.max_pts_interval_ms -lt 90) { throw 'Missing VFR diagnostics' }
+          Remove-Item -LiteralPath $rejected[0].FullName
+          & ./build/native-video-artifact/run-benchmark.ps1 -Video $vfr -Seconds 2 -Modes sw -AllowVfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR diagnostic decode failed' }
+          $accepted = @(Get-ChildItem build/native-video-artifact -Filter 'benchmark-*.json')
+          $r = Get-Content $accepted[0].FullName -Raw | ConvertFrom-Json
+          if ($r.results[0].metrics.decoded -ne 58 -or $r.results[0].metrics.max_pts_interval_ms -lt 90 -or
+              $r.results[0].metrics.playback_submission_target_met -ne $false) { throw 'Wrong VFR metrics' }
+          Remove-Item -LiteralPath $accepted[0].FullName
+          if (@(Get-ChildItem build/native-video-artifact/ffmpeg-cache -Directory -Filter 'sdk-*').Count -ne 0) { throw 'Leaked SDK folder' }
+          # Dual independent software contexts, distinct path/content, same CFR time grid.
+          $second = Join-Path $env:RUNNER_TEMP 'second-fhd.mp4'
+          & (Join-Path $env:PROBE_FFMPEG_ROOT 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i $generated -vf hflip -an -c:v libopenh264 -pix_fmt yuv420p $second
+          if ($LASTEXITCODE -ne 0) { throw 'Second fixture failed' }
+          & ./build/native-video-artifact/run-dual-benchmark.ps1 -VideoA $generated -VideoB $second -Seconds 2 -Modes sw
+          if ($LASTEXITCODE -ne 0) { throw 'Dual SW smoke failed' }
+          $dualReport = @(Get-ChildItem build/native-video-artifact -Filter 'dual-benchmark-*.json')
+          if ($dualReport.Count -ne 1) { throw 'Missing dual smoke report' }
+          $d = (Get-Content $dualReport[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($d.completed -ne $true -or $d.decoded_a -ne 60 -or $d.decoded_b -ne 60 -or $d.paired -ne 60 -or
+              $d.present_accepted -ne 0 -or $d.hw_d3d11_frames_a -ne 0 -or $d.hw_d3d11_frames_b -ne 0 -or
+              $d.dual_playback_submission_target_met -ne $false -or $d.max_normalized_pts_skew_ms -gt 1) { throw 'Wrong dual SW metrics' }
+          $d | ConvertTo-Json -Depth 10 | Write-Host
+          Remove-Item -LiteralPath $dualReport[0].FullName
+          & ./build/native-video-artifact/run-dual-benchmark.ps1 -VideoA $generated -VideoB $clip -Seconds 1 -Modes sw
+          if ($LASTEXITCODE -ne 2) { throw 'Mixed dimensions should reject' }
+          $dualReport = @(Get-ChildItem build/native-video-artifact -Filter 'dual-benchmark-*.json')
+          $d = (Get-Content $dualReport[0].FullName -Raw | ConvertFrom-Json).results[0]
+          if ('PAIR_DIMENSIONS_MISMATCH' -notin $d.rejected_reasons -or $d.completed -ne $false) { throw 'Missing mixed-size rejection' }
+          Remove-Item -LiteralPath $dualReport[0].FullName
+          & ./build/native-video-artifact/run-dual-benchmark.ps1 -VideoA $clip -VideoB $vfr -Seconds 1 -Modes sw
+          if ($LASTEXITCODE -ne 2) { throw 'VFR pair should reject' }
+          $dualReport = @(Get-ChildItem build/native-video-artifact -Filter 'dual-benchmark-*.json')
+          $d = (Get-Content $dualReport[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($d.completed -ne $false -or $d.input_b.pts_violation_count -lt 1 -or $d.paired -ge 30) { throw 'Missing VFR pair rejection' }
+          Remove-Item -LiteralPath $dualReport[0].FullName
+          if (@(Get-ChildItem build/native-video-artifact/ffmpeg-cache -Directory -Filter 'sdk-*').Count -ne 0) { throw 'Leaked dual SDK folder' }
+          # Check every supported stream count, with independently opened contexts.
+          $all = @($generated,$second,$generated,$second)
+          foreach ($n in 1..4) {
+            & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos $all[0..($n-1)] -Seconds 2 -Modes sw -QueueDepth 0
+            if ($LASTEXITCODE -ne 0) { throw "N-stream SW failed at $n" }
+            $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+            if ($files.Count -ne 1) { throw 'Missing N-stream report' }
+            $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+            if ($m.stream_count -ne $n -or $m.matched_sets -ne 60 -or $m.expected_sets -ne 60 -or
+                $m.present_applicable -ne $false -or $m.playback_target_applicable -ne $false -or
+                $m.present_accepted -ne 0 -or $m.completed -ne $true -or @($m.inputs).Count -ne $n -or
+                $m.decode_set_timing.count -ne 60 -or $m.max_normalized_pts_skew_ms -gt 1) { throw 'N-stream SW metrics incorrect' }
+            foreach ($entry in $m.inputs) {
+              if ($entry.decoded -ne 60 -or $entry.hw_d3d11_frames -ne 0) { throw 'Wrong input decode metrics' }
+            }
+            Remove-Item -LiteralPath $files[0].FullName
+          }
+          & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos @($generated,$clip,$generated) -Seconds 1 -Modes sw -QueueDepth 0
+          if ($LASTEXITCODE -ne 2) { throw 'N-stream mixed dimensions accepted' }
+          $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+          $result = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0]
+          if ('input1:NSTREAM_DIMENSIONS_MISMATCH' -notin $result.rejected_reasons) { throw 'Missing N-stream size diagnostic' }
+          Remove-Item -LiteralPath $files[0].FullName
+          & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos @($clip,$clip,$vfr) -Seconds 1 -Modes sw -QueueDepth 0
+          if ($LASTEXITCODE -ne 2) { throw 'N-stream VFR accepted' }
+          $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+          $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($m.completed -ne $false -or $m.inputs[2].pts_violation_count -lt 1 -or $m.matched_sets -ge 30) { throw 'Missing N-stream VFR diagnostic' }
+          Remove-Item -LiteralPath $files[0].FullName
+          if (@(Get-ChildItem build/native-video-artifact/ffmpeg-cache -Directory -Filter 'sdk-*').Count -ne 0) { throw 'Leaked N-stream SDK folder' }
+          # Async integration: actual FFmpeg frames retained across producer/consumer.
+          foreach ($n in 1..4) {
+            & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos $all[0..($n-1)] -Seconds 2 -Modes sw -QueueDepth 2
+            if ($LASTEXITCODE -ne 0) { throw 'Async SW decode failed' }
+            $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+            if ($files.Count -ne 1) { throw 'Async report count' }
+            $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+            if ($m.queue_depth -ne 2 -or $m.queue_peak_sets -ne 2 -or $m.produced_sets -ne 60 -or
+                $m.matched_sets -ne 60 -or $m.completed -ne $true -or $m.stream_count -ne $n -or
+                $m.decode_set_timing.count -ne 60 -or $m.present_accepted -ne 0 -or $m.max_normalized_pts_skew_ms -gt 1) {
+                throw 'Async set accounting failed'
+            }
+            foreach ($entry in $m.inputs) { if ($entry.decoded -ne 60) { throw 'Async input accounting failed' } }
+            Remove-Item -LiteralPath $files[0].FullName
+          }
+          foreach ($depth in @(1,3)) {
+            & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos $all -Seconds 1 -Modes sw -QueueDepth $depth
+            if ($LASTEXITCODE -ne 0) { throw 'Async depth test failed' }
+            $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+            $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+            if ($m.queue_peak_sets -ne $depth -or $m.produced_sets -ne 30 -or $m.matched_sets -ne 30) { throw 'Async depth/accounting failed' }
+            Remove-Item -LiteralPath $files[0].FullName
+          }
+          & ./build/native-video-artifact/run-nstream-benchmark.ps1 -Videos @($clip,$clip,$vfr) -Seconds 1 -Modes sw -QueueDepth 2
+          if ($LASTEXITCODE -ne 2) { throw 'Async VFR accepted' }
+          $files = @(Get-ChildItem build/native-video-artifact -Filter 'nstream-benchmark-*.json')
+          $m = (Get-Content $files[0].FullName -Raw | ConvertFrom-Json).results[0].metrics
+          if ($m.completed -ne $false -or $m.inputs[2].pts_violation_count -lt 1 -or
+              $m.produced_sets -ne 10 -or $m.matched_sets -ne 10 -or $m.queue_peak_sets -gt 2) { throw 'Async VFR propagation/accounting failed' }
+          Remove-Item -LiteralPath $files[0].FullName
+          if (@(Get-ChildItem build/native-video-artifact/ffmpeg-cache -Directory -Filter 'sdk-*').Count -ne 0) { throw 'Leaked async SDK folder' }
+          # No third-party binary rehosting: the user obtains the identical
+          # hash-checked archive from the upstream vendor when running the probe.
+          Remove-Item build/native-video-artifact/ffmpeg-cache -Recurse -Force
+          # The final test intentionally returned nonzero and its rejection was asserted.
+          # Avoid the Actions pwsh footer propagating that expected native status.
+          exit 0
+      - name: Upload owner-test artifact (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelscope-video-async-probe-windows-x64-${{ github.sha }}
+          path: build/native-video-artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Dedicated direct-file distribution; never merge into source branches.
+  publish-owner-files:
+    needs: build-probe
+    if: github.repository == 'delphykmc/pixelscope' && github.ref == 'refs/heads/video/v02d-async-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: artifacts/native-video-nstream-probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: pixelscope-video-async-probe-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/owner-probe
+      - name: Verify provenance and publish direct files
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_ref=refs/heads/video/v02d-async-probe
+          destination_ref=refs/heads/artifacts/native-video-nstream-probe
+          [[ "$(git symbolic-ref HEAD)" == "$destination_ref" ]]
+          [[ "$(git ls-remote --exit-code origin "$source_ref" | cut -f1)" == "$GITHUB_SHA" ]] || exit 0
+          python - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          src = Path(os.environ["RUNNER_TEMP"]) / "owner-probe"
+          exes = {"pixelscope_video_probe.exe": "exe_sha256",
+                  "pixelscope_dual_video_probe.exe": "dual_exe_sha256",
+                  "pixelscope_nstream_video_probe.exe": "nstream_exe_sha256"}
+          allowed = set(exes) | {"prepare-ffmpeg.ps1", "probe-support.ps1", "run-benchmark.ps1",
+              "run-dual-benchmark.ps1", "run-nstream-benchmark.ps1", "generate-test-video.ps1",
+              "README.md", "DUAL.md", "NSTREAM.md", "ffmpeg-lock.json", "build-info.json"}
+          if {p.name for p in src.iterdir()} != allowed:
+              raise SystemExit("Unexpected artifact contents")
+          if any(not (src/n).is_file() or (src/n).is_symlink() for n in allowed):
+              raise SystemExit("Unexpected artifact entry type")
+          info = json.loads((src/"build-info.json").read_text(encoding="utf-8-sig"))
+          lock = json.loads((src/"ffmpeg-lock.json").read_text(encoding="utf-8-sig"))
+          if (info["sha"] != os.environ["GITHUB_SHA"]
+              or str(info["run_id"]) != os.environ["GITHUB_RUN_ID"]
+              or str(info["run_attempt"]) != os.environ["GITHUB_RUN_ATTEMPT"]
+              or info["configuration"] != "MSVC x64 Release /MT"
+              or info["ffmpeg_sha256"].lower() != lock["sha256"].lower()
+              or info["async_baseline_sha"] != "a7f6a84909a4caa453eeb22d49a6db1f8f156201"
+              or info["dual_baseline_sha"] != "2780a4912da46c7a6d9dd1960c52d892941000eb"):
+              raise SystemExit("Provenance mismatch")
+          def sha(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+          for name, key in exes.items():
+              p = src/name
+              if p.read_bytes()[:2] != b"MZ" or sha(p) != info[key].lower():
+                  raise SystemExit("EXE verification failed")
+          if sum((src/n).stat().st_size for n in allowed) > 10*1024*1024:
+              raise SystemExit("Unexpected package size")
+          for n in allowed:
+              shutil.copyfile(src/n, n)
+          Path(".gitattributes").write_text("* -text\n*.exe binary\n", encoding="utf-8")
+          Path(".gitignore").write_text("ffmpeg-cache/\n*-benchmark-*.json\nbenchmark-*.json\n*.mp4\n*.mkv\n*.mov\n*.avi\n", encoding="utf-8")
+          Path("SHA256SUMS").write_text("".join(f"{sha(src/n)}  {n}\n" for n in sorted(allowed)), encoding="utf-8")
+          PYTHON
+          git rm --ignore-unmatch -- pixelscope-video-dual-probe-latest.zip
+          git add -- .gitattributes .gitignore SHA256SUMS *.exe *.ps1 README.md DUAL.md NSTREAM.md ffmpeg-lock.json build-info.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then exit 0; fi
+          [[ "$(git ls-remote --exit-code origin "$source_ref" | cut -f1)" == "$GITHUB_SHA" ]] || exit 0
+          git commit -m "Publish verified async N-stream probe ${GITHUB_SHA}" -m "Co-authored-by: ChatGPT <noreply@openai.com>"
+          git push origin "HEAD:$destination_ref"
