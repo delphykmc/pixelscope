@@ -383,4 +383,3 @@ release or source integration branch.
   Keep stack drafts unmerged pending owner qualification and later final
   cumulative integration. Random seek/startup indexing optimization,
   stable C ABI/Python binding, resize and source-change policy remain open.
-
