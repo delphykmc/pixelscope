@@ -134,4 +134,3 @@ public:
         hr(result,"nstream present");
     }
 };
-
