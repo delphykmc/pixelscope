@@ -7,14 +7,15 @@ param(
     [switch]$Preview,
     [switch]$Interactive,
     [switch]$Playback,
-    [ValidateRange(0,128)][int]$CacheMiB=128
+    [ValidateRange(0,128)][int]$CacheMiB=128,
+    [ValidateRange(0,10)][int]$LifecycleCycles=0
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'probe-support.ps1')
 $sdk=$null; $lease=$null; $build=$null; $lock=$null; $metrics=$null
 $paths=@(); $inputs=@(); $reasons=@(); $exitCode=2; $stage='input_validation'
 try {
-    if ($Interactive -and $Playback) { throw 'Choose Interactive or Playback.' }
+    if (($Interactive -and $Playback) -or ($LifecycleCycles -gt 0 -and ($Interactive -or $Playback))) { throw 'Choose Interactive, Playback, or LifecycleCycles.' }
     if ($Interactive -and $Mode -ne 'render') { throw 'Interactive mode requires render.' }
     foreach ($video in $Videos) {
         $path=(Resolve-Path -LiteralPath $video).Path
@@ -49,19 +50,21 @@ try {
     if ($reasons.Count -eq 0) {
         $stage='navigation'
         $output=if ($Preview) {'preview'} else {'native'}
-        $action=if ($Interactive) {'interactive'} elseif ($Playback) {'play'} else {'auto'}
+        $action=if ($Interactive) {'interactive'} elseif ($Playback) {'play'} elseif ($LifecycleCycles -gt 0) {'lifecycle'} else {'auto'}
         Write-Host "Indexing $($paths.Count) stream(s), first $IndexSeconds seconds; then $action navigation..."
         if ($Interactive) { Write-Host 'Space: pause/resume; Left/Right: frame step; PgUp/PgDn: 30 frames; Home/End; Esc: exit.' }
         $stdout=Join-Path (Split-Path -Parent $sdk) 'navigation-out.txt'
         $stderr=Join-Path (Split-Path -Parent $sdk) 'navigation-err.txt'
-        $argsForProbe=@($Mode,"$IndexSeconds",$output,$action,"--cache-mib=$CacheMiB") + @($paths | ForEach-Object {'"'+$_+'"'})
+        $argsForProbe=@($Mode,"$IndexSeconds",$output,$action,"--cache-mib=$CacheMiB")
+        if ($LifecycleCycles -gt 0) { $argsForProbe += "--cycles=$LifecycleCycles" }
+        $argsForProbe += @($paths | ForEach-Object {'"'+$_+'"'})
         $p=Start-Process -FilePath $probe -ArgumentList $argsForProbe -WorkingDirectory $bin -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $exitCode=$p.ExitCode
         try { $metrics=Get-Content -LiteralPath $stdout -Raw | ConvertFrom-Json } catch { $metrics=$null }
         if ($null -ne $metrics) {
             $reasons=@($metrics.rejected_reasons | Where-Object { $_ })
             foreach ($in in @($metrics.inputs)) { foreach ($reason in @($in.rejected_reasons | Where-Object { $_ })) { $reasons += "input$($in.index):$reason" } }
-            if ($metrics.completed -ne $true -or $metrics.stream_count -ne $paths.Count -or $metrics.mode -ne $Mode -or $metrics.cache_budget_mib -ne $CacheMiB -or $metrics.interactive -ne [bool]$Interactive -or $metrics.playback -ne [bool]$Playback -or ($Playback -and $metrics.play_completed -ne $true)) {
+            if ($metrics.completed -ne $true -or $metrics.stream_count -ne $paths.Count -or $metrics.mode -ne $Mode -or $metrics.cache_budget_mib -ne $CacheMiB -or $metrics.interactive -ne [bool]$Interactive -or $metrics.playback -ne [bool]$Playback -or ($Playback -and $metrics.play_completed -ne $true) -or $metrics.lifecycle -ne ($LifecycleCycles -gt 0) -or ($LifecycleCycles -gt 0 -and ($metrics.lifecycle_verified -ne $true -or $metrics.lifecycle_cycles -ne $LifecycleCycles))) {
                 if ($reasons.Count -eq 0) { $reasons+= 'NATIVE_PROCESS_FAILED_OR_INCOMPLETE' }
                 $exitCode=2
             }
@@ -81,6 +84,7 @@ $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $PSScri
 Write-Host ("completed={0}; indexed={1}; index_ms={2}; accepted={3}; stale={4}; seek_p50_ms={5}; p95_ms={6}; p99_ms={7}" -f $metrics.completed,$metrics.indexed_sets,$metrics.index_ms,$metrics.accepted,$metrics.stale_results,$metrics.seek_latency_p50_ms,$metrics.seek_latency_p95_ms,$metrics.seek_latency_p99_ms)
 if ($metrics.completed -eq $true) {
     Write-Host ("cache_hits={0}; cache_peak_bytes={1}; queue_peak={2}; forward_p95_ms={3}; backward_p95_ms={4}; jump_p95_ms={5}" -f $metrics.cache_hits,$metrics.cache_peak_bytes,$metrics.queue_peak_sets,$metrics.forward_step.p95_ms,$metrics.backward_step.p95_ms,$metrics.jump.p95_ms)
+    if ($LifecycleCycles -gt 0) { Write-Host ("lifecycle_verified={0}; cycles={1}; failed_open_recovered={2}; close_inflight_verified={3}; stop_max_ms={4}; close_max_ms={5}" -f $metrics.lifecycle_verified,$metrics.lifecycle_cycles,$metrics.failed_open_recovered,$metrics.close_inflight_verified,$metrics.lifecycle_stop_max_ms,$metrics.lifecycle_close_max_ms) }
     if ($Playback) { Write-Host ("play_sets={0}; play_present_fps={1}; play_dropped={2}; playback_target_met={3}" -f $metrics.play_sets,$metrics.play_present_fps,$metrics.play_dropped,$metrics.playback_target_met) }
 }
 foreach ($reason in $reasons) { Write-Host "  Rejected: $reason" }

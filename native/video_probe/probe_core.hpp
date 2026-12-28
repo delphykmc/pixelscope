@@ -91,43 +91,43 @@ struct Diagnostics {
         }
         last = pts; ++samples;
     }
-    static void string(const std::string& value) {
-        std::cout << '"';
+    static void string(const std::string& value, std::ostream& out=std::cout) {
+        out << '"';
         for (unsigned char c : value) {
-            if (c == '"' || c == 92) std::cout << char(92) << static_cast<char>(c);
-            else if (c >= 32 && c < 127) std::cout << static_cast<char>(c);
-            else std::cout << '?';
+            if (c == '"' || c == 92) out << char(92) << static_cast<char>(c);
+            else if (c >= 32 && c < 127) out << static_cast<char>(c);
+            else out << '?';
         }
-        std::cout << '"';
+        out << '"';
     }
-    void fields() const {
-        std::cout << ",\n  \"codec\": "; string(codec);
-        std::cout << ",\n  \"pix_fmt\": "; string(pix_fmt);
-        std::cout << ",\n  \"color_transfer\": "; string(transfer);
-        std::cout << ",\n  \"color_primaries\": "; string(primaries);
-        std::cout << ",\n  \"color_space\": "; string(matrix);
-        std::cout << ",\n  \"source_duration_s\": ";
-        if (duration_s > 0) std::cout << duration_s; else std::cout << "null";
-        std::cout << ",\n  \"rotation_deg\": ";
-        if (rotation_known) std::cout << rotation; else std::cout << "null";
-        std::cout << ",\n  \"allow_vfr\": " << allow_vfr
+    void fields(std::ostream& out=std::cout) const {
+        out << ",\n  \"codec\": "; string(codec,out);
+        out << ",\n  \"pix_fmt\": "; string(pix_fmt,out);
+        out << ",\n  \"color_transfer\": "; string(transfer,out);
+        out << ",\n  \"color_primaries\": "; string(primaries,out);
+        out << ",\n  \"color_space\": "; string(matrix,out);
+        out << ",\n  \"source_duration_s\": ";
+        if (duration_s > 0) out << duration_s; else out << "null";
+        out << ",\n  \"rotation_deg\": ";
+        if (rotation_known) out << rotation; else out << "null";
+        out << ",\n  \"allow_vfr\": " << allow_vfr
                   << ",\n  \"pts_sample_count\": " << samples
                   << ",\n  \"min_pts_interval_ms\": ";
-        if (samples > 1) std::cout << min_gap * 1000; else std::cout << "null";
-        std::cout << ",\n  \"max_pts_interval_ms\": ";
-        if (samples > 1) std::cout << max_gap * 1000; else std::cout << "null";
-        std::cout << ",\n  \"pts_violation_count\": " << violation_count
+        if (samples > 1) out << min_gap * 1000; else out << "null";
+        out << ",\n  \"max_pts_interval_ms\": ";
+        if (samples > 1) out << max_gap * 1000; else out << "null";
+        out << ",\n  \"pts_violation_count\": " << violation_count
                   << ",\n  \"violation_frame_indices\": [";
         for (size_t i = 0; i < violations.size(); ++i) {
-            if (i) std::cout << ',';
-            std::cout << violations[i];
+            if (i) out << ',';
+            out << violations[i];
         }
-        std::cout << "],\n  \"rejected_reasons\": [";
+        out << "],\n  \"rejected_reasons\": [";
         for (size_t i = 0; i < reasons.size(); ++i) {
-            if (i) std::cout << ',';
-            string(reasons[i]);
+            if (i) out << ',';
+            string(reasons[i],out);
         }
-        std::cout << ']';
+        out << ']';
     }
 };
 class Decoder {

@@ -27,7 +27,7 @@ public:
         ++generation_;next_=first;last_=last;active_=true;failed_=false;results_.clear();
         changed_.notify_all();return generation_;
     }
-    void cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;results_.clear();changed_.notify_all();}
+    uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;results_.clear();changed_.notify_all();return generation_;}
     void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;results_.clear();changed_.notify_all();}
     bool current(uint64_t g)const{std::lock_guard<std::mutex> lock(mutex_);return !stopped_&&g==generation_;}
     std::optional<NavRequest> take(){
@@ -88,6 +88,7 @@ public:
         }
         entries_.push_back({ordinal,bytes,std::move(value)});bytes_+=bytes;peak_=std::max(peak_,bytes_);
     }
+    void clear(){std::lock_guard<std::mutex> lock(mutex_);entries_.clear();bytes_=0;}
     uint64_t peak_bytes()const{std::lock_guard<std::mutex> lock(mutex_);return peak_;}
     uint64_t evictions()const{std::lock_guard<std::mutex> lock(mutex_);return evictions_;}
 };

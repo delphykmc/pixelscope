@@ -1,0 +1,19 @@
+#pragma once
+#include "native_engine.hpp"
+namespace pixelscope::video {
+// Probe-only hooks. Not a product API/ABI contract; the regular public API
+// has no way to park a decoder or override the playback range.
+struct ProbeAccess {
+    static void configure(NativeEngine&,bool interactive,bool playback);
+    static void cancel_test_arm(NativeEngine&);
+    static bool cancel_test_held(const NativeEngine&);
+    static void cancel_test_finish(NativeEngine&);
+    static void play_range(NativeEngine&,std::size_t first,std::size_t last);
+    static void reset_play_metrics(NativeEngine&);
+    static void mark_resume(NativeEngine&,bool);
+    static void evaluate_playback(NativeEngine&);
+    static void mark_lifecycle(NativeEngine&,unsigned cycles,unsigned rejected,bool recovered,bool close_inflight,double stop_ms,double close_ms);
+    static void complete(NativeEngine&);
+    static void record_error(NativeEngine&,const std::string&);
+};
+}

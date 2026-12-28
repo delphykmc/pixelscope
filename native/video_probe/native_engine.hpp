@@ -1,0 +1,55 @@
+#pragma once
+#include "engine_state.hpp"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pixelscope::video {
+enum class DecodeMode { software, hardware, render };
+struct EngineOptions {
+    std::vector<std::wstring> inputs;
+    DecodeMode mode=DecodeMode::render;
+    int index_seconds=10;
+    unsigned cache_mib=128;
+    bool preview=false;
+};
+struct EngineSnapshot {
+    EngineState state=EngineState::closed;
+    std::optional<std::size_t> position;
+    std::optional<std::size_t> target;
+    std::size_t indexed_sets=0;
+    unsigned width=0,height=0;
+    double fps=0;
+    std::uint64_t generation=0,accepted=0,play_accepted=0,play_dropped=0;
+    std::string error;
+    bool renderer_attached=false;
+};
+struct ProbeAccess;
+// C++17 source-level API, Windows only. Construct, call and destroy on one
+// host/render thread. Open/index is synchronous; decoder requests run on the
+// single worker. The caller owns the HWND and its message pump. Close joins
+// worker before releasing renderer/decoder resources.
+class NativeEngine {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    friend struct ProbeAccess;
+public:
+    NativeEngine();
+    ~NativeEngine() noexcept;
+    NativeEngine(const NativeEngine&)=delete;
+    NativeEngine& operator=(const NativeEngine&)=delete;
+    NativeEngine(NativeEngine&&)=delete;
+    NativeEngine& operator=(NativeEngine&&)=delete;
+    void open(const EngineOptions&);
+    void attach_renderer(void* hwnd); // borrowed HWND, valid until close()
+    void seek(std::size_t ordinal);   // latest request wins; results via tick()
+    void play();                      // resumes after last committed frame; restart at end
+    void pause();                     // cancels outstanding work, preserves position
+    void stop();                      // resets logical position and cache; keeps open index
+    void close();                     // idempotent; releases all owned resources
+    double tick();                    // service one result; suggested wait seconds [0,.01]
+    EngineSnapshot snapshot() const;
+    std::string diagnostics_json() const; // no stdout side effects
+};
+}

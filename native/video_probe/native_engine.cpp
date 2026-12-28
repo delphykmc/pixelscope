@@ -1,0 +1,499 @@
+#include "native_engine.hpp"
+#include "native_engine_probe_access.hpp"
+#include "nstream_renderer.hpp"
+#include "session_state.hpp"
+#include <d3d11_4.h>
+#include <thread>
+#include <atomic>
+#include <optional>
+#include <limits>
+#include <sstream>
+#include <exception>
+#include <utility>
+
+namespace pixelscope::video {
+namespace {
+using FrameRef=std::unique_ptr<AVFrame,FrameDelete>;
+struct NavInput {
+    Diagnostics diag;
+    probe::FrameIndex index;
+    std::vector<uint64_t> luma;
+};
+struct FrameSet {
+    std::vector<FrameRef> frames;
+    uint64_t bytes=0;
+};
+struct NavResult {
+    probe::NavRequest request;
+    std::shared_ptr<const FrameSet> set;
+    bool cache_hit=false;
+    std::string error;
+    int input=-1;
+    uint64_t decoded=0;
+    double service_ms=0;
+};
+struct NavReport {
+    std::vector<NavInput> inputs;
+    std::vector<double> latency,forward,backward,jump,cached,uncached;
+    bool playback=false,play_complete=false,play_target=false,resume_verified=false;
+    unsigned lifecycle_cycles=0,lifecycle_rejections=0;
+    bool lifecycle=false,lifecycle_verified=false,failed_open_recovered=false,close_inflight_verified=false;
+    double lifecycle_stop_max_ms=0,lifecycle_close_max_ms=0;
+    unsigned cache_mib=128,queue_depth=2;
+    uint64_t cache_hits=0,cache_peak_bytes=0,cache_evictions=0,queue_peak=0,queue_full_waits=0;
+    uint64_t play_sets=0,play_accepted=0,play_presented=0,play_dropped=0,play_empty_waits=0;
+    double play_wall=0,play_prefill_ms=0;
+    std::vector<size_t> accepted_ordinals;
+    std::string mode="unknown",stage="arguments",error;
+    bool completed=false,interactive=false,preview=false;
+    int requested_seconds=10,active_input=-1;
+    size_t indexed=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
+    uint64_t decode_work=0;
+    bool inflight_cancel_verified=false;
+    double index_ms=0;
+    std::string json() const {
+        std::ostringstream out;
+        auto sorted=latency;std::sort(sorted.begin(),sorted.end());
+        auto q=[&](double p){return sorted.empty()?0.0:sorted[static_cast<size_t>(std::ceil(p*sorted.size()))-1];};
+        out<<std::boolalpha<<std::fixed<<std::setprecision(4)<<"{\"schema\":1,\"mode\":";Diagnostics::string(mode,out);
+        out<<",\"stage\":";Diagnostics::string(stage,out);
+        auto timing=[&](const char* name,const std::vector<double>& values){
+            auto a=values;std::sort(a.begin(),a.end());
+            auto at=[&](double p){return a.empty()?0.0:a[static_cast<size_t>(std::ceil(p*a.size()))-1];};
+            out<<",\"" << name << "\":{\"count\":"<<a.size()<<",\"p50_ms\":"<<at(.5)<<",\"p95_ms\":"<<at(.95)<<",\"p99_ms\":"<<at(.99)<<",\"max_ms\":"<<at(1)<<'}';
+        };
+        timing("forward_step",forward);timing("backward_step",backward);timing("jump",jump);
+        timing("cache_hit_latency",cached);timing("cache_miss_latency",uncached);
+        out<<",\"playback\":"<<playback<<",\"play_completed\":"<<play_complete
+                 <<",\"playback_target_applicable\":"<<(playback&&mode=="render"&&!preview&&requested_seconds>=60&&!inputs.empty()&&inputs[0].diag.width==3840&&inputs[0].diag.height==2160)
+                 <<",\"playback_target_met\":"<<play_target<<",\"cache_budget_mib\":"<<cache_mib
+                 <<",\"cache_hits\":"<<cache_hits<<",\"cache_peak_bytes\":"<<cache_peak_bytes
+                 <<",\"cache_evictions\":"<<cache_evictions<<",\"queue_depth\":"<<queue_depth
+                 <<",\"queue_peak_sets\":"<<queue_peak<<",\"producer_full_waits\":"<<queue_full_waits
+                 <<",\"resume_verified\":"<<resume_verified<<",\"play_sets\":"<<play_sets<<",\"play_accepted\":"<<play_accepted<<",\"play_presented\":"<<play_presented
+                 <<",\"play_dropped\":"<<play_dropped<<",\"play_empty_waits\":"<<play_empty_waits
+                 <<",\"play_wall_s\":"<<play_wall<<",\"play_present_fps\":"<<(play_wall>0?play_presented/play_wall:0)
+                 <<",\"play_prefill_ms\":"<<play_prefill_ms;
+        out<<",\"lifecycle\":"<<lifecycle<<",\"lifecycle_verified\":"<<lifecycle_verified
+                 <<",\"lifecycle_cycles\":"<<lifecycle_cycles<<",\"lifecycle_rejections\":"<<lifecycle_rejections
+                 <<",\"failed_open_recovered\":"<<failed_open_recovered<<",\"close_inflight_verified\":"<<close_inflight_verified
+                 <<",\"lifecycle_stop_max_ms\":"<<lifecycle_stop_max_ms<<",\"lifecycle_close_max_ms\":"<<lifecycle_close_max_ms
+                 <<",\"completed\":"<<completed<<",\"interactive\":"<<interactive<<",\"preview\":"<<preview
+                 <<",\"stream_count\":"<<inputs.size()<<",\"index_seconds\":"<<requested_seconds<<",\"indexed_sets\":"<<indexed
+                 <<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
+                 <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
+                 <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
+                 <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
+                 <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
+                 <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
+                 <<",\"active_input_index\":"<<active_input<<",\"rejected_reasons\":[";
+        if(!error.empty())Diagnostics::string(error,out);
+        out<<"],\"accepted_ordinals\":[";
+        for(size_t i=0;i<accepted_ordinals.size();++i){if(i)out<<',';out<<accepted_ordinals[i];}
+        out<<"],\"inputs\":[";
+        for(size_t i=0;i<inputs.size();++i){
+            if(i)out<<',';const auto& in=inputs[i];
+            out<<"{\"index\":"<<i<<",\"indexed_frames\":"<<in.index.size()<<",\"width\":"<<in.diag.width<<",\"height\":"<<in.diag.height;
+            out<<",\"nominal_fps\":"<<(std::isfinite(in.diag.fps)?in.diag.fps:0);
+            in.diag.fields(out);out<<'}';
+        }
+        out<<"]}\n";return out.str();
+    }
+};
+static int64_t checked_pts(AVFrame* f,const Diagnostics& d){
+    require(f,"NAV_EARLY_EOF");require(f->width==d.width&&f->height==d.height,"NAV_SIZE_CHANGED");
+    require(!(f->flags&AV_FRAME_FLAG_INTERLACED),"NAV_INTERLACED");
+    require(f->best_effort_timestamp!=AV_NOPTS_VALUE,"NAV_MISSING_PTS");
+    return f->best_effort_timestamp;
+}
+// SW fixture proof of visible 8-bit luma identity only; no GPU readback.
+static uint64_t luma_hash(AVFrame* f){
+    require(f->format==AV_PIX_FMT_YUV420P&&f->data[0]&&
+            std::abs(static_cast<int64_t>(f->linesize[0]))>=f->width,"NAV_SW_LUMA_UNSUPPORTED");
+    uint64_t h=14695981039346656037ull;
+    for(int y=0;y<f->height;++y){
+        const auto* row=f->data[0]+static_cast<ptrdiff_t>(y)*f->linesize[0];
+        for(int x=0;x<f->width;++x){h^=row[x];h*=1099511628211ull;}
+    }
+    return h;
+}
+static uint64_t frame_bytes(AVFrame* f,bool hw){
+    if(hw){
+        auto* tex=reinterpret_cast<ID3D11Texture2D*>(f->data[0]);require(tex,"NAV_CACHE_TEXTURE");
+        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+        const uint64_t pixels=uint64_t(d.Width)*d.Height;
+        if(d.Format==DXGI_FORMAT_NV12)return (pixels*3+1)/2;
+        if(d.Format==DXGI_FORMAT_P010)return pixels*3;
+        return 0; // do not cache unknown surface formats
+    }
+    uint64_t bytes=0;
+    for(int i=0;i<3;++i)bytes+=uint64_t(std::abs(int64_t(f->linesize[i])))*(i?(f->height+1)/2:f->height);
+    return bytes;
+}
+
+} // namespace
+
+struct NativeEngine::Impl {
+    const std::thread::id owner=std::this_thread::get_id();
+    EngineStateMachine state;
+    NavReport r;
+    bool diag_interactive=false,diag_playback=false;
+    bool hw=false,render=false,pending=false,clock_started=false;
+    size_t desired=0,range_end=0,play_start=0;
+    uint64_t generation=0;
+    Time issued=Clock::now(),epoch=issued;
+    double first_time_base=0,period=0;
+    std::vector<std::unique_ptr<Decoder>> dec;
+    std::unique_ptr<NRenderer> renderer;
+    std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
+    std::unique_ptr<probe::FrameCache<FrameSet>> cache;
+    std::vector<std::optional<size_t>> position;
+    std::atomic<bool> hold_after_decode{false},worker_failed{false};
+    std::atomic<uint64_t> held_generation{0};
+    std::thread worker;
+    void check_owner()const{
+        if(std::this_thread::get_id()!=owner)throw std::logic_error("ENGINE_WRONG_THREAD");
+    }
+    void require_render_ready()const{
+        state.require_operational();
+        if(render&&!renderer)throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
+    }
+    static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
+    void collect_stats(){
+        if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
+        if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
+    }
+    void finish_clock(){
+        if(clock_started){r.play_wall+=seconds(epoch);clock_started=false;}
+    }
+    void cancel_work(){
+        finish_clock();
+        if(mailbox)generation=mailbox->cancel();
+        pending=false;desired=state.position().value_or(0);
+        hold_after_decode.store(false);
+    }
+    void mark_fault(const std::string& reason){
+        r.error=reason;r.completed=false;cancel_work();state.fault();
+    }
+    // Always release resources, even if GPU drain reports device failure.
+    void release(){
+        finish_clock();
+        if(mailbox)mailbox->stop();
+        hold_after_decode.store(false);
+        if(worker.joinable())worker.join();
+        collect_stats();
+        std::exception_ptr error;
+        if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
+        renderer.reset();cache.reset();mailbox.reset();
+        // Flip-model swap-chain destruction may be deferred by the immediate
+        // context. Clear/flush after releasing views/chain, before reopening
+        // the same borrowed HWND with a new device.
+        if(hw&&!dec.empty()){
+            auto* gpu=dec.front()->gpu();
+            ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
+        }
+        dec.clear();position.clear();
+        pending=false;state.close();
+        if(error)std::rethrow_exception(error);
+    }
+    void open_resources(const EngineOptions& opts){
+        const auto& paths=opts.inputs;
+        r=NavReport{};r.interactive=diag_interactive;r.playback=diag_playback;
+        r.requested_seconds=opts.index_seconds;r.cache_mib=opts.cache_mib;r.preview=opts.preview;
+        hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
+        r.mode=render?"render":hw?"hw":"sw";r.stage="open";
+        require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
+        require(opts.index_seconds>=1&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
+        require(opts.cache_mib<=128,"NAV_CACHE_BUDGET");
+        require(!r.interactive||render,"NAV_INTERACTIVE_REQUIRES_RENDER");
+        pending=false;clock_started=false;generation=0;desired=range_end=play_start=0;
+        hold_after_decode.store(false);held_generation.store(0);worker_failed.store(false);
+        r.inputs.resize(paths.size());
+        std::vector<double> rates;
+        r.stage="open";
+        for(size_t i=0;i<paths.size();++i){
+            r.active_input=static_cast<int>(i);
+            auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
+            dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
+                hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0));
+            rates.push_back(r.inputs[i].diag.fps);
+        }
+        r.active_input=-1;r.stage="index";
+        const auto& first=r.inputs.front().diag;
+        for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
+        probe::NStreamTimeline timeline(rates);
+        const auto expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
+        require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
+        const auto begin=Clock::now();
+        std::vector<double> normalized(paths.size());
+        while(r.indexed<expected){
+            for(size_t i=0;i<paths.size();++i){
+                r.active_input=static_cast<int>(i);
+                auto* frame=dec[i]->next();auto& in=r.inputs[i];
+                const auto pts=checked_pts(frame,in.diag);
+                normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
+                in.diag.observe(normalized[i]);in.index.append(pts);
+                if(!hw)in.luma.push_back(luma_hash(frame));
+            }
+            timeline.accept(normalized);++r.indexed;
+        }
+        require(timeline.covered(r.requested_seconds),"NAV_INDEX_INCOMPLETE");
+        if(hw)drain_gpu(dec.front()->gpu());
+        r.index_ms=seconds(begin)*1000;r.active_input=-1;
+        if(hw){
+            for(auto& d:dec)require(d->gpu()==dec.front()->gpu(),"NAV_DEVICE_MISMATCH");
+            ComPtr<ID3D11Multithread> mt;
+            hr(dec.front()->gpu()->device_context->QueryInterface(IID_PPV_ARGS(&mt)),"NAV multithread");
+            mt->SetMultithreadProtected(TRUE);require(mt->GetMultithreadProtected()!=FALSE,"NAV_MULTITHREAD_PROTECTION");
+        }
+
+        first_time_base=av_q2d(dec.front()->stream()->time_base);
+        period=1.0/r.inputs.front().diag.fps;
+        mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
+        cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
+        position.resize(paths.size());
+        worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
+        state.opened();r.stage="ready";
+    }
+    void worker_loop(){
+        while(auto request=mailbox->take()){
+            NavResult result;result.request=*request;const auto started=Clock::now();
+            bool cancelled=false;
+            try{
+                const auto target=request->ordinal;
+                require(target<r.indexed,"NAV_OUT_OF_RANGE");
+                // Cache contains only previously accepted complete, immutable sets.
+                if(!hold_after_decode.load())result.set=cache->get(target);
+                result.cache_hit=bool(result.set);
+                if(result.cache_hit){
+                    if(!hw)for(size_t i=0;i<dec.size();++i)
+                        require(luma_hash(result.set->frames[i].get())==r.inputs[i].luma.at(target),"NAV_CACHE_LUMA_MISMATCH");
+                }else{
+                auto set=std::make_shared<FrameSet>();bool cacheable=true;
+                for(size_t i=0;i<dec.size();++i){
+                    result.input=static_cast<int>(i);
+                    if(!mailbox->current(request->generation)){cancelled=true;break;}
+                    const auto& in=r.inputs[i];
+                    const auto wanted=in.index.at(target);
+                    std::optional<size_t> previous;
+                    if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
+                    else dec[i]->seek_to_pts(wanted);
+                    // At most the verified prefix plus bounded pre-roll. No
+                    // approximate substitution or "nearest" frame acceptance.
+                    for(size_t work=0;;++work){
+                        if(!mailbox->current(request->generation)){cancelled=true;break;}
+                        require(work<r.indexed+18000,"NAV_SEEK_WORK_LIMIT");
+                        auto* f=dec[i]->next();const auto pts=checked_pts(f,in.diag);++result.decoded;
+                        if(hold_after_decode.load()){
+                            held_generation.store(request->generation);
+                            while(hold_after_decode.load()&&mailbox->current(request->generation))Sleep(1);
+                            if(!mailbox->current(request->generation)){cancelled=true;break;}
+                        }
+                        if(pts<in.index.at(0)){require(!previous,"NAV_SEEK_REWIND");continue;}
+                        const auto ordinal=in.index.find(pts);
+                        require(ordinal.has_value()&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
+                        require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
+                        previous=ordinal;
+                        if(*ordinal!=target)continue;
+                        if(!hw)require(luma_hash(f)==in.luma.at(target),"NAV_SW_LUMA_MISMATCH");
+                        FrameRef ref(av_frame_clone(f));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
+                        const auto bytes=frame_bytes(f,hw);
+                        if(!bytes)cacheable=false;else set->bytes+=bytes;
+                        set->frames.push_back(std::move(ref));position[i]=target;break;
+                    }
+                    if(cancelled)break;
+                }
+                if(!cacheable)set->bytes=0;
+                if(!cancelled)result.set=std::move(set);
+                }
+            }catch(const std::exception& e){result.error=e.what();}
+            catch(...){result.error="NAV_UNKNOWN_WORKER_ERROR";}
+            if(cancelled||!result.error.empty())for(auto& p:position)p.reset();
+            if(cancelled){mailbox->abandon();continue;}
+            result.service_ms=seconds(started)*1000;
+            const bool failed=!result.error.empty();
+            if(!mailbox->publish(request->generation,std::move(result),failed))for(auto& p:position)p.reset();
+        }
+    }
+    void attach(void* native){
+        if(!render||state.state()!=EngineState::ready||renderer)throw std::logic_error("ENGINE_ATTACH_STATE");
+        auto hwnd=static_cast<HWND>(native);
+        if(!hwnd||!IsWindow(hwnd))throw std::invalid_argument("ENGINE_INVALID_HWND");
+        const auto& first=r.inputs.front().diag;
+        r.stage="renderer_setup";
+        UINT vendor=0,adapter=0,streams=0,states=0;
+        renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
+            static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states);
+        r.stage="ready";
+    }
+    void start_range(size_t first,size_t last,bool paced){
+        require_render_ready();
+        if(first>last||last>=r.indexed)throw std::out_of_range("ENGINE_ORDINAL_RANGE");
+        // Validate transitions before changing a live generation.
+        if(paced)state.play();else state.seek();
+        finish_clock();
+        desired=first;range_end=last;generation=mailbox->start(first,last);
+        issued=Clock::now();pending=true;clock_started=false;play_start=first;++r.requests;
+        r.stage=paced?"playback":"navigation";
+    }
+    bool accept(bool paced,bool drop){
+            auto result=mailbox->poll();if(!result)return false;
+            if(!pending||!state.active()||result->request.generation!=generation||result->request.ordinal!=desired){
+                ++r.stale_results;throw std::runtime_error("NAV_STALE_RESULT");
+            }
+            r.active_input=result->input;
+            if(!result->error.empty())throw std::runtime_error(result->error);
+            require(result->set&&result->set->frames.size()==r.inputs.size(),"NAV_INCOMPLETE_SET");
+            r.decode_work+=result->decoded;
+            if(paced)++r.play_sets;
+            if(drop){++r.play_dropped;}
+            else {
+                if(render){
+                    std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
+                    renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);++r.accepted_present;
+                }
+                if(paced){++r.play_accepted;if(render)++r.play_presented;}
+                if(!hw)r.sw_luma_checks+=r.inputs.size();
+                if(result->cache_hit)++r.cache_hits;
+                cache->put(desired,result->set->bytes,result->set);
+                if(!paced){
+                    const auto ms=seconds(issued)*1000;add(r.latency,ms);
+                    if(result->cache_hit)add(r.cached,ms);else add(r.uncached,ms);
+                    if(state.position()&&desired==*state.position()+1)add(r.forward,ms);
+                    else if(state.position()&&*state.position()>0&&desired+1==*state.position())add(r.backward,ms);
+                    else add(r.jump,ms);
+                }
+                state.commit(desired);++r.accepted;
+                if(r.accepted_ordinals.size()<128)r.accepted_ordinals.push_back(desired);
+            }
+            if(desired==range_end)pending=false;else ++desired;
+            r.active_input=-1;return true;
+    }
+    double service(){
+        require(!worker_failed.load(),"ENGINE_WORKER_UNEXPECTED");
+        if(state.state()==EngineState::seeking){
+            if(!accept(false,false)){
+                require(seconds(issued)<30,"NAV_REQUEST_TIMEOUT");return .001;
+            }
+            state.finish_seek();return 0;
+        }
+        if(state.state()!=EngineState::playing)return .01;
+        if(!pending){
+            const double finish=(r.inputs[0].index.at(range_end)-r.inputs[0].index.at(play_start))*first_time_base+period;
+            const double remaining=finish-seconds(epoch);
+            if(remaining>0)return std::min(.01,remaining);
+            finish_clock();state.finish_play();return 0;
+        }
+        if(!clock_started){
+            const auto need=std::min<size_t>(r.queue_depth,range_end-desired+1);
+            if(mailbox->size()<need&&!mailbox->failed()){
+                require(seconds(issued)<30,"NAV_PREFILL_TIMEOUT");return .002;
+            }
+            r.play_prefill_ms+=seconds(issued)*1000;epoch=Clock::now();clock_started=true;
+        }
+        const double target=(r.inputs[0].index.at(desired)-r.inputs[0].index.at(play_start))*first_time_base;
+        const double elapsed=seconds(epoch);
+        if(elapsed<target)return std::min(.01,target-elapsed);
+        if(!mailbox->size()){
+            ++r.play_empty_waits;require(elapsed-target<30,"NAV_PLAYBACK_TIMEOUT");return .001;
+        }
+        accept(true,render&&elapsed-target>=period);return 0;
+    }
+};
+NativeEngine::NativeEngine():impl_(std::make_unique<Impl>()){}
+NativeEngine::~NativeEngine() noexcept{
+    try{impl_->release();}catch(...){}
+}
+void NativeEngine::open(const EngineOptions& options){
+    auto& i=*impl_;i.check_owner();
+    if(i.state.state()!=EngineState::closed)throw std::logic_error("ENGINE_ALREADY_OPEN");
+    try{i.open_resources(options);}
+    catch(const std::exception& e){
+        // Preserve original failure diagnostics, never mask with cleanup.
+        i.r.error=e.what();i.r.completed=false;
+        try{i.release();}catch(...){}
+        i.state.fault();throw;
+    }
+}
+void NativeEngine::attach_renderer(void* hwnd){
+    auto& i=*impl_;i.check_owner();
+    try{i.attach(hwnd);}catch(const std::logic_error&){throw;}
+    catch(const std::exception& e){i.mark_fault(e.what());throw;}
+}
+void NativeEngine::seek(size_t ordinal){
+    auto& i=*impl_;i.check_owner();i.start_range(ordinal,ordinal,false);
+}
+void NativeEngine::play(){
+    auto& i=*impl_;i.check_owner();i.require_render_ready();
+    if(i.state.state()==EngineState::playing)return;
+    const size_t first=i.state.next_play_ordinal(i.r.indexed);
+    i.start_range(first,i.r.indexed-1,true);
+}
+void NativeEngine::pause(){
+    auto& i=*impl_;i.check_owner();i.state.require_operational();
+    if(i.state.active()){i.cancel_work();i.state.pause();}
+}
+void NativeEngine::stop(){
+    auto& i=*impl_;i.check_owner();i.state.require_operational();
+    i.cancel_work();i.cache->clear();i.state.stop();
+}
+void NativeEngine::close(){
+    auto& i=*impl_;i.check_owner();
+    if(i.state.state()==EngineState::closed)return;
+    try{i.release();}catch(const std::exception& e){
+        if(i.r.error.empty())i.r.error=e.what();i.r.completed=false;throw;
+    }
+}
+double NativeEngine::tick(){
+    auto& i=*impl_;i.check_owner();i.state.require_operational();
+    try{return i.service();}catch(const std::exception& e){i.mark_fault(e.what());throw;}
+}
+EngineSnapshot NativeEngine::snapshot()const{
+    auto& i=*impl_;i.check_owner();EngineSnapshot s;
+    s.state=i.state.state();s.error=i.r.error;
+    if(s.state==EngineState::closed)return s;
+    s.position=i.state.position();
+    if(i.pending)s.target=i.desired;
+    s.indexed_sets=i.r.indexed;s.generation=i.generation;s.accepted=i.r.accepted;
+    s.play_accepted=i.r.play_accepted;s.play_dropped=i.r.play_dropped;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
+    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
+    return s;
+}
+std::string NativeEngine::diagnostics_json()const{
+    auto& i=*impl_;i.check_owner();i.collect_stats();return i.r.json();
+}
+void ProbeAccess::configure(NativeEngine& e,bool interactive,bool playback){
+    auto& i=*e.impl_;i.check_owner();if(i.state.state()!=EngineState::closed)throw std::logic_error("ENGINE_ALREADY_OPEN");
+    i.diag_interactive=interactive;i.diag_playback=playback;
+    i.r.interactive=interactive;i.r.playback=playback;
+}
+void ProbeAccess::cancel_test_arm(NativeEngine& e){auto& i=*e.impl_;i.check_owner();i.held_generation.store(0);i.hold_after_decode.store(true);}
+bool ProbeAccess::cancel_test_held(const NativeEngine& e){auto& i=*e.impl_;i.check_owner();return i.held_generation.load()==i.generation;}
+void ProbeAccess::cancel_test_finish(NativeEngine& e){
+    auto& i=*e.impl_;i.check_owner();require(i.held_generation.load()==i.generation,"NAV_CANCEL_TEST_NOT_HELD");
+    e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
+}
+void ProbeAccess::play_range(NativeEngine& e,size_t first,size_t last){auto& i=*e.impl_;i.check_owner();i.start_range(first,last,true);}
+void ProbeAccess::reset_play_metrics(NativeEngine& e){
+    auto& i=*e.impl_;i.check_owner();
+    i.r.play_sets=i.r.play_accepted=i.r.play_presented=i.r.play_dropped=i.r.play_empty_waits=0;i.r.play_wall=i.r.play_prefill_ms=0;
+}
+void ProbeAccess::mark_resume(NativeEngine& e,bool verified){e.impl_->check_owner();e.impl_->r.resume_verified=verified;}
+void ProbeAccess::evaluate_playback(NativeEngine& e){
+    auto& i=*e.impl_;i.check_owner();auto& r=i.r;const auto& first=r.inputs.front().diag;
+    r.play_complete=r.play_sets==r.indexed&&r.play_accepted+r.play_dropped==r.play_sets;
+    require(r.play_complete,"NAV_PLAY_ACCOUNTING");
+    r.play_target=i.render&&!r.preview&&first.width==3840&&first.height==2160&&r.requested_seconds>=60&&r.resume_verified&&
+        r.play_wall>=r.requested_seconds-.001&&r.play_dropped==0&&
+        std::abs(r.play_presented/r.play_wall-first.fps)<=first.fps*.005;
+}
+void ProbeAccess::complete(NativeEngine& e){auto& i=*e.impl_;i.check_owner();i.r.completed=true;i.r.stage="complete";}
+void ProbeAccess::record_error(NativeEngine& e,const std::string& error){auto& i=*e.impl_;i.check_owner();if(i.r.error.empty())i.r.error=error;i.r.completed=false;}
+void ProbeAccess::mark_lifecycle(NativeEngine& e,unsigned cycles,unsigned rejected,bool recovered,bool close_inflight,double stop_ms,double close_ms){
+    auto& i=*e.impl_;i.check_owner();i.r.lifecycle=true;i.r.lifecycle_cycles=cycles;i.r.lifecycle_rejections=rejected;
+    i.r.failed_open_recovered=recovered;i.r.close_inflight_verified=close_inflight;
+    i.r.lifecycle_stop_max_ms=stop_ms;i.r.lifecycle_close_max_ms=close_ms;
+    i.r.lifecycle_verified=cycles>0&&rejected>=cycles*2&&recovered&&close_inflight;
+    require(i.r.lifecycle_verified,"ENGINE_LIFECYCLE_ACCOUNTING");
+}
+} // namespace pixelscope::video

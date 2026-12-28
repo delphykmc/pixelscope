@@ -347,3 +347,40 @@ comment was addressed by retaining the thumb while dragging, with a
 deterministic UI regression test. Linux pinned focused run: 83 passed;
 final panel rerun: 4 passed (includes the new regression); extension
 contract: 53 passed; Ruff and mypy passed.
+
+### V02d — isolated native engine qualification (2026-12-29)
+
+Owner redirected V02d to the standalone C++17 FFmpeg/D3D11VA engine under
+`native/video_probe/` before any Viewer integration. The earlier V02a–c
+Python/Viewer assumptions above describe historical candidates, not this
+native engine's product readiness. See #268 and #269–#273 and Issue #265
+for staged owner test/CI evidence. No change to #267, main, image or IQA
+contracts. The direct-file artifact branch is a test distribution, not a
+release or source integration branch.
+
+- Owner-qualified V02d-9 source `11784baf`: generation FIFO depth 2,
+  exact prefix PTS navigation, and cache of at most two accepted frame
+  sets (logical 128 MiB budget, not a total VRAM bound). Owner reported
+  1800 sets, 29.9999 submission fps, zero drops, target true; reverse
+  step 546.8299 to 1.4238 ms, forward 565.8873 to 555.6034 ms, jump
+  1102.1787 to 1084.1279 ms, cache peak 99,532,800 bytes. Navigation
+  timings are a small scripted observation, not a statistical guarantee.
+- V02d-10 scope: source-level C++17 static engine API, PImpl owner-thread
+  boundary, borrowed HWND, explicit Ready/Seeking/Playing/Paused/Ended/
+  Faulted/Closed states and repeated failure/reopen/stop/close validation.
+  Preserve original decode/index/render algorithms, cache limits and
+  absolute-PTS pacing. Worker never owns the HWND or invokes host callbacks;
+  cancel revokes publication, close waits for the worker before releasing
+  GPU/decoder resources. Host/UI integration must schedule blocking open and
+  close off the Qt event loop on a dedicated engine owner thread; no hard
+  timeout for blocked native I/O or driver, no forced worker termination.
+- Validation: portable lifecycle state contract and hosted Windows SW
+  integration; physical GPU owner must exercise same-HWND swap-chain
+  recreation, stop/close in-flight, repeated open, exact navigation and
+  integrated 1–4-stream 4K30 plus prior independent N-stream regression.
+  See the native probe NAVIGATION.md for commands and source API contract.
+  No Python/UI, A/B, analysis, Enterprise/IQA, Handoff or release changes.
+  Keep stack drafts unmerged pending owner qualification and later final
+  cumulative integration. Random seek/startup indexing optimization,
+  stable C ABI/Python binding, resize and source-change policy remain open.
+
