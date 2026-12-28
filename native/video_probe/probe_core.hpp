@@ -213,6 +213,13 @@ public:
         auto* context = reinterpret_cast<AVHWDeviceContext*>(codec_->hw_device_ctx->data);
         return static_cast<AVD3D11VADeviceContext*>(context->hwctx);
     }
+    // Call only on the exclusive decoder owner, after releasing old queued
+    // frames. Timestamp is in this stream's time base, not microseconds.
+    void seek_to_pts(int64_t pts) {
+        av_frame_unref(frame_.get());av_packet_unref(packet_.get());
+        av(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD),"seek keyframe");
+        avcodec_flush_buffers(codec_.get());flushing_=false;
+    }
     AVFrame* next() {
         av_frame_unref(frame_.get());
         for (;;) {
@@ -247,6 +254,8 @@ public:
 struct Window {
     HWND handle = nullptr;
     bool closed = false, paused = false;
+    bool navigation_enabled=false;
+    WPARAM navigation_key=0;
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
@@ -257,6 +266,10 @@ struct Window {
             if (msg == WM_CLOSE || (msg == WM_KEYDOWN && w == VK_ESCAPE)) {
                 self->closed = true;
                 return 0;
+            }
+            if (self->navigation_enabled && msg == WM_KEYDOWN &&
+                (w==VK_LEFT||w==VK_RIGHT||w==VK_PRIOR||w==VK_NEXT||w==VK_HOME||w==VK_END)) {
+                self->navigation_key=w; return 0;
             }
             if (msg == WM_KEYDOWN && w == VK_SPACE && !(l & (1L << 30))) {
                 self->paused = !self->paused;
