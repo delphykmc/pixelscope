@@ -6,6 +6,7 @@ param(
     [string]$FfmpegArchive,
     [switch]$Preview,
     [switch]$CancelOpen,
+    [switch]$Eager,
     [string]$Python = "python.exe"
 )
 $ErrorActionPreference='Stop'
@@ -44,7 +45,7 @@ try {
     $stage='preflight'
     $ffprobe=Join-Path $bin 'ffprobe.exe'
     for ($i=0;$i -lt $paths.Count;$i++) {
-        try { $inputs += ,(Get-ProbeInput $ffprobe $paths[$i] $Seconds) }
+        try { $inputs += ,(Get-ProbeInput $ffprobe $paths[$i] $Seconds (-not [bool]$Eager)) }
         catch { $inputs += ,$null; $reasons += "input${i}:METADATA_PROBE_FAILED" }
     }
     for ($i=0;$i -lt $inputs.Count;$i++) {
@@ -61,6 +62,7 @@ try {
         $dllPath=Join-Path $bin 'pixelscope_video_bridge.dll'
         $argsForProbe=@('-B',('"' + $script + '"'),'--dll',('"' + $dllPath + '"'),'--mode',$Mode,'--seconds',"$Seconds")
         if ($Preview) { $argsForProbe += '--preview' }
+        if ($Eager) { $argsForProbe += '--eager' }
         if ($CancelOpen) { $argsForProbe += '--cancel-open' }
         $argsForProbe += @($paths | ForEach-Object {'"'+$_+'"'})
         $p=Start-Process -FilePath $pythonExe -ArgumentList $argsForProbe -WorkingDirectory $bin -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -75,7 +77,7 @@ try {
         try { $metrics=Get-Content -LiteralPath $stdout -Raw | ConvertFrom-Json } catch { $metrics=$null }
         if ($null -ne $metrics) {
             $reasons=@($metrics.rejected_reasons | Where-Object { $_ })
-            if ($metrics.completed -ne $true -or $metrics.submitted -ne $metrics.completions -or $metrics.stream_count -ne $paths.Count -or $metrics.mode -ne $Mode -or $metrics.seconds -ne $Seconds -or $metrics.preview -ne [bool]$Preview -or $metrics.cancel_open -ne [bool]$CancelOpen -or (-not $CancelOpen -and ($metrics.first_frame_ms -eq $null -or $metrics.close_ms -eq $null -or $metrics.shutdown_ms -eq $null)) -or ($CancelOpen -and ($metrics.cancel_ms -eq $null -or $metrics.open_outcome -notin @(0,4)))) {
+            if ($metrics.completed -ne $true -or $metrics.submitted -ne $metrics.completions -or $metrics.stream_count -ne $paths.Count -or $metrics.mode -ne $Mode -or $metrics.seconds -ne $Seconds -or $metrics.preview -ne [bool]$Preview -or $metrics.cancel_open -ne [bool]$CancelOpen -or $metrics.progressive -ne (-not [bool]$Eager) -or (-not $CancelOpen -and ($metrics.first_frame_ms -eq $null -or $metrics.close_ms -eq $null -or $metrics.shutdown_ms -eq $null)) -or ($CancelOpen -and ($metrics.cancel_ms -eq $null -or $metrics.open_outcome -notin @(0,4)))) {
                 if ($reasons.Count -eq 0) { $reasons+= 'NATIVE_PROCESS_FAILED_OR_INCOMPLETE' }
                 $exitCode=2
             }
@@ -96,6 +98,7 @@ Write-Host ("completed={0}; submitted={1}; completions={2}; submit_max_ms={3}; h
 Write-Host ("open_ms={0}; first_frame_ms={1}; close_ms={2}; shutdown_ms={3}; cancel_ms={4}; cancel_verified={5}; cancel_active_open={6}; open_outcome={7}" -f $metrics.open_ms,$metrics.first_frame_ms,$metrics.close_ms,$metrics.shutdown_ms,$metrics.cancel_ms,$metrics.cancel_verified,$metrics.cancel_active_open,$metrics.open_outcome)
 Write-Host ("play_sets={0}; play_present_fps={1}; play_dropped={2}; playback_target_met={3}; queue_peak={4}" -f $metrics.play_sets,$metrics.play_present_fps,$metrics.play_dropped,$metrics.playback_target_met,$metrics.queue_peak_sets)
 Write-Host ("heartbeat phase max ms: opening={0}; first_frame={1}; playing={2}; closing={3}; shutdown={4}; cancel={5}" -f $metrics.heartbeat.opening.max_ms,$metrics.heartbeat.first_frame.max_ms,$metrics.heartbeat.playback.max_ms,$metrics.heartbeat.closing.max_ms,$metrics.heartbeat.shutdown.max_ms,$metrics.heartbeat.cancel_open.max_ms)
+Write-Host ("progressive={0}; verified_at_open={1}; verified_at_first_frame={2}; expected_sets={3}; startup_target_met={4}; preflight_ms={5}" -f $metrics.progressive,$metrics.verified_at_open,$metrics.verified_at_first_frame,$metrics.expected_sets,$metrics.startup_target_met,$report.preflight_ms)
 foreach ($reason in $reasons) { Write-Host "  Rejected: $reason" }
 Write-Host "Share only this report: $name"
 if ($exitCode -ne 0) {exit 2}

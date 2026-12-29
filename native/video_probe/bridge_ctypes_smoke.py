@@ -72,7 +72,7 @@ def abi(cls):
     return obj
 
 
-def run(dll, video):
+def run(dll, video, progressive=False, expect_fault=False, second=None):
     assert (c.sizeof(Open), c.sizeof(Status), c.sizeof(Completion)) == (72, 288, 152)
     with os.add_dll_directory(str(dll.parent)):
         lib = c.CDLL(str(dll))
@@ -80,6 +80,8 @@ def run(dll, video):
             "pv_abi_version": [],
             "pv_create": [c.POINTER(PTR)],
             "pv_submit_open": [PTR, c.POINTER(Open), c.POINTER(U64)],
+            "pv_submit_open_progressive": [PTR, c.POINTER(Open), c.POINTER(U64)],
+            "pv_get_expected_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_get_status": [PTR, c.POINTER(Status)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
@@ -128,29 +130,69 @@ def run(dll, video):
             opts = abi(Open)
             opts.stream_count = opts.index_seconds = 1
             opts.paths[0] = str(video)
+            if second is not None:
+                opts.stream_count = 2
+                opts.paths[1] = str(second)
             request = U64()
-            assert lib.pv_submit_open(session, c.byref(opts), c.byref(request)) == 0
+            submit = lib.pv_submit_open_progressive if progressive else lib.pv_submit_open
+            assert submit(session, c.byref(opts), c.byref(request)) == 0
             complete(request)
-            assert status().state == 1 and status().indexed_sets == 30
+            assert status().state == 1 and status().indexed_sets == (1 if progressive else 30)
+            expected = U64()
+            assert lib.pv_get_expected_sets(session, c.byref(expected)) == 0
+            assert expected.value == 30
             command(4, 15)
 
-            def positioned():
+            def positioned(ordinal):
                 s = status()
-                return s.state == 4 and s.has_position and s.position == 15
+                return s.state == 4 and s.has_position and s.position == ordinal
 
-            wait(positioned)
+            if expect_fault:
+                wait(lambda: status().state == 6)
+                assert status().indexed_sets == 10 and not status().has_position
+                assert status().error
+            else:
+                wait(lambda: positioned(15))
+                if progressive:
+                    assert status().indexed_sets == 16
+                    command(4, 4)
+                    wait(lambda: positioned(4))
+                    assert status().indexed_sets == 16
+                    # Submit a distant unverified target followed by a known
+                    # ordinal. Completions acknowledge dispatch, not presentation.
+                    # The first seek may finish before supersession; the last
+                    # accepted position must always be the final request.
+                    distant, latest = U64(), U64()
+                    assert lib.pv_submit(session, 4, 29, c.byref(distant)) == 0
+                    assert lib.pv_submit(session, 4, 5, c.byref(latest)) == 0
+                    complete(distant)
+                    complete(latest)
+                    wait(lambda: positioned(5))
+                    assert 16 <= status().indexed_sets <= 30
+                    command(4, 29)
+                    wait(lambda: positioned(29))
+                    assert status().indexed_sets == 30
+                    command(4, 0)
+                    wait(lambda: positioned(0))
+                    assert status().indexed_sets == 30
+
             command(6)
             assert status().state == 0
         finally:
             assert lib.pv_request_shutdown(session) == 0
             wait(lambda: status().state == 10)
             assert lib.pv_destroy(session) == 0
-        print("ctypes ABI v1 software open/seek/close/shutdown PASS")
+        print(f"ctypes ABI v1 progressive={progressive} fault={expect_fault} PASS")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--dll", type=Path, required=True)
     p.add_argument("--video", type=Path, required=True)
+    p.add_argument("--second", type=Path)
+    p.add_argument("--progressive", action="store_true")
+    p.add_argument("--expect-fault", action="store_true")
     a = p.parse_args()
-    run(a.dll.resolve(), a.video.resolve())
+    if a.expect_fault and not a.progressive:
+        p.error("--expect-fault requires --progressive")
+    run(a.dll.resolve(), a.video.resolve(), a.progressive, a.expect_fault, a.second)

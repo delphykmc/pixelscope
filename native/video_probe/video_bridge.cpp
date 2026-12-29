@@ -76,6 +76,7 @@ struct pv_session{
     Wake wake;
     BridgeMailbox<Command> queue;
     pv_status status{};
+    uint64_t expected_sets=0;
     std::atomic<bool> cancel_open{false};
     bool stopped=false;
     std::thread owner;
@@ -94,7 +95,7 @@ struct pv_session{
         status.state=translate(s.state);status.renderer_attached=s.renderer_attached?1u:0u;
         status.has_position=s.position.has_value()?1u:0u;status.position=s.position.value_or(0);
         status.has_target=s.target.has_value()?1u:0u;status.target=s.target.value_or(0);
-        status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;
+        status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;
         status.generation=s.generation;status.accepted=s.accepted;status.play_sets=s.play_sets;status.play_accepted=s.play_accepted;
         status.play_presented=s.play_presented;status.play_dropped=s.play_dropped;status.queue_peak_sets=s.queue_peak_sets;status.play_wall_s=s.play_wall_s;
         error_text(status.error,s.error.c_str());
@@ -177,7 +178,7 @@ struct pv_session{
         if(queue.active())queue.complete(PV_DONE_FAILED,"BRIDGE_OWNER_UNEXPECTED");
         queue.shutdown();
         status.state=PV_STATE_STOPPED;status.renderer_attached=0;status.has_position=status.has_target=0;
-        status.position=status.target=0;status.indexed_sets=0;status.width=status.height=0;status.fps=0;
+        status.position=status.target=0;status.indexed_sets=0;expected_sets=0;status.width=status.height=0;status.fps=0;
         error_text(status.error,terminal);stopped=true;sync_queue();
     }
 };
@@ -187,13 +188,13 @@ extern "C" pv_result PV_CALL pv_create(pv_session** out){
     if(!out)return PV_INVALID_ARGUMENT;*out=nullptr;
     try{*out=new pv_session;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
-extern "C" pv_result PV_CALL pv_submit_open(pv_session* s,const pv_open_options* options,uint64_t* id){
+static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;const auto valid=validate(options);if(valid!=PV_OK)return valid;
     if(options->reserved||options->mode>PV_MODE_RENDER||options->stream_count<1||options->stream_count>PV_MAX_STREAMS||
        options->index_seconds<1||options->index_seconds>600||options->cache_mib>128||options->preview>1||
        (options->mode==PV_MODE_RENDER&&!options->hwnd))return PV_INVALID_ARGUMENT;
     try{
-        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;
+        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;
         c.open.mode=options->mode==PV_MODE_SW?DecodeMode::software:options->mode==PV_MODE_HW?DecodeMode::hardware:DecodeMode::render;
         c.open.index_seconds=static_cast<int>(options->index_seconds);c.open.cache_mib=options->cache_mib;c.open.preview=options->preview!=0;
         for(uint32_t i=0;i<options->stream_count;++i){
@@ -204,6 +205,16 @@ extern "C" pv_result PV_CALL pv_submit_open(pv_session* s,const pv_open_options*
         }
         return s->enqueue(std::move(c),id);
     }catch(...){return PV_INTERNAL;}
+}
+extern "C" pv_result PV_CALL pv_submit_open(pv_session* s,const pv_open_options* options,uint64_t* id){
+    return submit_open(s,options,id,false);
+}
+extern "C" pv_result PV_CALL pv_submit_open_progressive(pv_session* s,const pv_open_options* options,uint64_t* id){
+    return submit_open(s,options,id,true);
+}
+extern "C" pv_result PV_CALL pv_get_expected_sets(pv_session* s,uint64_t* out){
+    if(!s||!out)return PV_INVALID_ARGUMENT;
+    try{std::lock_guard<std::mutex> lock(s->mutex);*out=s->expected_sets;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
 extern "C" pv_result PV_CALL pv_submit(pv_session* s,uint32_t command,uint64_t ordinal,uint64_t* id){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;

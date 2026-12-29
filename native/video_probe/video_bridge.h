@@ -76,6 +76,10 @@ typedef struct pv_completion {
 PV_API uint32_t PV_CALL pv_abi_version(void);
 PV_API pv_result PV_CALL pv_create(pv_session** out_session);
 PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Opt-in progressive open: indexed_sets is the proven contiguous prefix,
+ * not the estimated requested total. Existing pv_submit_open remains eager. */
+PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_expected_sets);
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);

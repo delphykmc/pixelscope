@@ -2,6 +2,7 @@
 #include "native_engine_probe_access.hpp"
 #include "nstream_renderer.hpp"
 #include "session_state.hpp"
+#include "progressive_index.hpp"
 #include <d3d11_4.h>
 #include <thread>
 #include <atomic>
@@ -45,7 +46,7 @@ struct NavReport {
     double play_wall=0,play_prefill_ms=0;
     std::vector<size_t> accepted_ordinals;
     std::string mode="unknown",stage="arguments",error;
-    bool completed=false,interactive=false,preview=false;
+    bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t decode_work=0;
@@ -80,7 +81,7 @@ struct NavReport {
                  <<",\"lifecycle_stop_max_ms\":"<<lifecycle_stop_max_ms<<",\"lifecycle_close_max_ms\":"<<lifecycle_close_max_ms
                  <<",\"completed\":"<<completed<<",\"interactive\":"<<interactive<<",\"preview\":"<<preview
                  <<",\"stream_count\":"<<inputs.size()<<",\"index_seconds\":"<<requested_seconds<<",\"indexed_sets\":"<<indexed
-                 <<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
+                 <<",\"progressive\":"<<progressive<<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
@@ -93,7 +94,7 @@ struct NavReport {
         out<<"],\"inputs\":[";
         for(size_t i=0;i<inputs.size();++i){
             if(i)out<<',';const auto& in=inputs[i];
-            out<<"{\"index\":"<<i<<",\"indexed_frames\":"<<in.index.size()<<",\"width\":"<<in.diag.width<<",\"height\":"<<in.diag.height;
+            out<<"{\"index\":"<<i<<",\"indexed_frames\":"<<(progressive?indexed:in.index.size())<<",\"width\":"<<in.diag.width<<",\"height\":"<<in.diag.height;
             out<<",\"nominal_fps\":"<<(std::isfinite(in.diag.fps)?in.diag.fps:0);
             in.diag.fields(out);out<<'}';
         }
@@ -139,9 +140,11 @@ struct NativeEngine::Impl {
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
     bool hw=false,render=false,pending=false,clock_started=false;
-    size_t desired=0,range_end=0,play_start=0;
+    size_t desired=0,range_end=0,play_start=0,total_sets=0;
+    std::unique_ptr<probe::ProgressiveIndex> progressive;
     uint64_t generation=0;
-    Time issued=Clock::now(),epoch=issued;
+    Time issued=Clock::now(),epoch=issued,progress_at=issued;
+    size_t progress_count=0;
     double first_time_base=0,period=0;
     std::vector<std::unique_ptr<Decoder>> dec;
     std::unique_ptr<NRenderer> renderer;
@@ -162,6 +165,19 @@ struct NativeEngine::Impl {
     void collect_stats(){
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
+    }
+    void collect_progress(){
+        if(!progressive)return;
+        const auto count=progressive->size();
+        for(;r.indexed<count;++r.indexed)
+            for(size_t i=0;i<r.inputs.size();++i)
+                r.inputs[i].diag.observe(progressive->at(r.indexed,i).seconds);
+    }
+    bool request_live(){
+        if(!progressive)return seconds(issued)<30;
+        const auto count=progressive->size();
+        if(count!=progress_count){progress_count=count;progress_at=Clock::now();}
+        return seconds(progress_at)<30;
     }
     void finish_clock(){
         if(clock_started){r.play_wall+=seconds(epoch);clock_started=false;}
@@ -192,7 +208,8 @@ struct NativeEngine::Impl {
             auto* gpu=dec.front()->gpu();
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
-        dec.clear();position.clear();
+        collect_progress();
+        dec.clear();position.clear();progressive.reset();total_sets=0;
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
     }
@@ -200,7 +217,7 @@ struct NativeEngine::Impl {
         const auto& paths=opts.inputs;
         open_checkpoint(opts.open_cancel);
         r=NavReport{};r.interactive=diag_interactive;r.playback=diag_playback;
-        r.requested_seconds=opts.index_seconds;r.cache_mib=opts.cache_mib;r.preview=opts.preview;
+        r.requested_seconds=opts.index_seconds;r.cache_mib=opts.cache_mib;r.preview=opts.preview;r.progressive=opts.progressive;
         hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
         r.mode=render?"render":hw?"hw":"sw";r.stage="open";
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
@@ -226,9 +243,13 @@ struct NativeEngine::Impl {
         probe::NStreamTimeline timeline(rates);
         const auto expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
+        total_sets=expected;
+        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,opts.index_seconds);
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
-        while(r.indexed<expected){
+        const auto initial=progressive?size_t{1}:expected;
+        while(r.indexed<initial){
+            probe::IndexedRow row{};
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
@@ -237,11 +258,17 @@ struct NativeEngine::Impl {
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
+                if(progressive){
+                    validate_progressive_frame(frame);
+                    row[i]={pts,normalized[i],hw?0:in.luma.back()};
+                }
             }
-            timeline.accept(normalized);++r.indexed;
+            timeline.accept(normalized);
+            if(progressive)progressive->append(r.indexed,row);
+            ++r.indexed;
         }
         open_checkpoint(opts.open_cancel);
-        require(timeline.covered(r.requested_seconds),"NAV_INDEX_INCOMPLETE");
+        if(!progressive)require(timeline.covered(r.requested_seconds),"NAV_INDEX_INCOMPLETE");
         if(hw)drain_gpu(dec.front()->gpu());
         open_checkpoint(opts.open_cancel);
         r.index_ms=seconds(begin)*1000;r.active_input=-1;
@@ -257,8 +284,86 @@ struct NativeEngine::Impl {
         mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
         cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
         position.resize(paths.size());
+        if(progressive)for(auto& p:position)p=0;
         worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
         state.opened();r.stage="ready";
+    }
+    void validate_progressive_frame(AVFrame* f)const{
+        if(!render)return;
+        require(f->color_trc!=AVCOL_TRC_SMPTE2084&&f->color_trc!=AVCOL_TRC_ARIB_STD_B67,"NAV_UNSUPPORTED_HDR");
+        require(f->colorspace==AVCOL_SPC_BT709||f->colorspace==AVCOL_SPC_UNSPECIFIED,"NAV_UNSUPPORTED_MATRIX");
+        require(f->color_primaries==AVCOL_PRI_BT709||f->color_primaries==AVCOL_PRI_UNSPECIFIED,"NAV_UNSUPPORTED_PRIMARIES");
+        require(!av_frame_get_side_data(f,AV_FRAME_DATA_DISPLAYMATRIX),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
+    }
+    // Decode an already verified ordinal, never substitute a nearby frame.
+    AVFrame* progressive_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result){
+        const auto wanted=progressive->at(target,i);
+        std::optional<size_t> previous;
+        if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
+        else dec[i]->seek_to_pts(wanted.pts);
+        for(size_t work=0;work<total_sets+18000;++work){
+            if(!mailbox->current(request.generation))return nullptr;
+            auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
+            validate_progressive_frame(frame);
+            if(pts<progressive->at(0,i).pts){require(!previous,"NAV_SEEK_REWIND");continue;}
+            const auto ordinal=progressive->find(i,pts);
+            require(ordinal&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
+            require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
+            previous=ordinal;
+            if(*ordinal!=target)continue;
+            if(!hw)require(luma_hash(frame)==wanted.luma,"NAV_SW_LUMA_MISMATCH");
+            position[i]=target;return frame;
+        }
+        throw std::runtime_error("NAV_SEEK_WORK_LIMIT");
+    }
+    void retain(FrameSet& set,AVFrame* frame,bool& cacheable){
+        FrameRef ref(av_frame_clone(frame));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
+        const auto bytes=frame_bytes(frame,hw);
+        if(!bytes)cacheable=false;else set.bytes+=bytes;
+        set.frames.push_back(std::move(ref));
+    }
+    // Only the existing decode worker extends the index. An unverified jump
+    // advances from the contiguous frontier, not from an estimated ordinal.
+    // Cancellation may leave a valid complete row committed, but never a partial row.
+    bool progressive_resolve(const probe::NavRequest& request,NavResult& result){
+        const auto target=request.ordinal;
+        if(!hold_after_decode.load())result.set=cache->get(target);
+        result.cache_hit=bool(result.set);
+        if(result.cache_hit){
+            if(!hw)for(size_t i=0;i<dec.size();++i)
+                require(luma_hash(result.set->frames[i].get())==progressive->at(target,i).luma,"NAV_CACHE_LUMA_MISMATCH");
+            return true;
+        }
+        auto set=std::make_shared<FrameSet>();bool cacheable=true;
+        if(target<progressive->size()){
+            for(size_t i=0;i<dec.size();++i){
+                result.input=static_cast<int>(i);
+                if(!mailbox->current(request.generation))return false;
+                auto* frame=progressive_existing(i,target,request,result);
+                if(!frame)return false;
+                retain(*set,frame,cacheable);
+            }
+        }else{
+            for(size_t n=progressive->size();n<=target;++n){
+                require(n>0,"PROGRESSIVE_SEED_MISSING");
+                probe::IndexedRow row{};
+                for(size_t i=0;i<dec.size();++i){
+                    result.input=static_cast<int>(i);
+                    if(!mailbox->current(request.generation))return false;
+                    if(position[i]!=std::optional<size_t>{n-1}&&!progressive_existing(i,n-1,request,result))return false;
+                    if(!mailbox->current(request.generation))return false;
+                    auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
+                    validate_progressive_frame(frame);
+                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame)};
+                    position[i]=n;
+                    if(n==target)retain(*set,frame,cacheable);
+                }
+                if(!mailbox->current(request.generation))return false;
+                progressive->append(n,row);
+            }
+        }
+        if(!cacheable)set->bytes=0;
+        result.set=std::move(set);return true;
     }
     void worker_loop(){
         while(auto request=mailbox->take()){
@@ -266,7 +371,9 @@ struct NativeEngine::Impl {
             bool cancelled=false;
             try{
                 const auto target=request->ordinal;
-                require(target<r.indexed,"NAV_OUT_OF_RANGE");
+                require(target<total_sets,"NAV_OUT_OF_RANGE");
+                if(progressive){cancelled=!progressive_resolve(*request,result);}
+                else {
                 // Cache contains only previously accepted complete, immutable sets.
                 if(!hold_after_decode.load())result.set=cache->get(target);
                 result.cache_hit=bool(result.set);
@@ -311,6 +418,7 @@ struct NativeEngine::Impl {
                 if(!cacheable)set->bytes=0;
                 if(!cancelled)result.set=std::move(set);
                 }
+                }
             }catch(const std::exception& e){result.error=e.what();}
             catch(...){result.error="NAV_UNKNOWN_WORKER_ERROR";}
             if(cancelled||!result.error.empty())for(auto& p:position)p.reset();
@@ -333,12 +441,12 @@ struct NativeEngine::Impl {
     }
     void start_range(size_t first,size_t last,bool paced){
         require_render_ready();
-        if(first>last||last>=r.indexed)throw std::out_of_range("ENGINE_ORDINAL_RANGE");
+        if(first>last||last>=total_sets)throw std::out_of_range("ENGINE_ORDINAL_RANGE");
         // Validate transitions before changing a live generation.
         if(paced)state.play();else state.seek();
         finish_clock();
         desired=first;range_end=last;generation=mailbox->start(first,last);
-        issued=Clock::now();pending=true;clock_started=false;play_start=first;++r.requests;
+        issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;pending=true;clock_started=false;play_start=first;++r.requests;
         r.stage=paced?"playback":"navigation";
     }
     bool accept(bool paced,bool drop){
@@ -374,17 +482,21 @@ struct NativeEngine::Impl {
             if(desired==range_end)pending=false;else ++desired;
             r.active_input=-1;return true;
     }
+    std::optional<double> relative_time(size_t ordinal,size_t origin)const{
+        if(progressive)return progressive->relative(ordinal,origin);
+        return (r.inputs[0].index.at(ordinal)-r.inputs[0].index.at(origin))*first_time_base;
+    }
     double service(){
         require(!worker_failed.load(),"ENGINE_WORKER_UNEXPECTED");
         if(state.state()==EngineState::seeking){
             if(!accept(false,false)){
-                require(seconds(issued)<30,"NAV_REQUEST_TIMEOUT");return .001;
+                require(request_live(),"NAV_REQUEST_TIMEOUT");return .001;
             }
             state.finish_seek();return 0;
         }
         if(state.state()!=EngineState::playing)return .01;
         if(!pending){
-            const double finish=(r.inputs[0].index.at(range_end)-r.inputs[0].index.at(play_start))*first_time_base+period;
+            const double finish=relative_time(range_end,play_start).value()+period;
             const double remaining=finish-seconds(epoch);
             if(remaining>0)return std::min(.01,remaining);
             finish_clock();state.finish_play();return 0;
@@ -392,12 +504,18 @@ struct NativeEngine::Impl {
         if(!clock_started){
             const auto need=std::min<size_t>(r.queue_depth,range_end-desired+1);
             if(mailbox->size()<need&&!mailbox->failed()){
-                require(seconds(issued)<30,"NAV_PREFILL_TIMEOUT");return .002;
+                require(request_live(),"NAV_PREFILL_TIMEOUT");return .002;
             }
             r.play_prefill_ms+=seconds(issued)*1000;epoch=Clock::now();clock_started=true;
         }
-        const double target=(r.inputs[0].index.at(desired)-r.inputs[0].index.at(play_start))*first_time_base;
+        const auto deadline=relative_time(desired,play_start);
         const double elapsed=seconds(epoch);
+        if(!deadline){
+            if(mailbox->failed()){accept(true,false);return 0;}
+            require(elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
+            ++r.play_empty_waits;return .001;
+        }
+        const double target=*deadline;
         if(elapsed<target)return std::min(.01,target-elapsed);
         if(!mailbox->size()){
             ++r.play_empty_waits;require(elapsed-target<30,"NAV_PLAYBACK_TIMEOUT");return .001;
@@ -431,8 +549,8 @@ void NativeEngine::seek(size_t ordinal){
 void NativeEngine::play(){
     auto& i=*impl_;i.check_owner();i.require_render_ready();
     if(i.state.state()==EngineState::playing)return;
-    const size_t first=i.state.next_play_ordinal(i.r.indexed);
-    i.start_range(first,i.r.indexed-1,true);
+    const size_t first=i.state.next_play_ordinal(i.total_sets);
+    i.start_range(first,i.total_sets-1,true);
 }
 void NativeEngine::pause(){
     auto& i=*impl_;i.check_owner();i.state.require_operational();
@@ -459,14 +577,14 @@ EngineSnapshot NativeEngine::snapshot()const{
     if(s.state==EngineState::closed)return s;
     s.position=i.state.position();
     if(i.pending)s.target=i.desired;
-    s.indexed_sets=i.r.indexed;s.generation=i.generation;s.accepted=i.r.accepted;
+    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
     return s;
 }
 std::string NativeEngine::diagnostics_json()const{
-    auto& i=*impl_;i.check_owner();i.collect_stats();return i.r.json();
+    auto& i=*impl_;i.check_owner();i.collect_stats();i.collect_progress();return i.r.json();
 }
 void ProbeAccess::configure(NativeEngine& e,bool interactive,bool playback){
     auto& i=*e.impl_;i.check_owner();if(i.state.state()!=EngineState::closed)throw std::logic_error("ENGINE_ALREADY_OPEN");
