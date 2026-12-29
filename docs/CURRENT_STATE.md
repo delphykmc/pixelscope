@@ -1,5 +1,15 @@
 # PixelScope current state
 
+### 2026-12-29 Issue #265 native video engine PoC (integration candidate)
+
+Owner-reported progressive startup ~500 ms versus 20–30 s, with expected
+playback fields; earlier 4×4K30 zero-drop target met. The standalone native
+engine is being frozen at the qualified source `aca5e5a8ae947f9b371175759228abdb5af884ed`.
+See [freeze and integration plan](exec-plans/active/native-video-engine-freeze.md)
+for evidence, remaining gate and explicit limitations. No production video
+UI, package, image workflow, IQA or Handoff change. Earlier Python viewer
+candidates are excluded; actual main integration awaits clean PR validation.
+
 ### 2026-12-18 Issue #257 interactive performance (candidate)
 
 The [active plan](exec-plans/active/issue-257-interactive-performance.md) tracks

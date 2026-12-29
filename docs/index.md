@@ -19,6 +19,8 @@ knowledge belongs in focused documents under `docs/`.
 | Test/validation | `QUALITY.md` | Required checks, fixtures, smoke paths, or evidence standards change |
 | Agent-assisted workflow | `AGENT_HARNESS_NOTES.md` | A durable harness lesson or guardrail changes |
 
+For standalone video engine integration, see the [native engine freeze plan](exec-plans/active/native-video-engine-freeze.md).
+
 ## Document roles
 
 - `CURRENT_STATE.md`: dated implementation baseline, corrected assumptions, and
