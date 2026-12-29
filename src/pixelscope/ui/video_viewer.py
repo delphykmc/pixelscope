@@ -340,10 +340,7 @@ class VideoViewer(QMainWindow):
         s = playback.snapshot if playback else None
         if s is None or not s.expected_sets:
             return
-        if s.position is None:
-            target = 0
-        else:
-            target = min(s.expected_sets - 1, max(0, s.position + delta))
+        target = 0 if s.position is None else min(s.expected_sets - 1, max(0, s.position + delta))
         self._submit(Command.SEEK, target)
 
     def closeEvent(self, event: QCloseEvent) -> None:

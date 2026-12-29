@@ -108,9 +108,9 @@ from pixelscope.ui.plots_dock_title import PlotsDockTitleBar
 from pixelscope.ui.raw_open_dialog import RawOpenDialog
 from pixelscope.ui.settings_dialog import SettingsDialog
 from pixelscope.ui.structured_status_bar import StructuredStatusBar
-from pixelscope.ui.video_viewer import VideoViewer
 from pixelscope.ui.toolbar_icons import toolbar_icon
 from pixelscope.ui.user_guide_help import install_dialog_context_help
+from pixelscope.ui.video_viewer import VideoViewer
 from pixelscope.workers.image_load_worker import ImageLoadWorker
 from pixelscope.workers.task_worker import TaskError, TaskWorker
 
@@ -4445,7 +4445,7 @@ class MainWindow(QMainWindow):
         viewer = self._video_viewer
         if viewer is None:
             viewer = VideoViewer(self)
-            viewer.closed.connect(self._video_viewer_closed)  # type: ignore[attr-defined]
+            viewer.closed.connect(self._video_viewer_closed)
             self._video_viewer = viewer
         viewer.show()
         viewer.raise_()
