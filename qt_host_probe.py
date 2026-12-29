@@ -11,7 +11,14 @@ from pathlib import Path
 from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QMainWindow,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 OPEN, PLAY, CLOSE = 1, 2, 6
 CLOSED, READY, ENDED, FAULTED, OPENING, STOPPED = 0, 1, 5, 6, 7, 10
@@ -41,12 +48,15 @@ def summary(values):
 
 
 class Bridge:
-    def __init__(self, dll):
+    def __init__(self, dll, progressive):
+        self.progressive = progressive
         self.dll = c.CDLL(str(dll))
         signatures = {
             "pv_abi_version": [],
             "pv_create": [c.POINTER(PTR)],
             "pv_submit_open": [PTR, c.POINTER(Open), c.POINTER(U64)],
+            "pv_submit_open_progressive": [PTR, c.POINTER(Open), c.POINTER(U64)],
+            "pv_get_expected_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_get_status": [PTR, c.POINTER(Status)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
@@ -68,7 +78,12 @@ class Bridge:
         request = U64()
         start = time.perf_counter()
         if kind == OPEN:
-            code = self.dll.pv_submit_open(self.handle, c.byref(options), c.byref(request))
+            submit = (
+                self.dll.pv_submit_open_progressive
+                if self.progressive
+                else self.dll.pv_submit_open
+            )
+            code = submit(self.handle, c.byref(options), c.byref(request))
         else:
             code = self.dll.pv_submit(self.handle, kind, 0, c.byref(request))
         self.submit_max_ms = max(self.submit_max_ms, ms(start))
@@ -76,6 +91,11 @@ class Bridge:
         check(request.value not in self.pending and request.value > 0, "QT_REQUEST_ID")
         self.pending[request.value] = kind
         self.submitted += 1
+
+    def expected_sets(self):
+        total = U64()
+        check(self.dll.pv_get_expected_sets(self.handle, c.byref(total)) == OK, "QT_EXPECTED_SETS")
+        return total.value
 
     def status(self):
         status = abi(Status)
@@ -164,6 +184,10 @@ class Host(QMainWindow):
         layout = QVBoxLayout(container)
         self.label = QLabel("Preparing native host…")
         layout.addWidget(self.label)
+        self.progress = QProgressBar(container)
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        layout.addWidget(self.progress)
         self.viewport = Viewport(len(args.videos))
         layout.addWidget(self.viewport, 1)
         self.setCentralWidget(container)
@@ -179,12 +203,21 @@ class Host(QMainWindow):
         self.phase_label = label
         self.last_label_update = self.phase_start
         self.label.setText(label)
+        busy_phases = (
+            "opening",
+            "first_frame",
+            "closing",
+            "shutdown",
+            "cancel_open",
+            "failed_shutdown",
+        )
+        self.progress.setVisible(phase in busy_phases)
 
     def begin(self):
         try:
             self.hwnd = int(self.viewport.surface.winId())
             check(self.hwnd != 0, "QT_CHILD_HWND")
-            self.bridge = Bridge(self.args.dll)
+            self.bridge = Bridge(self.args.dll, not self.args.eager)
             opts = abi(Open)
             opts.mode = {"sw": 0, "render": 2}[self.args.mode]
             opts.stream_count = len(self.args.videos)
@@ -260,7 +293,7 @@ class Host(QMainWindow):
         check(int(surface.winId()) == self.hwnd, "QT_HWND_CHANGED")
         if not self.report["resize_requested"] and status.play_accepted > 0:
             self.resize_size = (surface.width(), surface.height())
-            self.resize(self.width() + 100, self.height() + 70)
+            self.resize(max(400, self.width() - 100), max(280, self.height() - 70))
             self.report["resize_requested"] = True
         elif self.resize_size is not None:
             size = (surface.width(), surface.height())
@@ -271,6 +304,8 @@ class Host(QMainWindow):
         if status.play_accepted > 0 and self.report["first_frame_ms"] is None:
             self.report["first_frame_ms"] = round(ms(self.open_start), 4)
             self.report["play_to_first_frame_ms"] = round(ms(self.play_start), 4)
+            self.report["verified_at_first_frame"] = status.indexed_sets
+            self.report["startup_target_met"] = self.report["first_frame_ms"] <= 3000
             self.phase_to("playback", "Playing — resize or move this window")
         self.verify_resize(status)
         if status.state != ENDED:
@@ -297,7 +332,10 @@ class Host(QMainWindow):
             and status.play_wall_s >= self.args.seconds - 0.001
             and abs(fps - status.fps) <= status.fps * 0.005
         )
-        check(status.play_sets == status.indexed_sets, "QT_PLAY_SET_COUNT")
+        check(
+            status.play_sets == status.indexed_sets == self.report["expected_sets"],
+            "QT_PLAY_SET_COUNT",
+        )
         check(status.play_accepted + status.play_dropped == status.play_sets, "QT_PLAY_ACCOUNTING")
         check(status.queue_peak_sets <= 2, "QT_QUEUE_DEPTH")
         if self.args.mode == "render":
@@ -324,6 +362,11 @@ class Host(QMainWindow):
                     self.cancel_start = time.perf_counter()
                     self.enter_shutdown("cancel_open")
                 elif self.report["open_outcome"] == OK and status.state == READY:
+                    self.report["verified_at_open"] = status.indexed_sets
+                    self.report["expected_sets"] = self.bridge.expected_sets()
+                    check(self.report["expected_sets"] >= status.indexed_sets > 0, "QT_INDEX_COUNT")
+                    if not self.args.eager:
+                        check(status.indexed_sets == 1, "QT_PROGRESSIVE_OPEN_NOT_BOUNDED")
                     if self.args.mode == "render":
                         check(status.renderer_attached, "QT_RENDERER_NOT_ATTACHED")
                     cols = 1 if len(self.args.videos) == 1 else 2
@@ -384,6 +427,7 @@ def main():
     parser.add_argument("--mode", choices=("sw", "render"), default="render")
     parser.add_argument("--seconds", type=int, required=True)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--eager", action="store_true")
     parser.add_argument("--cancel-open", action="store_true")
     parser.add_argument("videos", nargs="+", type=Path)
     args = parser.parse_args()
@@ -394,6 +438,11 @@ def main():
         "seconds": args.seconds,
         "preview": args.preview,
         "cancel_open": args.cancel_open,
+        "progressive": not args.eager,
+        "verified_at_open": None,
+        "verified_at_first_frame": None,
+        "expected_sets": None,
+        "startup_target_met": False,
         "completed": False,
         "rejected_reasons": [],
         "open_outcome": None,

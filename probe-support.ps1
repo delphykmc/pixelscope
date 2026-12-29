@@ -30,7 +30,7 @@ function Get-ProbeNumber($Value) {
             -not [double]::IsNaN($n) -and -not [double]::IsInfinity($n)) { return $n }
     return $null
 }
-function Get-ProbeInput([string]$Ffprobe, [string]$Clip, [int]$Seconds) {
+function Get-ProbeInput([string]$Ffprobe, [string]$Clip, [int]$Seconds, [bool]$MetadataOnly=$false) {
     # Metadata and a bounded demux-only PTS sample. Packet PTS sorted in
     # presentation order is not a decoded-frame oracle (B frames/edit lists).
     $raw = & $Ffprobe -v error -select_streams v -show_streams -show_format -of json $Clip 2>$null
@@ -64,6 +64,7 @@ function Get-ProbeInput([string]$Ffprobe, [string]$Clip, [int]$Seconds) {
             sample_count = 0; missing_pts_count = 0; min_pts_interval_ms = $null; max_pts_interval_ms = $null
             violation_count = 0; violation_packet_indices = @() }
     }
+    if ($MetadataOnly) { return $m }
     # Limit the scan to requested time + one second and cap retained output.
     $limit = $Seconds + 1
     $packets = & $Ffprobe -v error -select_streams "$($s.index)" -read_intervals "%+$limit" -show_packets -show_entries packet=pts_time -of csv=p=0 $Clip 2>$null | Select-Object -First 100001

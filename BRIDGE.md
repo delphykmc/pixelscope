@@ -29,3 +29,16 @@ cmake --build temp/video-probe-build --config Release
 ctest --test-dir temp/video-probe-build -C Release --output-on-failure
 ```
 The CI also executes a standalone standard-library ctypes smoke against the actual DLL, using a short software-decode fixture. No installed Python UI is involved. GPU/4K acceptance remains a real Windows owner gate.
+
+
+### V02d-13 additive progressive OPEN
+
+ABI v1 layout and `pv_submit_open` eager semantics are unchanged.
+`pv_submit_open_progressive(session, options, request_id)` uses the same
+options/admission rules, but OPEN completes after one verified synchronized set.
+`pv_status.indexed_sets` is the actual contiguous decoded prefix;
+`pv_get_expected_sets(session, &sets)` returns the requested set count
+(0 when closed/stopped). Ordinal bounds use expected count, not prefix length.
+Unverified seek targets extend the index sequentially; late invalid timing or
+format faults before accepting an invalid set. No estimated frame substitution.
+The caller should continue polling as usual. See QT_HOST.md for startup scope.

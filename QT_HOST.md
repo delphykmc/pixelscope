@@ -1,4 +1,4 @@
-# V02d-12 — independent Qt child-window host
+# V02d-13 — progressive startup / independent Qt host
 
 No production Pixelscope UI is changed. The standalone CPython 3.10 x64 /
 PySide6 6.4.2 host loads the same native C ABI DLL with ctypes. Existing
@@ -29,6 +29,25 @@ Only the diagnostic runner has an external watchdog. OPEN may win the race;
 cancel_verified=false with open_outcome=0 means completed-before-cancel,
 not a cancellation proof.
 
+## Progressive startup (default)
+
+OPEN performs metadata checks and verifies one complete synchronized decoded
+set, rather than decoding the entire requested interval. The existing bounded
+worker extends the contiguous PTS index during playback and on demand during
+seek. No second decoder, speculative frame mapping, persistent index or GPU
+readback is introduced. The native queue and accepted-frame cache are unchanged.
+The Qt host displays an indeterminate progress bar until the first accepted set.
+
+Known ordinals retain exact decoded PTS identity (plus SW luma verification).
+An unseen distant ordinal must extend the verified prefix sequentially; this
+can take longer than a known seek. The engine uses a 30-second *no-progress*
+timeout for progressive seek/prefill; the diagnostic host has an independent
+wall-clock watchdog. Late CFR/skew or format failures fault before accepting
+the invalid set; earlier verified sets may already have been displayed.
+Metadata rejection still occurs during OPEN. This is not whole-clip validation
+before playback. Explicit `-Eager` restores the previous full decoded index and
+packet preflight. The original C ABI open function remains eager.
+
 ## Owner commands
 
 On artifacts/native-video-nstream-probe (no VS needed):
@@ -41,6 +60,8 @@ $py = 'C:\path\to\pixelscope\.venv\Scripts\python.exe'
 .\run-qt-host-probe.ps1 -Videos @($v,$v,$v,$v) -Seconds 60 -Mode render -Python $py
 .\run-qt-host-probe.ps1 -Videos @($v,$v,$v,$v) -Seconds 60 -Mode render -Preview -Python $py
 .\run-qt-host-probe.ps1 -Videos @($v,$v,$v,$v) -Seconds 60 -Mode render -CancelOpen -Python $py
+# Optional same-machine baseline
+.\run-qt-host-probe.ps1 -Videos @($v,$v,$v,$v) -Seconds 60 -Mode render -Eager -Python $py
 ```
 
 If the pinned PySide6 environment is active, omit -Python. The usual
@@ -55,9 +76,16 @@ playback completes is a user-aborted diagnostic, not a passing playback sample.
 
 - provision_ms and preflight_ms: wrapper overhead before Qt launch.
 - open_ms: open submission to observed completion (includes full verified index
-  and renderer attach). first_frame_ms: open submission to first accepted set;
+  and renderer attach in eager mode; one verified set and renderer attach in progressive mode). first_frame_ms: open submission to first accepted set;
   play_to_first_frame_ms: PLAY submission to first accepted set. These have
   host polling granularity and are not optical display latency.
+- progressive, verified_at_open (must be 1 in progressive mode),
+  verified_at_first_frame, expected_sets: actual verified prefix vs requested
+  final set count. At normal playback completion the prefix must reach expected_sets.
+  startup_target_met: host first_frame_ms <= 3000; not a hosted CI timing gate.
+  Initial wrapper preflight/provisioning and Python launch are separate overheads;
+  compare preflight_ms too. Native progressive index_ms measures initial seed only;
+  native PTS statistics cover the committed prefix, not rejected/unverified rows.
 - close_ms: CLOSE submission to observed completion; shutdown_ms: shutdown
   request to STOPPED; cancel_ms: cancellation request to STOPPED.
 - heartbeat: per-phase timer callback interval distribution (p95/max/count);
@@ -73,7 +101,7 @@ playback completes is a user-aborted diagnostic, not a passing playback sample.
   admitted request completions drained. If active-open race is missed, repeat
   with a longer clip. A completed-before-cancel race is explicitly reported.
 
-Share the four console summary lines or qt-host-benchmark-*.json. The owner
+Share the five console summary lines or qt-host-benchmark-*.json. The owner
 Windows GPU check is required before integration. Hosted CI uses a small SW
 diagnostic (no real-time or widget-geometry gate); no production pytest/UI
 suite is added to CI.
