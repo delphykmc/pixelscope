@@ -11,9 +11,7 @@ from pathlib import Path
 from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 
 
-def run(
-    dll: Path, video: Path, ffprobe: Path, single: bool = False, removed: int = 0
-) -> None:
+def run(dll: Path, video: Path, ffprobe: Path, single: bool = False, removed: int = 0) -> None:
     info = json.loads(
         subprocess.check_output(
             [
