@@ -246,3 +246,35 @@ def test_tick_access_violation_quarantines_surface_and_stops_timer(qtbot, monkey
         # without teaching the production path to release an untrusted HWND.
         viewer._playback = None
         viewer.close()
+
+
+def test_full_clip_reports_trimmed_count_and_slider_extent(qtbot):
+    from pixelscope.ui.video_viewer import VideoViewer
+    from pixelscope.video.playback import Playback
+
+    viewer = VideoViewer()
+    qtbot.addWidget(viewer)
+    playback = Playback(Mock(spec=Session))
+    playback.snapshot = SimpleNamespace(
+        state=State.READY,
+        expected_sets=488,
+        container_sets=489,
+        indexed_sets=488,
+        position=None,
+        renderer_attached=True,
+        fps=30.0,
+        play_sets=0,
+        play_presented=0,
+        play_dropped=0,
+        queue_peak_sets=0,
+        play_wall_s=0,
+    )
+    viewer._playback = playback
+    try:
+        viewer._refresh()
+        assert viewer.timeline.maximum() == 487
+        assert "Container 489, playable 488" in viewer.position.text()
+        assert "1 excluded by presentation timeline" in viewer.position.text()
+    finally:
+        viewer._playback = None
+        viewer.close()

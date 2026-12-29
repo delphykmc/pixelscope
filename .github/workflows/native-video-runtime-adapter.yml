@@ -41,10 +41,10 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62
+          ref: 49ee58fb649d67a7dd9e276d65b8f92866f25e40
           path: temp/native-video-artifacts
           persist-credentials: false
-          sparse-checkout: phone-crt-candidate/pixelscope_video_bridge.dll
+          sparse-checkout: phone-edit-candidate/pixelscope_video_bridge.dll
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v5
         with:
@@ -66,12 +66,25 @@ jobs:
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
           $env:PYTHONPATH = "$PWD/src"
-          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/phone-crt-candidate/pixelscope_video_bridge.dll" --video $clip
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/phone-edit-candidate/pixelscope_video_bridge.dll" --video $clip
           if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }
           python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --seconds 0
           if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate full-clip adapter smoke failed' }
           $env:QT_QPA_PLATFORM = 'offscreen'
           python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --qt-first
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first pinned runtime SW smoke failed' }
+          $base = Join-Path $env:RUNNER_TEMP 'v02g-host-edit-base.mp4'
+          $edited = Join-Path $env:RUNNER_TEMP 'v02g-host-edit.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30' -frames:v 12 -c:v libopenh264 -pix_fmt yuv420p -use_editlist 1 $base
+          if ($LASTEXITCODE -ne 0) { throw 'Edited host fixture source failed' }
+          python native/video_probe/make_edit_list_fixture.py $base $edited --removed 1
+          if ($LASTEXITCODE -ne 0) { throw 'Edited host fixture patch failed' }
+          $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $edited --seconds 0 --qt-first
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned edited full-clip Qt-first smoke failed' }
+          $result | Write-Host
+          $report = $result | ConvertFrom-Json
+          if (-not $report.pass -or $report.container_sets -ne 12 -or $report.expected_sets -ne 11 -or $report.sw_end_position -ne 10) {
+            throw 'Wrong edited-clip count in Python adapter'
+          }
           python -c "import sys; from pixelscope.video.diagnostics import inspect_rejected_sources; result = inspect_rejected_sources((sys.argv[1],), 600, sys.argv[2]); print(result); assert 'INSUFFICIENT_CLIP_DURATION' in result" $clip $archive
           if ($LASTEXITCODE -ne 0) { throw 'Pinned ffprobe rejection diagnostics failed' }

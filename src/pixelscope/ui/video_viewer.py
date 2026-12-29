@@ -371,7 +371,13 @@ class VideoViewer(QMainWindow):
         self.timeline.blockSignals(False)
         if s is not None and count is not None:
             position = "—" if s.position is None else str(s.position + 1)
-            self.position.setText(f"Frame {position} / {count} · verified {s.indexed_sets}")
+            label = f"Frame {position} / {count} · verified {s.indexed_sets}"
+            if s.container_sets is not None and s.container_sets > count:
+                label += (
+                    f" · Container {s.container_sets}, playable {count}"
+                    f" ({s.container_sets - count} excluded by presentation timeline)"
+                )
+            self.position.setText(label)
         else:
             self.position.setText("Frame —")
         loading = self._future is not None or bool(
@@ -426,7 +432,11 @@ class VideoViewer(QMainWindow):
         elif playback and playback.seek_target is not None:
             self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
         elif loading:
-            self.status.setText("Opening and indexing…")
+            self.status.setText(
+                "Opening and indexing full clip to decoder EOF…"
+                if self._seconds == 0
+                else "Opening and indexing…"
+            )
         elif s is not None:
             metrics = (
                 f"{s.state.name.title()} · source {s.fps:.3f} fps · "

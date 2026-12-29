@@ -58,6 +58,7 @@ class Snapshot:
     active_request_id: int
     last_completed_id: int
     error: str | None
+    container_sets: int | None = None
 
 
 def _error(raw: bytes) -> str | None:
@@ -134,6 +135,8 @@ class Session:
         self._destroyed = False
         self._opened = False
         self._expected: int | None = None
+        self._container: int | None = None
+        self._full_clip = False
         self._seek: tuple[Request, int, int] | None = None
         self._seek_done = False
 
@@ -227,6 +230,8 @@ class Session:
             self._epoch += 1
             self._opened = False
             self._expected = None
+            self._container = None
+            self._full_clip = seconds == 0
             self._seek = None
         return request
 
@@ -301,6 +306,8 @@ class Session:
                 self._opened = outcome == a.Outcome.OK
             elif request.command == a.Command.CLOSE and outcome == a.Outcome.OK:
                 self._opened, self._expected = False, None
+                self._container = None
+                self._full_clip = False
                 self._seek = None
             elif self._seek is not None:
                 if request == self._seek[0]:
@@ -339,6 +346,21 @@ class Session:
             )
             if not 1 <= out.value <= 18000:
                 raise a.VideoError("ABI_EXPECTED_COUNT")
+            if self._full_clip:
+                bound = a.U64()
+                a.check(
+                    self._call(
+                        "CONTAINER", self._lib.pv_get_container_sets, self._handle, c.byref(bound)
+                    ),
+                    "CONTAINER",
+                )
+                if not (
+                    out.value <= bound.value <= 18000
+                    and bound.value - out.value <= 2
+                    and s.indexed_sets == out.value
+                ):
+                    raise a.VideoError("ABI_FULL_CLIP_COUNT")
+                self._container = bound.value
             self._expected = out.value
         expected = (
             self._expected
@@ -377,6 +399,7 @@ class Session:
             s.active_request_id,
             s.last_completed_id,
             _error(s.error),
+            self._container if expected is not None else None,
         )
 
     def request_shutdown(self) -> None:

@@ -31,7 +31,7 @@ def run(runtime, video, seconds):
     session = runtime.create_session()
     results = {}
 
-    def command(request, allowed=(Outcome.OK,)):
+    def command(request, allowed=(Outcome.OK,), timeout=60):
         require(request is not None, "SMOKE_BUSY")
 
         def completion():
@@ -41,7 +41,7 @@ def run(runtime, video, seconds):
                 return done
             return None
 
-        return wait(completion)
+        return wait(completion, timeout=timeout)
 
     def shutdown():
         session.request_shutdown()
@@ -59,16 +59,19 @@ def run(runtime, video, seconds):
         )
         results["initial_state"] = initial.state.name
         first = session.open([video], seconds=seconds)
-        command(first)
+        command(first, timeout=660 if seconds == 0 else 60)
         ready = session.snapshot()
         require(
             ready.state == State.READY
-            and ready.indexed_sets == 1
+            and ready.indexed_sets == (ready.expected_sets if seconds == 0 else 1)
             and ready.expected_sets is not None
-            and ready.expected_sets > 1,
+            and ready.expected_sets > 0,
             "SMOKE_PROGRESSIVE_READY",
         )
         results["expected_sets"] = ready.expected_sets
+        if seconds == 0:
+            require(ready.container_sets is not None, "SMOKE_CONTAINER_COUNT")
+            results["container_sets"] = ready.container_sets
         ordinal = min(15, ready.expected_sets - 1)
         command(session.submit(Command.SEEK, ordinal))
 
@@ -97,7 +100,7 @@ def run(runtime, video, seconds):
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
         second = session.open([video], seconds=seconds)
-        command(second)
+        command(second, timeout=660 if seconds == 0 else 60)
         require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
         command(session.submit(Command.CLOSE))
         # OPEN failure is explicitly returned; no real missing media is created.

@@ -20,6 +20,8 @@ class Fake:
         self.busy = False
         self.destroy_count = 0
         self.expected_queries = 0
+        self.container_queries = 0
+        self.container_count = 31
 
     def pv_create(self, output):
         output._obj.value = 42
@@ -70,6 +72,11 @@ class Fake:
     def pv_get_expected_sets(self, handle, output):
         self.expected_queries += 1
         output._obj.value = 30
+        return 0
+
+    def pv_get_container_sets(self, handle, output):
+        self.container_queries += 1
+        output._obj.value = self.container_count
         return 0
 
     def pv_request_shutdown(self, handle):
@@ -172,6 +179,37 @@ class SessionTests(unittest.TestCase):
         request = self.session.open([r"C:\phone.mp4"], seconds=0)
         self.assertIsNotNone(request)
         self.assertEqual(self.lib.opts.index_seconds, 0)
+
+    def test_full_clip_actual_and_container_counts_are_immutable(self):
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.lib.complete(request.id)
+        self.lib.status.indexed_sets = 30
+        self.session.poll()
+        snap = self.session.snapshot()
+        self.assertEqual((snap.expected_sets, snap.container_sets), (30, 31))
+        self.assertEqual(self.session.snapshot().container_sets, 31)
+        self.assertEqual(self.lib.container_queries, 1)
+        with self.assertRaises(ValueError):
+            self.session.submit(Command.SEEK, 30)
+        close = self.session.submit(Command.CLOSE)
+        self.lib.complete(close.id)
+        self.session.poll()
+        self.assertIsNone(self.session.snapshot().container_sets)
+        self.open()
+        self.assertIsNone(self.session.snapshot().container_sets)
+
+    def test_full_clip_rejects_unsealed_or_large_shortfall(self):
+        for indexed, container in ((29, 31), (30, 33), (30, 29)):
+            with self.subTest(indexed=indexed, container=container):
+                lib = Fake()
+                lib.container_count = container
+                session = Session(lib)
+                request = session.open([r"C:\phone.mp4"], seconds=0)
+                lib.complete(request.id)
+                lib.status.indexed_sets = indexed
+                session.poll()
+                with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):
+                    session.snapshot()
 
     def test_capacity_completion_order_and_shutdown(self):
         self.open()

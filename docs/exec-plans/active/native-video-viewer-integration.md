@@ -533,3 +533,63 @@ set to $rt and PIXELSCOPE_FFMPEG_ARCHIVE=$archive. Run focused tests
 tests/unit/test_video_playback.py and tests/ui/test_video_viewer.py, then
 the earlier Galaxy HDR and 1–4 SDR owner gates. No merge before owner
 validation. No IQA/Handoff edits.
+
+
+### V02g8/V02g9 — Edit-list-aware actual playable count
+
+Single Full clip (index_seconds=0) now indexes to actual decoder EOF during
+OPEN, then publishes immutable actual playable sets; AVStream.nb_frames is
+only an upper bound (positive, <=18,000). Accept a one- or two-frame
+shortfall only with known stream duration and positive measured final frame
+duration ending within 5 ms of declared endpoint; clamp the tolerated final
+hold to edited duration. Reject larger differences, excess actual frames,
+empty stream, unknown tail for shortfall or mismatched endpoint. Count
+agreement is not proof of edit-list provenance; UI reports original and
+playable counts and presentation-timeline exclusion rather than claiming
+a precise container diagnosis. No fabricated/duplicated final frame.
+
+Full clip now has a potentially longer, cancellable initial index pass
+and then redecodes on playback; it retains only bounded index metadata,
+not all decoded pixels. Positive prefix (including 1–4 SDR 4K performance
+contract) remains progressive/one seed at OPEN. Single HDR only, unchanged.
+Actual owner open latency is a required observation, not claimed to be
+within the previously measured 0.5 s. Native C ABI layouts/version stay
+unchanged; additive pv_get_container_sets returns original count; host
+requires it and checks full index count before enabling seeks/play.
+
+Native Windows CI (source `518dbc6a6f3f929239c3012620bece3a4c4edfee`) passed WARP,
+six contracts, SW VFR, single-frame EOF, edited 12→11 and 12→10 full playback
+and replay/seek, and 12→9 rejection; /MT import and Qt-first lifecycle also
+passed. Independent artifact SHA256 verified. Subsequent native-branch
+commits are smoke-test formatting only; pin the exact successful artifact:
+
+- Artifact commit: `49ee58fb649d67a7dd9e276d65b8f92866f25e40`
+- Bridge SHA256: `d85eb16cee67f50a807cbe308470c92e1615b2c58a21f29d51a8c7299f2e1b1c`
+- GPU qualified: false
+
+Owner staging (new runtime, previously downloaded locked SDK, valid SDR fixture):
+
+```powershell
+git fetch origin
+git switch video/v02g9-edit-list-viewer
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-edit-artifacts 49ee58fb649d67a7dd9e276d65b8f92866f25e40
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g9-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-edit-artifacts\phone-edit-candidate\pixelscope_video_bridge.dll" --video $v --qt-first
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = $rt
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = $archive
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+Open the previously rejected Galaxy clip with Full clip. Check displayed
+container/playable counts (e.g. 489/488), opening time, final position,
+no false fault, replay and seek to last actual frame. Report any
+FULL_CLIP_EDIT_DURATION_MISMATCH with independent ffprobe metadata for
+further analysis; do not weaken guard blindly. Check HDR appearance
+and 1–4 positive-prefix SDR playback regression, then full owner pytest.
+No merge until owner verification.

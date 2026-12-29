@@ -154,6 +154,7 @@ def bind(lib: Any) -> Any:
             "pv_submit_open": [PTR, c.POINTER(Open), c.POINTER(U64)],
             "pv_submit_open_progressive": [PTR, c.POINTER(Open), c.POINTER(U64)],
             "pv_get_expected_sets": [PTR, c.POINTER(U64)],
+            "pv_get_container_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_get_status": [PTR, c.POINTER(Status)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
