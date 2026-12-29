@@ -180,7 +180,7 @@ static void run(const std::vector<const wchar_t*>& paths,bool legacy,Report& r){
     };
     probe::Timeline pacing(first.fps);
     auto submit=[&](double target){
-            
+
             const double before=seconds(epoch);
             const auto wt=Clock::now();if(paced)wait_until(target);else pump();if(paced)r.wait.add(seconds(wt));
             if(r.closed)return;
