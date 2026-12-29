@@ -7,8 +7,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
+from threading import Event
 from typing import Any
 
 from ._abi import VideoError
@@ -40,10 +42,8 @@ def describe_metadata(data: dict[str, Any], seconds: int) -> str:
     duration = _number(s.get("duration")) or _number(data.get("format", {}).get("duration"))
     rates = []
     for key in ("r_frame_rate", "avg_frame_rate"):
-        try:
+        with suppress(ValueError, ZeroDivisionError, OverflowError):
             rates.append(float(Fraction(str(s.get(key)))))
-        except (ValueError, ZeroDivisionError, OverflowError):
-            pass
     reasons = []
     if codec not in ("h264", "hevc", "unknown"):
         reasons.append("UNSUPPORTED_CODEC")
@@ -64,11 +64,18 @@ def describe_metadata(data: dict[str, Any], seconds: int) -> str:
     if any(d.get("side_data_type") == "Display Matrix" for d in s.get("side_data_list", [])):
         reasons.append("UNSUPPORTED_DISPLAY_MATRIX")
     rate_text = "/".join(f"{r:.3f}" for r in rates) or "unknown"
-    details = f"{codec}/{pix}, {w:.0f}x{h:.0f}, fps {rate_text}, {duration:.2f}s, {transfer}/{matrix}/{primaries}"
-    return details + " — " + (", ".join(reasons) or "No clear metadata violation; native rejection not resolved.")
+    details = (
+        f"{codec}/{pix}, {w:.0f}x{h:.0f}, fps {rate_text}, {duration:.2f}s, "
+        f"{transfer}/{matrix}/{primaries}"
+    )
+    return details + " — " + (
+        ", ".join(reasons) or "No clear metadata violation; native rejection not resolved."
+    )
 
 
-def inspect_rejected_sources(paths: tuple[str, ...], seconds: int, archive: str) -> str:
+def inspect_rejected_sources(
+    paths: tuple[str, ...], seconds: int, archive: str, cancel: Event | None = None
+) -> str:
     """Run the exact pinned SDK's ffprobe in isolation; return path-free observations."""
     try:
         with tempfile.TemporaryDirectory(prefix="pixelscope-video-diag-") as tmp:
@@ -82,17 +89,23 @@ def inspect_rejected_sources(paths: tuple[str, ...], seconds: int, archive: str)
                     return "Metadata check unavailable (SDK_FFPROBE_INVENTORY)."
                 exe = directory / "ffprobe.exe"
                 for filename, info in (*dlls.items(), (exe.name, candidates[0])):
+                    if cancel is not None and cancel.is_set():
+                        return "Metadata inspection cancelled."
                     with package.open(info) as src, (directory / filename).open("xb") as dst:
                         shutil.copyfileobj(src, dst)
             env = dict(os.environ)
             env["PATH"] = str(Path(env.get("SystemRoot", r"C:\Windows")) / "System32")
             results = []
             for index, path in enumerate(paths, 1):
+                if cancel is not None and cancel.is_set():
+                    return "Metadata inspection cancelled."
                 try:
                     result = subprocess.run(
                         [str(exe), "-v", "error", "-protocol_whitelist", "file",
                          "-select_streams", "v", "-show_entries",
-                         "stream=codec_name,pix_fmt,width,height,color_transfer,color_space,color_primaries,field_order,r_frame_rate,avg_frame_rate,duration:stream_side_data=side_data_type:format=duration",
+                         "stream=codec_name,pix_fmt,width,height,color_transfer,color_space,"
+                         "color_primaries,field_order,r_frame_rate,avg_frame_rate,duration:"
+                         "stream_side_data=side_data_type:format=duration",
                          "-of", "json", "-i", path],
                         capture_output=True, timeout=5, cwd=directory, env=env,
                         creationflags=0x08000000 if os.name == "nt" else 0, check=False,

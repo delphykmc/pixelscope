@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 from time import perf_counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -22,8 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from pixelscope.video import Command, State, VideoError, load_runtime
-from pixelscope.video.playback import Playback
 from pixelscope.video.diagnostics import inspect_rejected_sources
+from pixelscope.video.playback import Playback
 from pixelscope.video.runtime import Runtime
 
 _RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
@@ -101,6 +102,7 @@ class VideoViewer(QMainWindow):
         self._future: Future[Runtime] | None = None
         self._diagnostic_future: Future[str] | None = None
         self._diagnostic_detail = ""
+        self._diagnostic_cancel = Event()
         self._archive = ""
         self._runtime: Runtime | None = None
         self._playback: Playback | None = None
@@ -173,7 +175,12 @@ class VideoViewer(QMainWindow):
         self._refresh()
 
     def choose_videos(self) -> None:
-        if self._window_close or self._playback is not None or self._future is not None or self._diagnostic_future is not None:
+        if (
+            self._window_close
+            or self._playback is not None
+            or self._future is not None
+            or self._diagnostic_future is not None
+        ):
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
@@ -182,7 +189,12 @@ class VideoViewer(QMainWindow):
             self.open_paths(tuple(paths), self.prefix.value())
 
     def open_paths(self, paths: tuple[str, ...], seconds: int) -> None:
-        if self._window_close or self._future is not None or self._playback is not None or self._diagnostic_future is not None:
+        if (
+            self._window_close
+            or self._future is not None
+            or self._playback is not None
+            or self._diagnostic_future is not None
+        ):
             return
         if not 1 <= len(paths) <= 4 or not 1 <= seconds <= 600:
             self._error = "Select 1–4 videos and a 1–600 second prefix."
@@ -195,6 +207,7 @@ class VideoViewer(QMainWindow):
             return
         self._error = None
         self._diagnostic_detail = ""
+        self._diagnostic_cancel = Event()
         self._archive = archive
         self._paths, self._seconds = paths, seconds
         self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
@@ -232,6 +245,7 @@ class VideoViewer(QMainWindow):
         if self._future is not None:
             self._future.cancel()
         if self._diagnostic_future is not None:
+            self._diagnostic_cancel.set()
             self._diagnostic_future.cancel()
         if self._playback is not None:
             self._playback.close()
@@ -277,10 +291,15 @@ class VideoViewer(QMainWindow):
                 self._playback = None
                 self.viewport.retire_surface()
                 self._hwnd = 0
-                if (playback.open_failed and self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
-                        and not self._cancel_load and not self._window_close):
+                if (
+                    playback.open_failed
+                    and self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
+                    and not self._cancel_load
+                    and not self._window_close
+                ):
                     self._diagnostic_future = self._executor.submit(
-                        inspect_rejected_sources, self._paths, self._seconds, self._archive
+                        inspect_rejected_sources, self._paths, self._seconds,
+                        self._archive, self._diagnostic_cancel
                     )
             else:
                 snap = playback.snapshot
@@ -296,7 +315,9 @@ class VideoViewer(QMainWindow):
     def _refresh(self) -> None:
         playback = self._playback
         s = playback.snapshot if playback else None
-        busy = self._future is not None or playback is not None or self._diagnostic_future is not None
+        busy = (
+            self._future is not None or playback is not None or self._diagnostic_future is not None
+        )
         interactive = bool(playback and playback.interactive and not self._window_close)
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close)
@@ -339,16 +360,25 @@ class VideoViewer(QMainWindow):
                 cleanup += " Waiting for decoder/driver cleanup; do not reopen yet."
             self.status.setText(prefix + cleanup)
         elif self._diagnostic_future is not None:
-            self.status.setText(f"Video error: {self._error}. Native session released. "
-                                + ("Cancelling metadata inspection…" if self._cancel_load
-                                   else "Inspecting rejected source metadata (up to 5 s per source)…"))
+            diagnostic_status = (
+                "Cancelling metadata inspection…" if self._cancel_load
+                else "Inspecting rejected source metadata (up to 5 s per source)…"
+            )
+            self.status.setText(
+                f"Video error: {self._error}. Native session released. " + diagnostic_status
+            )
         elif self._error:
             hint = ("Check Prefix length, SDR/HDR, frame rate, codec and rotation. "
                     if self._error == "METADATA_PREFLIGHT_REJECTED" else "")
-            detail = f"\nIndependent metadata check:\n{self._diagnostic_detail}" if self._diagnostic_detail else ""
+            detail = (
+                f"\nIndependent metadata check:\n{self._diagnostic_detail}"
+                if self._diagnostic_detail else ""
+            )
             self.status.setText(f"Video error: {self._error}. {hint}Select another source.{detail}")
         elif self._future is not None:
-            self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
+            self.status.setText(
+                "Cancelling…" if self._cancel_load else "Verifying native runtime…"
+            )
         elif playback and playback.seek_target is not None:
             self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
         elif loading:
@@ -403,7 +433,11 @@ class VideoViewer(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._window_close = True
-        if self._future is not None or self._playback is not None or self._diagnostic_future is not None:
+        if (
+            self._future is not None
+            or self._playback is not None
+            or self._diagnostic_future is not None
+        ):
             self.close_videos()
             event.ignore()
             return

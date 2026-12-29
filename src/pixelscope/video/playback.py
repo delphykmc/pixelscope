@@ -95,7 +95,8 @@ class Playback:
             direction = ("previous" if s.position is not None and ordinal == s.position - 1
                          else "next" if s.position is not None and ordinal == s.position + 1
                          else "jump")
-            self._seek_kind = f"{direction}, {'indexed' if ordinal < s.indexed_sets else 'unverified'}"
+            verified = "indexed" if ordinal < s.indexed_sets else "unverified"
+            self._seek_kind = f"{direction}, {verified}"
 
     def close(self) -> None:
         if self.destroyed or self._shutdown_requested:

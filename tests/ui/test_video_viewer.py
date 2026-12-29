@@ -156,7 +156,9 @@ def test_failed_open_hides_surface_until_destroy_then_reports_metadata(qtbot, mo
     runtime.create_session.return_value = session
     request = Request(1, 1, 1, Command.OPEN)
     session.open.return_value = request
-    session.poll.side_effect = [(Completion(request, Outcome.FAILED, "METADATA_PREFLIGHT_REJECTED"),)]
+    session.poll.side_effect = [
+        (Completion(request, Outcome.FAILED, "METADATA_PREFLIGHT_REJECTED"),)
+    ]
     session.try_destroy.return_value = False
     viewer._runtime = runtime
     try:
