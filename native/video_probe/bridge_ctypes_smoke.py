@@ -2,31 +2,68 @@
 import argparse
 import ctypes as c
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 U32, U64, PTR = c.c_uint32, c.c_uint64, c.c_void_p
 
 
 class Open(c.Structure):
-    _fields_ = [(n, U32) for n in
-                "struct_size abi_version mode stream_count index_seconds cache_mib preview reserved".split()] + [
-                    ("hwnd", PTR), ("paths", c.c_wchar_p * 4)]
+    _fields_ = [
+        ("struct_size", U32),
+        ("abi_version", U32),
+        ("mode", U32),
+        ("stream_count", U32),
+        ("index_seconds", U32),
+        ("cache_mib", U32),
+        ("preview", U32),
+        ("reserved", U32),
+        ("hwnd", PTR),
+        ("paths", c.c_wchar_p * 4),
+    ]
 
 
 class Status(c.Structure):
-    _fields_ = [(n, U32) for n in
-                ("struct_size abi_version state renderer_attached has_position has_target width height "
-                 "pending_commands pending_completions outstanding_commands reserved").split()] + [
-                    (n, U64) for n in
-                    ("position target indexed_sets generation accepted play_sets play_accepted play_presented "
-                     "play_dropped queue_peak_sets active_request_id last_completed_id").split()] + [
-                    ("fps", c.c_double), ("play_wall_s", c.c_double), ("error", c.c_char * 128)]
+    _fields_ = [
+        ("struct_size", U32),
+        ("abi_version", U32),
+        ("state", U32),
+        ("renderer_attached", U32),
+        ("has_position", U32),
+        ("has_target", U32),
+        ("width", U32),
+        ("height", U32),
+        ("pending_commands", U32),
+        ("pending_completions", U32),
+        ("outstanding_commands", U32),
+        ("reserved", U32),
+        ("position", U64),
+        ("target", U64),
+        ("indexed_sets", U64),
+        ("generation", U64),
+        ("accepted", U64),
+        ("play_sets", U64),
+        ("play_accepted", U64),
+        ("play_presented", U64),
+        ("play_dropped", U64),
+        ("queue_peak_sets", U64),
+        ("active_request_id", U64),
+        ("last_completed_id", U64),
+        ("fps", c.c_double),
+        ("play_wall_s", c.c_double),
+        ("error", c.c_char * 128),
+    ]
 
 
 class Completion(c.Structure):
-    _fields_ = [(n, U32) for n in "struct_size abi_version command outcome".split()] + [
-        ("request_id", U64), ("error", c.c_char * 128)]
+    _fields_ = [
+        ("struct_size", U32),
+        ("abi_version", U32),
+        ("command", U32),
+        ("outcome", U32),
+        ("request_id", U64),
+        ("error", c.c_char * 128),
+    ]
 
 
 def abi(cls):
@@ -40,12 +77,14 @@ def run(dll, video):
     with os.add_dll_directory(str(dll.parent)):
         lib = c.CDLL(str(dll))
         for name, args in {
-            "pv_abi_version": [], "pv_create": [c.POINTER(PTR)],
+            "pv_abi_version": [],
+            "pv_create": [c.POINTER(PTR)],
             "pv_submit_open": [PTR, c.POINTER(Open), c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_get_status": [PTR, c.POINTER(Status)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
-            "pv_request_shutdown": [PTR], "pv_destroy": [PTR],
+            "pv_request_shutdown": [PTR],
+            "pv_destroy": [PTR],
         }.items():
             fn = getattr(lib, name)
             fn.argtypes, fn.restype = args, U32
@@ -64,7 +103,7 @@ def run(dll, video):
                 result = predicate()
                 if result:
                     return result
-                time.sleep(.001)
+                time.sleep(0.001)
             raise RuntimeError("Bridge ctypes timeout")
 
         def complete(request):
@@ -76,6 +115,7 @@ def run(dll, video):
                     assert done.request_id == request.value and done.outcome == 0, done.error
                     return True
                 return False
+
             wait(poll)
 
         def command(kind, ordinal=0):
@@ -93,9 +133,11 @@ def run(dll, video):
             complete(request)
             assert status().state == 1 and status().indexed_sets == 30
             command(4, 15)
+
             def positioned():
                 s = status()
                 return s.state == 4 and s.has_position and s.position == 15
+
             wait(positioned)
             command(6)
             assert status().state == 0
