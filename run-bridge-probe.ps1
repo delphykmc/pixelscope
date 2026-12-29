@@ -1,0 +1,88 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateCount(1,4)][string[]]$Videos,
+    [ValidateRange(1,600)][int]$Seconds=10,
+    [ValidateSet('sw','hw','render')][string]$Mode='render',
+    [string]$FfmpegArchive,
+    [switch]$Preview
+)
+$ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'probe-support.ps1')
+$sdk=$null; $lease=$null; $build=$null; $lock=$null; $metrics=$null
+$paths=@(); $inputs=@(); $reasons=@(); $exitCode=2; $stage='input_validation'
+try {
+    foreach ($video in $Videos) {
+        $path=(Resolve-Path -LiteralPath $video).Path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Inputs must be files.' }
+        $paths += $path
+    }
+    $stage='build_verification'
+    $exe=Join-Path $PSScriptRoot 'pixelscope_bridge_probe.exe'
+    $dll=Join-Path $PSScriptRoot 'pixelscope_video_bridge.dll'
+    $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-info.json') -Raw | ConvertFrom-Json
+    $lock=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ffmpeg-lock.json') -Raw | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $build.bridge_exe_sha256 -or $build.ffmpeg_sha256 -ne $lock.sha256 -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $build.bridge_dll_sha256) {
+        throw 'EXE or FFmpeg lock hash mismatch.'
+    }
+    $stage='ffmpeg_provisioning'
+    $cache=Join-Path $PSScriptRoot 'ffmpeg-cache'
+    $lease=Enter-ProbeCache $cache
+    $sdk=& (Join-Path $PSScriptRoot 'prepare-ffmpeg.ps1') -Destination $cache -ArchivePath $FfmpegArchive
+    $bin=Join-Path $sdk 'bin'
+    $probe=Join-Path $bin 'pixelscope_bridge_probe.exe'
+    Copy-Item -LiteralPath $exe -Destination $probe
+    Copy-Item -LiteralPath $dll -Destination $bin
+    $stage='preflight'
+    $ffprobe=Join-Path $bin 'ffprobe.exe'
+    for ($i=0;$i -lt $paths.Count;$i++) {
+        try { $inputs += ,(Get-ProbeInput $ffprobe $paths[$i] $Seconds) }
+        catch { $inputs += ,$null; $reasons += "input${i}:METADATA_PROBE_FAILED" }
+    }
+    for ($i=0;$i -lt $inputs.Count;$i++) {
+        if ($null -eq $inputs[$i]) { continue }
+        foreach ($reason in @(Get-ProbeReasons $inputs[$i] $Mode $Seconds $false)) { $reasons += "input${i}:$reason" }
+        if ($null -ne $inputs[0] -and ($inputs[$i].width -ne $inputs[0].width -or $inputs[$i].height -ne $inputs[0].height)) { $reasons += "input${i}:NAV_DIMENSIONS_MISMATCH" }
+    }
+    if ($reasons.Count -eq 0) {
+        $stage='bridge'
+        $output=if ($Preview) {'preview'} else {'native'}
+        Write-Host "Bridge: indexing, command/lifecycle checks and $Seconds-second playback ($($paths.Count) streams)..."
+        $stdout=Join-Path (Split-Path -Parent $sdk) 'bridge-out.txt'
+        $stderr=Join-Path (Split-Path -Parent $sdk) 'bridge-err.txt'
+        $argsForProbe=@($Mode,"$Seconds",$output)
+        $argsForProbe += @($paths | ForEach-Object {'"'+$_+'"'})
+        $p=Start-Process -FilePath $probe -ArgumentList $argsForProbe -WorkingDirectory $bin -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        # External watchdog bounds a hung driver/demux or cooperative teardown.
+        $timeoutMs = [int]((4*$Seconds+180)*1000)
+        if (-not $p.WaitForExit($timeoutMs)) {
+            try { $p.Kill(); $p.WaitForExit(10000) | Out-Null } catch { Write-Host "Bridge watchdog cleanup: $($_.Exception.Message)" }
+            $reasons += 'NATIVE_PROCESS_TIMEOUT'
+            throw 'Bridge host watchdog expired.'
+        }
+        $exitCode=$p.ExitCode
+        try { $metrics=Get-Content -LiteralPath $stdout -Raw | ConvertFrom-Json } catch { $metrics=$null }
+        if ($null -ne $metrics) {
+            $reasons=@($metrics.rejected_reasons | Where-Object { $_ })
+            if ($metrics.completed -ne $true -or $metrics.abi_verified -ne $true -or $metrics.open_copy_verified -ne $true -or $metrics.reopen_verified -ne $true -or $metrics.shutdown_verified -ne $true -or $metrics.submitted -ne $metrics.completions -or $metrics.stream_count -ne $paths.Count -or $metrics.mode -ne $Mode -or $metrics.seconds -ne $Seconds -or $metrics.preview -ne [bool]$Preview) {
+                if ($reasons.Count -eq 0) { $reasons+= 'NATIVE_PROCESS_FAILED_OR_INCOMPLETE' }
+                $exitCode=2
+            }
+        } else { $reasons+= 'NATIVE_PROCESS_REPORT_FAILED'; $exitCode=2 }
+    }
+} catch {
+    Write-Host ("Bridge failed ({0}): {1}" -f $stage,$_.Exception.Message)
+    $reasons+=('SETUP_'+$stage.ToUpperInvariant());$exitCode=2
+} finally {
+    if ($sdk) { Remove-ProbeTemp (Split-Path -Parent $sdk) }
+    if ($lease) { $lease.Dispose() }
+}
+if ($null -eq $metrics) { $metrics=[ordered]@{completed=$false;mode=$Mode;rejected_reasons=$reasons;stream_count=$Videos.Count} }
+$report=[ordered]@{schema=1;kind='bridge';build=$build;ffmpeg=$lock.version;stream_count=$Videos.Count;seconds=$Seconds;inputs=$inputs;metrics=$metrics;rejected_reasons=$reasons;exit_code=$exitCode}
+$name='bridge-benchmark-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)+'.json'
+$report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Encoding UTF8
+Write-Host ("completed={0}; abi={1}; reopen={2}; shutdown={3}; submitted={4}; completions={5}; submit_max_ms={6}" -f $metrics.completed,$metrics.abi_verified,$metrics.reopen_verified,$metrics.shutdown_verified,$metrics.submitted,$metrics.completions,$metrics.submit_max_ms)
+Write-Host ("play_sets={0}; play_present_fps={1}; play_dropped={2}; playback_target_met={3}; queue_peak={4}" -f $metrics.play_sets,$metrics.play_present_fps,$metrics.play_dropped,$metrics.playback_target_met,$metrics.queue_peak_sets)
+foreach ($reason in $reasons) { Write-Host "  Rejected: $reason" }
+Write-Host "Share only this report: $name"
+if ($exitCode -ne 0) {exit 2}
+exit 0
