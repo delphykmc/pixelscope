@@ -161,6 +161,11 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.session.poll()[0].error, "NATIVE_ERROR")
         self.assertIsNone(self.session.snapshot().expected_sets)
 
+    def test_fixed_native_operation_label_is_preserved(self):
+        req = self.session.open([r"C:\a"], seconds=1)
+        self.lib.complete(req.id, Outcome.FAILED, b"metadata preflight rejected")
+        self.assertEqual(self.session.poll()[0].error, "METADATA_PREFLIGHT_REJECTED")
+
     def test_play_requires_observed_seek_position(self):
         self.open()
         seek = self.session.submit(Command.SEEK, 5)

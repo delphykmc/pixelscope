@@ -23,6 +23,13 @@ class Playback:
         self.seek_target: int | None = None
         self._seek_generation = 0
         self.error: str | None = None
+        self.open_failed = False
+        self.shutdown_error: str | None = None
+        self.closing_started: float | None = None
+        self._seek_started: float | None = None
+        self._seek_kind = ""
+        self.last_seek_ms: float | None = None
+        self.last_seek_kind = ""
         self.closing = False
         self._shutdown_requested = False
         self.destroyed = False
@@ -47,6 +54,7 @@ class Playback:
 
     def open(self, paths: tuple[str, ...], seconds: int, hwnd: int) -> None:
         self._open_started = perf_counter()
+        self.open_failed = True
         try:
             self.pending = self.session.open(
                 paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
@@ -83,18 +91,26 @@ class Playback:
         if command == Command.SEEK:
             self.seek_target = ordinal
             self._seek_generation = s.generation
+            self._seek_started = perf_counter()
+            direction = ("previous" if s.position is not None and ordinal == s.position - 1
+                         else "next" if s.position is not None and ordinal == s.position + 1
+                         else "jump")
+            self._seek_kind = f"{direction}, {'indexed' if ordinal < s.indexed_sets else 'unverified'}"
 
     def close(self) -> None:
         if self.destroyed or self._shutdown_requested:
             return
+        if not self.closing:
+            self.closing_started = perf_counter()
         self.closing = True
         self.seek_target = None
+        self.snapshot = None
         try:
             self.session.request_shutdown()
         except VideoError as exc:
-            if self.error is None:
-                self.error = exc.code
+            self.shutdown_error = exc.code
             return
+        self.shutdown_error = None
         self._shutdown_requested = True
 
     def _fail(self, code: str) -> None:
@@ -113,6 +129,7 @@ class Playback:
             if not self.closing and result.outcome != Outcome.OK:
                 self._fail(result.error or result.outcome.name)
             elif not self.closing and result.request.command == Command.OPEN:
+                self.open_failed = False
                 self.open_ms = (perf_counter() - self._open_started) * 1000
         if self.closing:
             if self._shutdown_requested and self.session.try_destroy():
@@ -143,3 +160,7 @@ class Playback:
             and s.generation > self._seek_generation
         ):
             self.seek_target = None
+            if self._seek_started is not None:
+                self.last_seek_ms = (perf_counter() - self._seek_started) * 1000
+                self.last_seek_kind = self._seek_kind
+                self._seek_started = None

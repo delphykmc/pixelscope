@@ -130,7 +130,7 @@ def test_closing_active_open_preserves_surface_until_destroy(qtbot, monkeypatch)
         handle = int(surface.winId())
         assert handle != 0
         assert not window.close()
-        assert window.isVisible() and surface.isVisible()
+        assert window.isVisible() and not surface.isVisible()
         assert int(surface.winId()) == handle
         session.request_shutdown.assert_called_once()
         session.poll.return_value = (Completion(request, Outcome.CANCELLED, None),)
@@ -139,3 +139,52 @@ def test_closing_active_open_preserves_surface_until_destroy(qtbot, monkeypatch)
         assert window._video_viewer is None
     finally:
         session.try_destroy.return_value = True
+
+
+def test_failed_open_hides_surface_until_destroy_then_reports_metadata(qtbot, monkeypatch):
+    from pixelscope.ui import video_viewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    inspect = Mock(return_value="Source 1: INSUFFICIENT_CLIP_DURATION")
+    monkeypatch.setattr(video_viewer, "inspect_rejected_sources", inspect)
+    viewer = video_viewer.VideoViewer()
+    qtbot.addWidget(viewer)
+    viewer.show()
+    runtime = Mock(spec=Runtime)
+    session = Mock(spec=Session)
+    runtime.create_session.return_value = session
+    request = Request(1, 1, 1, Command.OPEN)
+    session.open.return_value = request
+    session.poll.side_effect = [(Completion(request, Outcome.FAILED, "METADATA_PREFLIGHT_REJECTED"),)]
+    session.try_destroy.return_value = False
+    viewer._runtime = runtime
+    try:
+        viewer.open_paths(("C:\\test.mp4",), 60)
+        viewer._timer.stop()
+        old = viewer.viewport.surface
+        handle = int(old.winId())
+        viewer._tick()
+        assert not old.isVisible()
+        assert viewer.viewport.surface is old and int(old.winId()) == handle
+        assert not viewer.progress.isVisible()
+        assert not viewer.open_button.isEnabled()
+        assert "Releasing native session" in viewer.status.text()
+        inspect.assert_not_called()
+        session.poll.side_effect = None
+        session.poll.return_value = ()
+        session.try_destroy.return_value = True
+        viewer._tick()
+        assert viewer.viewport.surface is not old
+        qtbot.waitUntil(lambda: viewer._diagnostic_future.done())
+        viewer._tick()
+        assert viewer.open_button.isEnabled()
+        assert "INSUFFICIENT_CLIP_DURATION" in viewer.status.text()
+        inspect.assert_called_once()
+    finally:
+        session.poll.side_effect = None
+        session.poll.return_value = ()
+        session.try_destroy.return_value = True
+        viewer.close()
+        if viewer._playback is not None or viewer._diagnostic_future is not None:
+            viewer._tick()

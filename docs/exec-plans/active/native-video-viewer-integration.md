@@ -322,3 +322,27 @@ the frozen renderer does not draw in the Qt paint event. If repaint fails,
 record it as an engine correction candidate, not a Python rendering workaround.
 Report actual source count, frame counts, drops, observed performance and
 any incorrect display. Run full Windows pytest before merge.
+
+### V02f owner feedback follow-up
+
+A working test source but rejected real source exposed the frozen bridge's
+fixed operation labels being collapsed to `NATIVE_ERROR`. Preserve exact
+known labels (never arbitrary path-bearing native text). For metadata or
+unclassified OPEN failure only, independently inspect source metadata after
+native teardown, on the worker, using ffprobe and DLLs extracted from the
+same SHA256-pinned SDK into a fresh temporary directory. No PATH ffprobe or
+normal playback overhead. The report is best-effort, not authoritative native
+rejection detail; multi-video-stream selection, frame-level VFR and GPU errors
+may remain unresolved. Real SDK smoke exercises short-prefix rejection.
+
+Hide and retire the DXGI surface per session, keeping the old HWND alive
+until native destroy. Show shutdown progress as elapsed text instead of an
+opening animation on failure; Open stays disabled until completion drain and
+safe destroy. Do not force native thread termination. A failed shutdown
+request can be retried with Close videos. Add observational seek latency
+(direction and whether the target was already verified at submission); do not
+change cache budget, GOP seek policy or engine freeze in this candidate.
+Owner retest: open a known accepted clip, close, open the rejected real clip,
+confirm no prior frame and inspect the error/reason; reduce Prefix if reported
+short. Reopen accepted clip, seek backward/forward and to an unverified
+position, record displayed seek ms; repeat the normal-play regression.

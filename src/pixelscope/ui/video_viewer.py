@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from time import perf_counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QPaintEvent, QPalette, QResizeEvent
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from pixelscope.video import Command, State, VideoError, load_runtime
 from pixelscope.video.playback import Playback
+from pixelscope.video.diagnostics import inspect_rejected_sources
 from pixelscope.video.runtime import Runtime
 
 _RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
@@ -29,7 +31,7 @@ _ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
 
 
 class _Surface(QWidget):
-    """Preserve one native child HWND; only DXGI draws its content."""
+    """One native child HWND per session; only DXGI draws its content."""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -51,6 +53,15 @@ class _Viewport(QWidget):
         self.surface = _Surface(self)
         self.surface.hide()
         self._aspect = 16 / 9
+
+    def retire_surface(self) -> None:
+        # Only after native destroy, or before any session was created.
+        self.surface.hide()
+        self.surface.deleteLater()
+        self.surface = _Surface(self)
+        self.surface.hide()
+        self._aspect = 16 / 9
+        self.fit()
 
     def set_aspect(self, aspect: float) -> None:
         if aspect != self._aspect:
@@ -88,6 +99,9 @@ class VideoViewer(QMainWindow):
         self._loader = runtime_loader
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-runtime")
         self._future: Future[Runtime] | None = None
+        self._diagnostic_future: Future[str] | None = None
+        self._diagnostic_detail = ""
+        self._archive = ""
         self._runtime: Runtime | None = None
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
@@ -159,7 +173,7 @@ class VideoViewer(QMainWindow):
         self._refresh()
 
     def choose_videos(self) -> None:
-        if self._window_close or self._playback is not None or self._future is not None:
+        if self._window_close or self._playback is not None or self._future is not None or self._diagnostic_future is not None:
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
@@ -168,7 +182,7 @@ class VideoViewer(QMainWindow):
             self.open_paths(tuple(paths), self.prefix.value())
 
     def open_paths(self, paths: tuple[str, ...], seconds: int) -> None:
-        if self._window_close or self._future is not None or self._playback is not None:
+        if self._window_close or self._future is not None or self._playback is not None or self._diagnostic_future is not None:
             return
         if not 1 <= len(paths) <= 4 or not 1 <= seconds <= 600:
             self._error = "Select 1–4 videos and a 1–600 second prefix."
@@ -180,6 +194,8 @@ class VideoViewer(QMainWindow):
             self._refresh()
             return
         self._error = None
+        self._diagnostic_detail = ""
+        self._archive = archive
         self._paths, self._seconds = paths, seconds
         self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
         self._cancel_load = False
@@ -203,17 +219,23 @@ class VideoViewer(QMainWindow):
             playback = Playback(runtime.create_session())
         except VideoError as exc:
             self._error = exc.code
-            self.viewport.surface.hide()
+            self.viewport.retire_surface()
+            self._hwnd = 0
             return
         self._playback = playback
         playback.open(self._paths, self._seconds, self._hwnd)
+        if playback.closing:
+            self.viewport.surface.hide()
 
     def close_videos(self) -> None:
         self._cancel_load = True
         if self._future is not None:
             self._future.cancel()
+        if self._diagnostic_future is not None:
+            self._diagnostic_future.cancel()
         if self._playback is not None:
             self._playback.close()
+            self.viewport.surface.hide()
         self._refresh()
 
     def _tick(self) -> None:
@@ -231,6 +253,14 @@ class VideoViewer(QMainWindow):
                         self._error = "RUNTIME_PREPARATION_FAILED"
             if not self._cancel_load and not self._window_close:
                 self._start_session()
+        diagnostic = self._diagnostic_future
+        if diagnostic is not None and diagnostic.done():
+            self._diagnostic_future = None
+            if not self._cancel_load and not diagnostic.cancelled():
+                try:
+                    self._diagnostic_detail = diagnostic.result()
+                except Exception:
+                    self._diagnostic_detail = "Metadata inspection unavailable."
         playback = self._playback
         if playback is not None:
             try:
@@ -241,17 +271,24 @@ class VideoViewer(QMainWindow):
                 playback.close()
             if playback.error is not None:
                 self._error = playback.error
+            if playback.closing:
+                self.viewport.surface.hide()
             if playback.destroyed:
                 self._playback = None
-                self.viewport.surface.hide()
+                self.viewport.retire_surface()
                 self._hwnd = 0
+                if (playback.open_failed and self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
+                        and not self._cancel_load and not self._window_close):
+                    self._diagnostic_future = self._executor.submit(
+                        inspect_rejected_sources, self._paths, self._seconds, self._archive
+                    )
             else:
                 snap = playback.snapshot
                 if snap is not None and snap.width and snap.height:
                     aspect = snap.width / snap.height * (2 if len(self._paths) == 2 else 1)
                     self.viewport.set_aspect(aspect)
         self._refresh()
-        if self._future is None and self._playback is None:
+        if self._future is None and self._playback is None and self._diagnostic_future is None:
             self._timer.stop()
             if self._window_close:
                 self.close()
@@ -259,7 +296,7 @@ class VideoViewer(QMainWindow):
     def _refresh(self) -> None:
         playback = self._playback
         s = playback.snapshot if playback else None
-        busy = self._future is not None or playback is not None
+        busy = self._future is not None or playback is not None or self._diagnostic_future is not None
         interactive = bool(playback and playback.interactive and not self._window_close)
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close)
@@ -291,13 +328,27 @@ class VideoViewer(QMainWindow):
                 or (playback.pending is not None and playback.pending.command == Command.OPEN)
             )
         )
-        self.progress.setVisible(loading or bool(playback and playback.closing))
-        if self._error:
-            self.status.setText(f"Video error: {self._error}. Still-image workspace is unaffected.")
+        self.progress.setVisible(loading and not self._error and not self._cancel_load)
+        if playback and playback.closing:
+            elapsed = perf_counter() - (playback.closing_started or perf_counter())
+            prefix = f"Video error: {self._error}. " if self._error else ""
+            cleanup = f"Releasing native session ({elapsed:.1f} s)."
+            if playback.shutdown_error:
+                cleanup = f"Shutdown request failed: {playback.shutdown_error}. Retry Close videos."
+            elif elapsed >= 10:
+                cleanup += " Waiting for decoder/driver cleanup; do not reopen yet."
+            self.status.setText(prefix + cleanup)
+        elif self._diagnostic_future is not None:
+            self.status.setText(f"Video error: {self._error}. Native session released. "
+                                + ("Cancelling metadata inspection…" if self._cancel_load
+                                   else "Inspecting rejected source metadata (up to 5 s per source)…"))
+        elif self._error:
+            hint = ("Check Prefix length, SDR/HDR, frame rate, codec and rotation. "
+                    if self._error == "METADATA_PREFLIGHT_REJECTED" else "")
+            detail = f"\nIndependent metadata check:\n{self._diagnostic_detail}" if self._diagnostic_detail else ""
+            self.status.setText(f"Video error: {self._error}. {hint}Select another source.{detail}")
         elif self._future is not None:
             self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
-        elif playback and playback.closing:
-            self.status.setText("Closing native session…")
         elif playback and playback.seek_target is not None:
             self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
         elif loading:
@@ -312,6 +363,8 @@ class VideoViewer(QMainWindow):
                 metrics += f" · open {playback.open_ms:.0f} ms"
             if playback is not None and playback.first_present_ms is not None:
                 metrics += f" · first play present {playback.first_present_ms:.0f} ms"
+            if playback is not None and playback.last_seek_ms is not None:
+                metrics += f" · seek {playback.last_seek_ms:.0f} ms ({playback.last_seek_kind})"
             if not playing and s.play_wall_s > 0:
                 metrics += f" · measured {s.play_presented / s.play_wall_s:.3f} present fps"
             self.status.setText(metrics)
@@ -350,7 +403,7 @@ class VideoViewer(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._window_close = True
-        if self._future is not None or self._playback is not None:
+        if self._future is not None or self._playback is not None or self._diagnostic_future is not None:
             self.close_videos()
             event.ignore()
             return

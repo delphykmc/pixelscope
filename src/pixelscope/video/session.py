@@ -65,6 +65,35 @@ def _error(raw: bytes) -> str | None:
     # diagnostics are exposed; arbitrary native text is never forwarded.
     if not raw:
         return None
+    # Exact allowlist for the qualified bridge's fixed operation labels.
+    # Never normalize arbitrary strings (which could include filenames).
+    known = {
+        b"metadata preflight rejected": "METADATA_PREFLIGHT_REJECTED",
+        b"open input": "INPUT_OPEN_FAILED",
+        b"stream info": "STREAM_INFO_FAILED",
+        b"find video stream": "VIDEO_STREAM_NOT_FOUND",
+        b"no decoder": "DECODER_NOT_FOUND",
+        b"only H.264/HEVC supported": "UNSUPPORTED_CODEC",
+        b"decoder lacks D3D11VA": "D3D11VA_DECODER_UNAVAILABLE",
+        b"create D3D11VA device": "D3D11VA_DEVICE_FAILED",
+        b"open decoder": "DECODER_OPEN_FAILED",
+        b"hardware format not delivered": "HARDWARE_FORMAT_UNAVAILABLE",
+        b"decoder receive failure": "DECODER_RECEIVE_FAILED",
+        b"corrupt frame": "CORRUPT_FRAME",
+        b"seek keyframe": "KEYFRAME_SEEK_FAILED",
+        b"GPU completion timeout": "GPU_COMPLETION_TIMEOUT",
+        b"nstream swap chain": "SWAP_CHAIN_CREATE_FAILED",
+        b"nstream processor enumerator": "VIDEO_PROCESSOR_ENUMERATOR_FAILED",
+        b"nstream video processor": "VIDEO_PROCESSOR_CREATE_FAILED",
+        b"nstream processor input unsupported": "VIDEO_PROCESSOR_INPUT_UNSUPPORTED",
+        b"nstream unsupported surface format": "VIDEO_SURFACE_FORMAT_UNSUPPORTED",
+        b"nstream output view": "VIDEO_PROCESSOR_OUTPUT_VIEW_FAILED",
+        b"nstream present": "DXGI_PRESENT_FAILED",
+        b"nstream present not accepted": "DXGI_PRESENT_NOT_ACCEPTED",
+        b"nstream processor blit": "VIDEO_PROCESSOR_BLIT_FAILED",
+    }
+    if raw in known:
+        return known[raw]
     if re.fullmatch(rb"[A-Z][A-Z0-9_]{2,79}", raw):
         return raw.decode("ascii")
     return "NATIVE_ERROR"
