@@ -1,0 +1,79 @@
+#include "hdr_preview.hpp"
+#include "hdr_shader.hpp"
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using Microsoft::WRL::ComPtr;
+using namespace probe::hdr;
+void ok(HRESULT hr,const char* op){if(FAILED(hr))throw std::runtime_error(op);}
+ComPtr<ID3DBlob> compile(const char* entry,const char* target){
+    ComPtr<ID3DBlob> code,errors;
+    const auto hr=D3DCompile(shader_source,sizeof(shader_source)-1,"hdr_preview",nullptr,nullptr,
+        entry,target,D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&errors);
+    if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer());
+    ok(hr,"shader compilation");return code;
+}
+int main(){
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;
+    const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+    ok(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,&level,1,D3D11_SDK_VERSION,
+                         &device,nullptr,&ctx),"WARP");
+    const auto vc=compile("VS","vs_5_0"),pc=compile("PS","ps_5_0");
+    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
+    ok(device->CreateVertexShader(vc->GetBufferPointer(),vc->GetBufferSize(),nullptr,&vs),"VS");
+    ok(device->CreatePixelShader(pc->GetBufferPointer(),pc->GetBufferSize(),nullptr,&ps),"PS");
+    D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxAnisotropy=1;sd.MaxLOD=D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;ok(device->CreateSamplerState(&sd,&sampler),"sampler");
+    D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
+    ComPtr<ID3D11RasterizerState> raster;ok(device->CreateRasterizerState(&rd,&raster),"raster");
+    D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(ShaderParams);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11Buffer> constants;ok(device->CreateBuffer(&bd,nullptr,&constants),"constants");
+    D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=td.ArraySize=td.MipLevels=1;td.SampleDesc.Count=1;
+    td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> output,staging;ComPtr<ID3D11RenderTargetView> rtv;
+    ok(device->CreateTexture2D(&td,nullptr,&output),"output");
+    ok(device->CreateRenderTargetView(output.Get(),nullptr,&rtv),"RTV");
+    td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ok(device->CreateTexture2D(&td,nullptr,&staging),"staging");
+    auto plane=[&](DXGI_FORMAT format,const void* data,UINT bytes){
+        D3D11_TEXTURE2D_DESC desc{};desc.Width=desc.Height=desc.ArraySize=desc.MipLevels=1;
+        desc.Format=format;desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{};init.pSysMem=data;init.SysMemPitch=bytes;
+        ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11ShaderResourceView> srv;
+        ok(device->CreateTexture2D(&desc,&init,&texture),"plane");
+        ok(device->CreateShaderResourceView(texture.Get(),nullptr,&srv),"SRV");return srv;
+    };
+    D3D11_VIEWPORT vp{};vp.Width=vp.Height=1;vp.MaxDepth=1;
+    ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster.Get());
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
+    ctx->PSSetSamplers(0,1,sampler.GetAddressOf());ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+    for(auto transfer:{Transfer::hlg,Transfer::pq})for(bool full:{false,true}){
+        for(int y:{0,64,256,512,768,940,1023})for(int u:{64,512,960})for(int v:{64,512,960}){
+            const auto yy=static_cast<std::uint16_t>(y<<6);
+            const std::uint16_t uv[2]{static_cast<std::uint16_t>(u<<6),static_cast<std::uint16_t>(v<<6)};
+            const auto ys=plane(DXGI_FORMAT_R16_UNORM,&yy,sizeof(yy));
+            const auto cs=plane(DXGI_FORMAT_R16G16_UNORM,uv,sizeof(uv));
+            ID3D11ShaderResourceView* inputs[2]{ys.Get(),cs.Get()};
+            ShaderParams params;params.transfer=static_cast<std::uint32_t>(transfer);params.full_range=full?1u:0u;
+            ctx->UpdateSubresource(constants.Get(),0,nullptr,&params,0,0);
+            ctx->PSSetShaderResources(0,2,inputs);ctx->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+            ctx->Draw(3,0);
+            ID3D11ShaderResourceView* empty[2]{};ctx->PSSetShaderResources(0,2,empty);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);ctx->CopyResource(staging.Get(),output.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};ok(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"map");
+            const auto* p=static_cast<const float*>(mapped.pData);
+            const auto ref=preview(y,u,v,transfer,full);
+            const bool match=std::isfinite(p[0])&&std::isfinite(p[1])&&std::isfinite(p[2])&&
+                std::abs(p[0]-ref.r)<.002&&std::abs(p[1]-ref.g)<.002&&std::abs(p[2]-ref.b)<.002&&p[3]==1;
+            ctx->Unmap(staging.Get(),0);
+            if(!match)throw std::runtime_error("CPU/HLSL preview mismatch");
+        }
+    }
+    std::cout<<"HDR WARP synthetic-plane shader parity PASS\n";
+}

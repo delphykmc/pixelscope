@@ -1,0 +1,28 @@
+name: Native video HDR contract
+on:
+  pull_request:
+    paths:
+      - 'native/video_probe/hdr_*.hpp'
+      - 'native/video_probe/hdr_*test.cpp'
+      - 'native/video_probe/CMakeLists.txt'
+      - '.github/workflows/native-video-hdr-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hdr-contract:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: CPU reference and WARP shader parity
+        shell: pwsh
+        run: |
+          cmake -S native/video_probe -B temp/hdr-contract -A x64 -DPROBE_CONTRACTS_ONLY=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build temp/hdr-contract --config Release --target probe_hdr_preview_test probe_hdr_shader_test
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          ctest --test-dir temp/hdr-contract -C Release -R '^probe_hdr_' --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'HDR contract test failed' }

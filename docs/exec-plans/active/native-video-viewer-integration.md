@@ -346,3 +346,36 @@ Owner retest: open a known accepted clip, close, open the rejected real clip,
 confirm no prior frame and inspect the error/reason; reduce Prefix if reported
 short. Reopen accepted clip, seek backward/forward and to an unverified
 position, record displayed seek ms; repeat the normal-play regression.
+
+### V02g — staged smartphone video input (2026-12-30)
+
+Owner requests basic Galaxy Android 4K HDR MP4 playback before analysis.
+V02f remains a draft on hold for owner-local Windows retest. Stack candidate
+PRs without merging; independently review each slice and run deterministic
+checks. Keep the previously qualified SDR engine binary and artifact pinned
+until the combined Windows owner qualification. Do not change IQA or Handoff.
+
+1. HDR color contract: CPU reference and D3D11 pixel shader, synthetic-plane
+   Windows WARP parity; no decode/render wiring. BT.2020 NCL limited/full
+   10-bit P010, BT.2100 HLG (1000-nit reference, gamma 1.2) and PQ absolute
+   transfer. Fixed project preview curve maps 203 nit to 0.75 linear SDR,
+   compresses highlights, converts to BT.709 and encodes sRGB. Out-of-gamut
+   clipping is preview-only; not a BT.2446 compliance claim. No HDR10+
+   dynamic metadata, native HDR output, or quantitative analysis.
+2. Single-stream HDR GPU renderer: explicit source/frame color agreement,
+   GPU-local decoder slice copy into reusable SRV-capable texture, no CPU
+   readback, visible crop/chroma semantics and existing SDR path unchanged.
+3. Orthogonal display rotation and auto clip length, bounded full-clip mode;
+   explicit rejection of unsupported transforms, no implicit truncation.
+4. Single-stream VFR actual PTS scheduling and EOF, source gap vs engine
+   drop distinction, verified ordinal navigation; mixed-rate synchronization
+   and reverse cache optimization are separate.
+5. Integration/owner gates: actual Galaxy HLG/PQ sources (including short,
+   rotated and VFR), FHD/4K, correct preview color, reopen/cancel, seek and
+   60-second SDR 1–4 stream regression. HDR single-stream 4K30 target;
+   multiple HDR streams and native HDR monitor output are not yet qualified.
+
+HDR10+ is initially a PQ base-layer preview with dynamic metadata ignored.
+Keep original P010 and metadata separate from display conversion. The
+WARP test compares CPU and compiled HLSL using synthetic R16/R16G16 planes;
+not a decoder texture/view or hardware throughput qualification.
