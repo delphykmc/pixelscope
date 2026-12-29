@@ -1,6 +1,8 @@
 """Single-session host policy for the opt-in Viewer; independent of Qt."""
 from __future__ import annotations
 
+from time import perf_counter
+
 from ._abi import Command, Mode, Outcome, State, VideoError
 from .session import Request, Session, Snapshot
 
@@ -24,6 +26,11 @@ class Playback:
         self.closing = False
         self._shutdown_requested = False
         self.destroyed = False
+        # Observational host timings only; playback scheduling remains native.
+        self._open_started = 0.0
+        self._play_started: float | None = None
+        self.open_ms: float | None = None
+        self.first_present_ms: float | None = None
 
     @property
     def interactive(self) -> bool:
@@ -39,6 +46,7 @@ class Playback:
         )
 
     def open(self, paths: tuple[str, ...], seconds: int, hwnd: int) -> None:
+        self._open_started = perf_counter()
         try:
             self.pending = self.session.open(
                 paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
@@ -70,6 +78,8 @@ class Playback:
         if self.pending is None:
             # No admission means no request debt. User can retry.
             return
+        if command == Command.PLAY and s.position is None and self.first_present_ms is None:
+            self._play_started = perf_counter()
         if command == Command.SEEK:
             self.seek_target = ordinal
             self._seek_generation = s.generation
@@ -102,6 +112,8 @@ class Playback:
             self.pending = None
             if not self.closing and result.outcome != Outcome.OK:
                 self._fail(result.error or result.outcome.name)
+            elif not self.closing and result.request.command == Command.OPEN:
+                self.open_ms = (perf_counter() - self._open_started) * 1000
         if self.closing:
             if self._shutdown_requested and self.session.try_destroy():
                 self.destroyed = True
@@ -109,6 +121,9 @@ class Playback:
             return
         s = self.session.snapshot()
         self.snapshot = s
+        if self._play_started is not None and s.play_presented > 0:
+            self.first_present_ms = (perf_counter() - self._play_started) * 1000
+            self._play_started = None
         if s.state in (State.FAULTED, State.STOPPED, State.SHUTTING_DOWN):
             self._fail(s.error or s.state.name)
             return

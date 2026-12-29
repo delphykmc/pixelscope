@@ -281,7 +281,10 @@ accepted frame. Close videos requests terminal cooperative shutdown and
 drains all admitted completions before destroy; reopening creates a new
 handle. Failed native OPEN, late fault and missing/incompatible runtime
 are errors rather than automatic software fallback. Progress and actual
-position/verified-prefix/timed-play counts are shown. Main close checks
+position/verified-prefix/timed-play counts, queue peak, observed OPEN dispatch
+latency and first PLAY-present polling latency are shown. These host timings
+exclude the separate runtime integrity check and include GUI polling delay; they
+are observational only and never pace playback. Main close checks
 the existing confirmation before deferral; registration/path prep filters
 remain authoritative. A cancelled Review prompt leaves the video alive.
 Main close continues after the child completes close. No global worker

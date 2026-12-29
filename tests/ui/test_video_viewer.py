@@ -114,8 +114,14 @@ def test_closing_active_open_preserves_surface_until_destroy(qtbot, monkeypatch)
     session.poll.return_value = ()
     session.try_destroy.return_value = False
     session.snapshot.return_value = SimpleNamespace(
-        state=State.OPENING, width=0, height=0, expected_sets=None,
-        position=None, fps=0.0, play_presented=0, play_dropped=0,
+        state=State.OPENING,
+        width=0,
+        height=0,
+        expected_sets=None,
+        position=None,
+        fps=0.0,
+        play_presented=0,
+        play_dropped=0,
     )
     viewer._runtime = runtime
     try:

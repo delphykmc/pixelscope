@@ -52,9 +52,7 @@ class PlaybackTests(unittest.TestCase):
         self.playback.open(("C:\\a.mp4",), 60, 123)
 
     def complete_open(self):
-        self.session.poll.return_value = (
-            Completion(self.open_request, Outcome.OK, None),
-        )
+        self.session.poll.return_value = (Completion(self.open_request, Outcome.OK, None),)
         self.playback.tick()
         self.session.poll.return_value = ()
 
@@ -66,9 +64,15 @@ class PlaybackTests(unittest.TestCase):
         self.complete_open()
         self.assertTrue(self.playback.interactive)
         self.assertIsNone(self.playback.snapshot.position)
-        self.session.submit.return_value = Request(1, 1, 2, Command.PLAY)
+        self.assertIsNotNone(self.playback.open_ms)
+        play_request = Request(1, 1, 2, Command.PLAY)
+        self.session.submit.return_value = play_request
         self.playback.submit(Command.PLAY)
         self.session.submit.assert_called_once_with(Command.PLAY, 0)
+        self.session.poll.return_value = (Completion(play_request, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(State.PLAYING, position=0, play_presented=1)
+        self.playback.tick()
+        self.assertIsNotNone(self.playback.first_present_ms)
 
     def test_seek_completion_not_position_and_play_gate(self):
         self.complete_open()

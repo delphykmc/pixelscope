@@ -306,7 +306,12 @@ class VideoViewer(QMainWindow):
             metrics = (
                 f"{s.state.name.title()} · source {s.fps:.3f} fps · "
                 f"sets {s.play_sets} · presented {s.play_presented} · dropped {s.play_dropped}"
+                f" · queue peak {s.queue_peak_sets}"
             )
+            if playback is not None and playback.open_ms is not None:
+                metrics += f" · open {playback.open_ms:.0f} ms"
+            if playback is not None and playback.first_present_ms is not None:
+                metrics += f" · first play present {playback.first_present_ms:.0f} ms"
             if not playing and s.play_wall_s > 0:
                 metrics += f" · measured {s.play_presented / s.play_wall_s:.3f} present fps"
             self.status.setText(metrics)
