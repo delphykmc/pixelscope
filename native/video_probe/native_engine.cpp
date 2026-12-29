@@ -198,6 +198,7 @@ struct NativeEngine::Impl {
     }
     void open_resources(const EngineOptions& opts){
         const auto& paths=opts.inputs;
+        open_checkpoint(opts.open_cancel);
         r=NavReport{};r.interactive=diag_interactive;r.playback=diag_playback;
         r.requested_seconds=opts.index_seconds;r.cache_mib=opts.cache_mib;r.preview=opts.preview;
         hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
@@ -212,6 +213,7 @@ struct NativeEngine::Impl {
         std::vector<double> rates;
         r.stage="open";
         for(size_t i=0;i<paths.size();++i){
+            open_checkpoint(opts.open_cancel);
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
@@ -228,6 +230,7 @@ struct NativeEngine::Impl {
         std::vector<double> normalized(paths.size());
         while(r.indexed<expected){
             for(size_t i=0;i<paths.size();++i){
+                open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
                 auto* frame=dec[i]->next();auto& in=r.inputs[i];
                 const auto pts=checked_pts(frame,in.diag);
@@ -237,8 +240,10 @@ struct NativeEngine::Impl {
             }
             timeline.accept(normalized);++r.indexed;
         }
+        open_checkpoint(opts.open_cancel);
         require(timeline.covered(r.requested_seconds),"NAV_INDEX_INCOMPLETE");
         if(hw)drain_gpu(dec.front()->gpu());
+        open_checkpoint(opts.open_cancel);
         r.index_ms=seconds(begin)*1000;r.active_input=-1;
         if(hw){
             for(auto& d:dec)require(d->gpu()==dec.front()->gpu(),"NAV_DEVICE_MISMATCH");

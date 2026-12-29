@@ -391,3 +391,13 @@ release or source integration branch.
   artifact publisher is handed off to the bridge workflow. No production
   Python UI, A/B, analysis, Enterprise IQA or Handoff changes. Real GPU 4K
   60-second native/preview qualification and regression remain owner gates.
+
+- V02d-12 (stacked on V02d-11): owner reported expected bridge playback values,
+  but a longer apparent stall at opening and ending. Independent Qt child HWND
+  host separates single open/play/close from the retained lifecycle stress test.
+  Measure host-observed first frame, per-phase event-loop intervals, wrapper
+  overhead, close/shutdown and cooperative OPEN cancellation. Fixed native
+  render composition and bounded playback remain unchanged; owner must check
+  actual Windows GPU rendering, resize, heartbeat and cancellation. Temporary
+  hosted SW diagnostic has no real-time/geometry gate. No production UI, audio,
+  A/B, analysis, Enterprise IQA or Handoff changes. No merge before qualification.

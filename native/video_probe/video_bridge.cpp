@@ -76,6 +76,7 @@ struct pv_session{
     Wake wake;
     BridgeMailbox<Command> queue;
     pv_status status{};
+    std::atomic<bool> cancel_open{false};
     bool stopped=false;
     std::thread owner;
     pv_session(){
@@ -109,11 +110,15 @@ struct pv_session{
         case PV_CMD_OPEN:{
             if(engine.snapshot().state!=EngineState::closed)throw std::logic_error("ENGINE_ALREADY_OPEN");
             if(c.open.mode==DecodeMode::render&&!IsWindow(reinterpret_cast<HWND>(c.hwnd)))throw std::invalid_argument("BRIDGE_INVALID_HWND");
+            c.open.open_cancel=&cancel_open;
+            open_checkpoint(&cancel_open);
             engine.open(c.open);
+            open_checkpoint(&cancel_open);
             if(c.open.mode==DecodeMode::render){
                 try{engine.attach_renderer(reinterpret_cast<void*>(c.hwnd));}
                 catch(...){try{engine.close();}catch(...){}throw;}
             }
+            open_checkpoint(&cancel_open);
             break;}
         case PV_CMD_PLAY:engine.play();break;
         case PV_CMD_PAUSE:engine.pause();break;
@@ -136,6 +141,7 @@ struct pv_session{
             if(command){
                 uint32_t outcome=PV_DONE_OK;char reason[PV_ERROR_CAPACITY]{};
                 try{dispatch(engine,*command);}
+                catch(const OpenCancelled& e){outcome=PV_DONE_CANCELLED;error_text(reason,e.what());}
                 catch(const std::logic_error& e){outcome=PV_DONE_REJECTED;error_text(reason,e.what());}
                 catch(const std::exception& e){outcome=PV_DONE_FAILED;error_text(reason,e.what());}
                 catch(...){outcome=PV_DONE_FAILED;error_text(reason,"BRIDGE_UNKNOWN_DISPATCH_ERROR");}
@@ -217,6 +223,7 @@ extern "C" pv_result PV_CALL pv_request_shutdown(pv_session* s){
     try{
         std::lock_guard<std::mutex> lock(s->mutex);
         if(s->stopped||s->queue.closing())return PV_OK;
+        s->cancel_open.store(true,std::memory_order_release);
         s->queue.shutdown();s->status.state=PV_STATE_SHUTTING_DOWN;s->status.has_target=0;s->status.target=0;
         s->sync_queue();s->wake.notify();return PV_OK;
     }catch(...){return PV_INTERNAL;}

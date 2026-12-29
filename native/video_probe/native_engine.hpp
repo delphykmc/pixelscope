@@ -1,5 +1,6 @@
 #pragma once
 #include "engine_state.hpp"
+#include "open_cancel.hpp"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -13,6 +14,7 @@ struct EngineOptions {
     int index_seconds=10;
     unsigned cache_mib=128;
     bool preview=false;
+    const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
 };
 struct EngineSnapshot {
     EngineState state=EngineState::closed;

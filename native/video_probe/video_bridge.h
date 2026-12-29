@@ -79,6 +79,8 @@ PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_option
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);
+/* Also requests cooperative cancellation of an active OPEN between safe
+ * decode/index checkpoints. Blocking driver/demux calls may still finish first. */
 PV_API pv_result PV_CALL pv_request_shutdown(pv_session* session);
 /* Returns PV_BUSY until the owner thread has completed engine destruction.
  * On success frees the handle. Do not call any function on it afterward. */
