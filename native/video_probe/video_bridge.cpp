@@ -79,7 +79,7 @@ struct pv_session{
     Wake wake;
     BridgeMailbox<Command> queue;
     pv_status status{};
-    uint64_t expected_sets=0;
+    uint64_t expected_sets=0,container_sets=0;
     std::atomic<bool> cancel_open{false};
     bool stopped=false;
     std::thread owner;
@@ -98,7 +98,7 @@ struct pv_session{
         status.state=translate(s.state);status.renderer_attached=s.renderer_attached?1u:0u;
         status.has_position=s.position.has_value()?1u:0u;status.position=s.position.value_or(0);
         status.has_target=s.target.has_value()?1u:0u;status.target=s.target.value_or(0);
-        status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;
+        status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;container_sets=s.container_sets;
         status.generation=s.generation;status.accepted=s.accepted;status.play_sets=s.play_sets;status.play_accepted=s.play_accepted;
         status.play_presented=s.play_presented;status.play_dropped=s.play_dropped;status.queue_peak_sets=s.queue_peak_sets;status.play_wall_s=s.play_wall_s;
         error_text(status.error,s.error.c_str());
@@ -181,7 +181,7 @@ struct pv_session{
         if(queue.active())queue.complete(PV_DONE_FAILED,"BRIDGE_OWNER_UNEXPECTED");
         queue.shutdown();
         status.state=PV_STATE_STOPPED;status.renderer_attached=0;status.has_position=status.has_target=0;
-        status.position=status.target=0;status.indexed_sets=0;expected_sets=0;status.width=status.height=0;status.fps=0;
+        status.position=status.target=0;status.indexed_sets=0;expected_sets=0;container_sets=0;status.width=status.height=0;status.fps=0;
         error_text(status.error,terminal);stopped=true;sync_queue();
     }
 };
@@ -218,6 +218,10 @@ extern "C" pv_result PV_CALL pv_submit_open_progressive(pv_session* s,const pv_o
 extern "C" pv_result PV_CALL pv_get_expected_sets(pv_session* s,uint64_t* out){
     if(!s||!out)return PV_INVALID_ARGUMENT;
     try{std::lock_guard<std::mutex> lock(s->mutex);*out=s->expected_sets;return PV_OK;}catch(...){return PV_INTERNAL;}
+}
+extern "C" pv_result PV_CALL pv_get_container_sets(pv_session* s,uint64_t* out){
+    if(!s||!out)return PV_INVALID_ARGUMENT;
+    try{std::lock_guard<std::mutex> lock(s->mutex);*out=s->container_sets;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
 extern "C" pv_result PV_CALL pv_submit(pv_session* s,uint32_t command,uint64_t ordinal,uint64_t* id){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;

@@ -6,7 +6,7 @@ on:
       - '.github/workflows/native-video-hdr-renderer.yml'
   push:
     branches:
-      - 'video/v02g6-static-crt'
+      - 'video/v02g8-edit-list-native'
     paths:
       - 'native/video_probe/**'
       - '.github/workflows/native-video-hdr-renderer.yml'
@@ -47,6 +47,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Single-frame fixture failed' }
           python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $single --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --single
           if ($LASTEXITCODE -ne 0) { throw 'Full clip single-frame proof failed' }
+          $base = Join-Path $env:RUNNER_TEMP 'v02g-edit-base.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30' -frames:v 12 -c:v libopenh264 -pix_fmt yuv420p -use_editlist 1 $base
+          if ($LASTEXITCODE -ne 0) { throw 'Edit-list fixture source failed' }
+          foreach ($removed in @(1,2,3)) {
+            $edited = Join-Path $env:RUNNER_TEMP "v02g-edit-$removed.mp4"
+            python native/video_probe/make_edit_list_fixture.py $base $edited --removed $removed
+            if ($LASTEXITCODE -ne 0) { throw 'Edit-list fixture patch failed' }
+            python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $edited --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --removed $removed
+            if ($LASTEXITCODE -ne 0) { throw "Edit-list EOF regression failed: $removed" }
+          }
       - name: Verify bridge PE direct dependencies (static CRT)
         shell: pwsh
         run: |
@@ -70,11 +80,11 @@ jobs:
           python native/video_probe/qt_first_session_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin"
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first real DLL lifecycle failed' }
       - name: Stage unqualified candidate artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g6-static-crt'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g8-edit-list-native'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $dest = 'temp/phone-crt-candidate'
+          $dest = 'temp/phone-edit-candidate'
           New-Item -ItemType Directory -Path $dest -Force | Out-Null
           foreach ($name in @('pixelscope_video_bridge.dll','pixelscope_navigation_probe.exe','pixelscope_bridge_probe.exe')) {
             Copy-Item "temp/hdr-engine/Release/$name" $dest
@@ -86,18 +96,18 @@ jobs:
             sdk_sha256 = $lock.sha256
             sdk_archive = $lock.archive
             gpu_qualified = $false
-            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR and single-frame, portable contracts'
+            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 EOF shortfall and rejection, portable contracts'
             crt = 'MSVC static /MT'
           }
-          $manifest | ConvertTo-Json | Set-Content "$dest/phone-crt-candidate.json" -Encoding utf8NoBOM
+          $manifest | ConvertTo-Json | Set-Content "$dest/phone-edit-candidate.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g6-static-crt'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g8-edit-list-native'
         with:
-          name: phone-crt-candidate
-          path: temp/phone-crt-candidate/
+          name: phone-edit-candidate
+          path: temp/phone-edit-candidate/
           if-no-files-found: error
   publish-candidate:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g6-static-crt'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g8-edit-list-native'
     needs: candidate-build
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -112,20 +122,20 @@ jobs:
           ref: artifacts/native-video-phone-candidate
       - uses: actions/download-artifact@v4
         with:
-          name: phone-crt-candidate
-          path: phone-crt-candidate
+          name: phone-edit-candidate
+          path: phone-edit-candidate
       - name: Commit candidate only to dedicated artifact branch
         shell: bash
         run: |
           set -euo pipefail
-          current=$(git ls-remote origin refs/heads/video/v02g6-static-crt | cut -f1)
+          current=$(git ls-remote origin refs/heads/video/v02g8-edit-list-native | cut -f1)
           if [ "$current" != "$GITHUB_SHA" ]; then
             echo "A newer candidate exists; refusing stale publication."
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add phone-crt-candidate/
+          git add phone-edit-candidate/
           if git diff --cached --quiet; then
             exit 0
           fi

@@ -52,7 +52,7 @@ struct NavReport {
     std::string mode="unknown",stage="arguments",error;
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
-    size_t indexed=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
+    size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t decode_work=0;
     bool inflight_cancel_verified=false;
     double index_ms=0;
@@ -85,6 +85,7 @@ struct NavReport {
                  <<",\"lifecycle_stop_max_ms\":"<<lifecycle_stop_max_ms<<",\"lifecycle_close_max_ms\":"<<lifecycle_close_max_ms
                  <<",\"completed\":"<<completed<<",\"interactive\":"<<interactive<<",\"preview\":"<<preview
                  <<",\"stream_count\":"<<inputs.size()<<",\"index_seconds\":"<<requested_seconds<<",\"indexed_sets\":"<<indexed
+                 <<",\"container_sets\":"<<container_sets<<",\"playable_sets\":"<<playable_sets
                  <<",\"progressive\":"<<progressive<<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
@@ -256,12 +257,12 @@ struct NativeEngine::Impl {
         probe::NStreamTimeline timeline(rates,full_clip);
         size_t expected=0;
         if(full_clip){
-            // MP4 sample-table frame count supplies the provisional ordinal
-            // range; prove it against actual decoded EOF before committing the last row.
+            // MP4 sample-table count is only the bounded upper limit. Full clip
+            // publishes its playable count only after actual decoder EOF.
             const auto count=dec.front()->stream()->nb_frames;
             require(std::isfinite(first.duration_s)&&first.duration_s>0&&first.duration_s<=600,"FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN");
             require(count>0&&count<=18000,"FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN");
-            expected=static_cast<size_t>(count);
+            expected=static_cast<size_t>(count);r.container_sets=expected;
         }else expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
         total_sets=expected;
@@ -269,18 +270,27 @@ struct NativeEngine::Impl {
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
-        while(r.indexed<initial){
+        while(full_clip||r.indexed<initial){
             probe::IndexedRow row{};
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
                 auto* frame=dec[i]->next();auto& in=r.inputs[i];
+                if(full_clip){
+                    if(!frame){
+                        if(r.indexed!=expected)require(dec[i]->stream()->duration>0,"FULL_CLIP_EDIT_DURATION_MISMATCH");
+                        total_sets=progressive->seal_full_clip();
+                        r.playable_sets=total_sets;
+                        break;
+                    }
+                    require(r.indexed<expected,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                }
                 const auto pts=checked_pts(frame,in.diag);
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
                 if(progressive){
-                    if(in.diag.phone_preview){
+                    if(r.indexed==0&&in.diag.phone_preview){
                         const auto* side=av_frame_get_side_data(frame,AV_FRAME_DATA_DISPLAYMATRIX);
                         if(side){
                             const auto q=display_quarter_bytes(side->data,side->size);
@@ -289,7 +299,7 @@ struct NativeEngine::Impl {
                             in.diag.rotation=*q==3?-90.0:90.0*(*q);
                         }
                     }
-                    if(hdr_color){
+                    if(r.indexed==0&&hdr_color){
                         hdr_color->rotation=in.diag.rotation_quarters;
                         // Resolve absent stream metadata once from the first frame;
                         // reject later explicit conflicts instead of changing preview.
@@ -300,12 +310,9 @@ struct NativeEngine::Impl {
                         first_hdr=probe::hdr::inspect_frame(*frame,*hdr_color,dec.front()->gpu()->device);
                     }else validate_progressive_frame(frame);
                     row[i]={pts,normalized[i],hw?0:in.luma.back(),frame_duration(frame,i)};
-                    if(full_clip&&expected==1){
-                        open_checkpoint(opts.open_cancel);
-                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
-                    }
                 }
             }
+            if(full_clip&&r.playable_sets)break;
             timeline.accept(normalized);
             if(progressive)progressive->append(r.indexed,row);
             ++r.indexed;
@@ -327,7 +334,7 @@ struct NativeEngine::Impl {
         mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
         cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
         position.resize(paths.size());
-        if(progressive)for(auto& p:position)p=0;
+        if(progressive&&!full_clip)for(auto& p:position)p=0;
         worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
         state.opened();r.stage="ready";
     }
@@ -402,16 +409,12 @@ struct NativeEngine::Impl {
                     if(position[i]!=std::optional<size_t>{n-1}&&!progressive_existing(i,n-1,request,result))return false;
                     if(!mailbox->current(request.generation))return false;
                     auto* frame=dec[i]->next();
-                    if(full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
                     validate_progressive_frame(frame);
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     position[i]=n;
                     if(n==target)retain(*set,frame,cacheable);
-                    if(full_clip&&n+1==total_sets){
-                        if(!mailbox->current(request.generation))return false;
-                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
-                    }
+
                 }
                 if(!mailbox->current(request.generation))return false;
                 progressive->append(n,row);
@@ -650,7 +653,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     if(s.state==EngineState::closed)return s;
     s.position=i.state.position();
     if(i.pending)s.target=i.desired;
-    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.generation=i.generation;s.accepted=i.r.accepted;
+    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}

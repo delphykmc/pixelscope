@@ -25,6 +25,7 @@ int main(){
         row[0]={static_cast<int64_t>(i+1),times[i],0,.033};
         phone.append(i,row);
     }
+    check(phone.seal_full_clip()==4);
     check(phone.size()==4&&std::abs(*phone.relative(2,1)-.1)<1e-9);
     check(phone.at(3,0).duration_seconds==.033);
     bool rejected=false;try{probe::ProgressiveIndex invalid({30,30},4,0,true);}
@@ -38,12 +39,30 @@ int main(){
     probe::ProgressiveIndex tail_limit({30},2,600,true);
     row[0]={1,0,0,.033};tail_limit.append(0,row);
     row[0]={2,599,0,2};
-    rejected=false;try{tail_limit.append(1,row);}catch(const std::runtime_error&){rejected=true;}
-    check(rejected&&tail_limit.size()==1);
-    row[0]={2,599,0,0};tail_limit.append(1,row);
-    check(tail_limit.at(1,0).duration_seconds==1);
+    tail_limit.append(1,row);
+    rejected=false;try{tail_limit.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&tail_limit.size()==2);
+    probe::ProgressiveIndex fallback({30},2,600,true);
+    row[0]={1,0,0,.033};fallback.append(0,row);
+    row[0]={2,599,0,0};fallback.append(1,row);
+    check(fallback.seal_full_clip()==2&&fallback.at(1,0).duration_seconds==1);
     probe::ProgressiveIndex one({30},1,.12,true);
     row[0]={1,7,0,0};one.append(0,row);
+    check(one.seal_full_clip()==1);
     check(one.at(0,0).duration_seconds==.12);
+    for(size_t lost=0;lost<=4;++lost){
+        probe::ProgressiveIndex edits({30},12,double(12-lost)/30,true);
+        for(size_t n=0;n<12-lost;++n){
+            row[0]={static_cast<int64_t>(n),n/30.0,0,1/30.0};
+            edits.append(n,row);
+        }
+        rejected=false;
+        try{check(edits.seal_full_clip()==12-lost);}catch(const std::runtime_error&){rejected=true;}
+        check(rejected==(lost>2));
+    }
+    probe::ProgressiveIndex outside({30},3,.025,true);
+    row[0]={1,0,0,.033};outside.append(0,row);
+    rejected=false;try{outside.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
     std::cout<<"progressive verified prefix/transaction/PTS contract PASS\n";
 }

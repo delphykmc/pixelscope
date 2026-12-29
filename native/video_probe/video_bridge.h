@@ -83,9 +83,11 @@ PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_option
 /* Opt-in progressive open: indexed_sets is the proven contiguous prefix,
  * not the estimated requested total. Existing pv_submit_open remains eager.
  * index_seconds=0 is a bounded full clip (single source; verified decoded
- * EOF must match provisional stream sample count). Positive seconds retain CFR. */
+ * EOF determines playable count, with bounded shortfall from container count). Positive seconds retain CFR. */
 PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_expected_sets);
+/* Full clip only: original container sample-table upper bound; zero otherwise. */
+PV_API pv_result PV_CALL pv_get_container_sets(pv_session* session,uint64_t* out_container_sets);
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);

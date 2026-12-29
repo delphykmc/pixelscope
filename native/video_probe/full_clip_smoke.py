@@ -11,7 +11,9 @@ from pathlib import Path
 from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 
 
-def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
+def run(
+    dll: Path, video: Path, ffprobe: Path, single: bool = False, removed: int = 0
+) -> None:
     info = json.loads(
         subprocess.check_output(
             [
@@ -29,11 +31,14 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
         )
     )
     frames = info["frames"]
-    count = int(info["streams"][0]["nb_frames"])
+    container = int(info["streams"][0]["nb_frames"])
+    count = len(frames)
     pts = [float(frame["best_effort_timestamp_time"]) for frame in frames]
     gaps = [b - a for a, b in zip(pts[:-1], pts[1:], strict=True)]
-    assert count == len(frames)
-    if single:
+    assert container - count == removed, "fixture must have the intended edit-list shortfall"
+    if removed:
+        assert container == 12
+    elif single:
         assert count == 1
     else:
         assert count > 3
@@ -45,6 +50,7 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
             "pv_create": [c.POINTER(PTR)],
             "pv_submit_open_progressive": [PTR, c.POINTER(Open), c.POINTER(U64)],
             "pv_get_expected_sets": [PTR, c.POINTER(U64)],
+            "pv_get_container_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_get_status": [PTR, c.POINTER(Status)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
@@ -62,27 +68,31 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
             assert lib.pv_get_status(session, c.byref(s)) == 0
             return s
 
-        def wait(predicate, timeout=30.0):
+        def wait(predicate, timeout=30.0, allow_fault=False):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if predicate():
                     return
                 s = status()
-                assert s.state != 6, s.error
+                assert allow_fault or s.state != 6, s.error
                 time.sleep(0.002)
             raise RuntimeError("full clip bridge timeout")
 
-        def complete(request):
+        def complete(request, reject=False):
             def poll():
                 done = abi(Completion)
                 code = lib.pv_poll_completion(session, c.byref(done))
                 assert code in (0, 5)
                 if code == 0:
-                    assert done.request_id == request.value and done.outcome == 0, done.error
+                    assert done.request_id == request.value
+                    if reject:
+                        assert done.outcome == 2 and done.error == b"FULL_CLIP_FRAME_COUNT_MISMATCH"
+                    else:
+                        assert done.outcome == 0, done.error
                     return True
                 return False
 
-            wait(poll)
+            wait(poll, allow_fault=reject)
 
         def command(kind, ordinal=0):
             request = U64()
@@ -95,10 +105,16 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
             opts.paths[0] = str(video)
             request = U64()
             assert lib.pv_submit_open_progressive(session, c.byref(opts), c.byref(request)) == 0
-            complete(request)
+            complete(request, reject=removed > 2)
+            if removed > 2:
+                print(f"Edit-list excessive shortfall rejected: container={container}, decoded={count}")
+                return
             expected = U64()
             assert lib.pv_get_expected_sets(session, c.byref(expected)) == 0
-            assert expected.value == count and status().indexed_sets == 1
+            original = U64()
+            assert lib.pv_get_container_sets(session, c.byref(original)) == 0
+            assert original.value == container
+            assert expected.value == count and status().indexed_sets == count
             command(2)
             wait(lambda: status().state == 5, timeout=pts[-1] - pts[0] + 30)
             s = status()
@@ -118,7 +134,9 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False) -> None:
             while status().state != 10 and time.monotonic() < deadline:
                 time.sleep(0.005)
             assert status().state == 10 and lib.pv_destroy(session) == 0
-    if single:
+    if removed:
+        print(f"Edited full clip SW PASS: container={container}, playable={count}")
+    elif single:
         print("Full clip SW single-frame EOF PASS")
     else:
         print(f"Full clip SW VFR PASS: {count} frames, PTS gap {min(gaps):.4f}..{max(gaps):.4f}s")
@@ -130,5 +148,6 @@ if __name__ == "__main__":
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--ffprobe", type=Path, required=True)
     parser.add_argument("--single", action="store_true")
+    parser.add_argument("--removed", type=int, choices=(1, 2, 3), default=0)
     args = parser.parse_args()
-    run(args.dll.resolve(), args.video.resolve(), args.ffprobe.resolve(), args.single)
+    run(args.dll.resolve(), args.video.resolve(), args.ffprobe.resolve(), args.single, args.removed)

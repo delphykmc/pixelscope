@@ -43,20 +43,22 @@ Unverified seek targets extend the index sequentially; late invalid timing or
 format faults before accepting an invalid set. No estimated frame substitution.
 The caller should continue polling as usual. See QT_HOST.md for startup scope.
 
-### Candidate smartphone presentation dimensions (V02g3)
 
-For a newly supported single progressive render source with an orthogonal
-rotation, status width/height report display-oriented extents (swap for
-90/270 degrees), not coded raster dimensions. No struct/ABI layout change.
-The native diagnostics keep coded dimensions and rotation separately. The
-existing unrotated and strict multi-stream contracts retain their dimensions.
+### Full clip decoded EOF count (V02g8 candidate)
 
-### Candidate single-source whole clip (V02g4)
-
-`pv_submit_open_progressive` with `index_seconds=0` is opt-in, single source
-only. Existing positive prefix/eager requests are unchanged. The reported
-expected sets are the positive provisional container frame count; only
-indexed sets are proven. Commit the final row after matching decoded EOF.
-Unknown/over-limit count/duration and count disagreement fault explicitly;
-VFR uses actual monotonic PTS. Bound: 18,000 frames, declared duration <=600 s,
-actual terminal hold <=600.05 s from first PTS. ABI sizes unchanged.
+Full clip (index_seconds=0, single progressive source) now performs a
+cancel-checkpointed decode/index pass to actual EOF before publishing READY.
+Container AVStream.nb_frames is a positive <=18,000 upper bound; the
+actual nonzero decoded count sets the immutable expected ordinal count.
+An overrun or shortfall greater than two is a fault. A shortfall of one or
+two is accepted only with a known stream duration and last presentation
+inside the declared duration (2 ms endpoint rounding allowance and bounded
+end gap); no fabricated frames or silent truncation. The final hold is
+clamped to the edited duration for a tolerated shortfall. A shortfall is
+not by itself proof of an MP4 edit list, so report both counts, not a
+definitive diagnosis. No frame pixels retained during counting; the first
+play/seek decodes again from the verified PTS. Full-clip OPEN may take
+longer; positive prefix OPEN still seeds one row, and SDR 1–4 stream
+performance contracts are unchanged. Additive pv_get_container_sets()
+returns the original bound for full clip, zero otherwise; ABI v1 layouts
+unchanged. Existing pv_get_expected_sets() returns the playable count.

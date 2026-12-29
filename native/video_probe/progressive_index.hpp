@@ -20,6 +20,7 @@ class ProgressiveIndex {
     const double duration_,nominal_period_;
     const bool full_clip_;
     NStreamTimeline timeline_;
+    bool sealed_=false;
     std::vector<IndexedRow> rows_;
 public:
     ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false)
@@ -30,7 +31,7 @@ public:
     size_t size()const{std::lock_guard<std::mutex> lock(mutex_);return rows_.size();}
     void append(size_t ordinal,const IndexedRow& row){
         std::lock_guard<std::mutex> lock(mutex_);
-        if(ordinal!=rows_.size()||ordinal>=total_)throw std::logic_error("PROGRESSIVE_INDEX_ORDER");
+        if(sealed_||ordinal!=rows_.size()||ordinal>=total_)throw std::logic_error("PROGRESSIVE_INDEX_ORDER");
         std::vector<double> pts;pts.reserve(count_);
         for(size_t i=0;i<count_;++i){
             if(!rows_.empty()&&row[i].pts<=rows_.back()[i].pts)throw std::runtime_error("PROGRESSIVE_NON_MONOTONIC");
@@ -42,15 +43,30 @@ public:
         auto committed=row;
         if(full_clip_){
             if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
-            if(ordinal+1==total_){
-                double tail=row[0].duration_seconds;
-                if(!(std::isfinite(tail)&&tail>0))tail=duration_-elapsed;
-                if(!(std::isfinite(tail)&&tail>0))tail=nominal_period_;
-                if(elapsed+tail>600.05)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
-                committed[0].duration_seconds=tail;
-            }
         }else if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
         rows_.push_back(committed);timeline_=std::move(next);
+    }
+    // Only call after genuine decoder EOF. The sample table is an upper bound,
+    // not a promise that the edit list presents every stored sample.
+    size_t seal_full_clip(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!full_clip_||sealed_)throw std::logic_error("FULL_CLIP_SEAL_STATE");
+        if(rows_.empty()||total_-rows_.size()>2)throw std::runtime_error("FULL_CLIP_FRAME_COUNT_MISMATCH");
+        const auto elapsed=rows_.back()[0].seconds-rows_.front()[0].seconds;
+        double tail=rows_.back()[0].duration_seconds;
+        if(!(std::isfinite(tail)&&tail>0))tail=duration_-elapsed;
+        if(!(std::isfinite(tail)&&tail>0))tail=nominal_period_;
+        if(elapsed+tail>600.05)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
+        if(rows_.size()!=total_){
+            // A small shortfall is only admissible inside the declared edit
+            // duration, with millisecond rounding tolerance at the endpoint.
+            if(!(std::isfinite(duration_)&&elapsed<duration_&&elapsed+tail<=duration_+.002
+                 &&duration_-(elapsed+tail)<=std::max(.05,2*nominal_period_)))
+                throw std::runtime_error("FULL_CLIP_EDIT_DURATION_MISMATCH");
+            tail=std::min(tail,duration_-elapsed);
+        }
+        rows_.back()[0].duration_seconds=tail;sealed_=true;
+        return rows_.size();
     }
     IndexedSample at(size_t ordinal,size_t stream)const{
         std::lock_guard<std::mutex> lock(mutex_);
