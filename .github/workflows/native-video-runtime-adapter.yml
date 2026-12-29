@@ -1,0 +1,60 @@
+name: Native video runtime adapter
+on:
+  pull_request:
+    paths:
+      - 'src/pixelscope/video/**'
+      - 'tests/unit/test_video_native_*.py'
+      - 'scripts/video_native_runtime_smoke.py'
+      - '.github/workflows/native-video-runtime-adapter.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fake-abi:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          architecture: x64
+      - name: Focused stdlib adapter contract (no native DLL or Qt)
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD/src"
+          python -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v
+
+  real-sw:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5afe53f962a74612bd268eb5793b864371849902
+          path: temp/native-video-artifacts
+          persist-credentials: false
+          sparse-checkout: pixelscope_video_bridge.dll
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          architecture: x64
+      - name: Verify locked SDK and exercise qualified DLL (SW only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02e-sdk"
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          $archive = Join-Path "$env:RUNNER_TEMP/v02e-sdk" $lock.archive
+          $clip = Join-Path $env:RUNNER_TEMP 'v02e-smoke-30.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
+          $env:PYTHONPATH = "$PWD/src"
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/pixelscope_video_bridge.dll" --video $clip
+          if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }

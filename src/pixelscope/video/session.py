@@ -1,0 +1,347 @@
+"""Single-thread-owned asynchronous session; no Qt, frame transfer or waits."""
+
+from __future__ import annotations
+
+import ctypes as c
+import itertools
+import ntpath
+import re
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from . import _abi as a
+
+_sessions = itertools.count(1)
+
+
+@dataclass(frozen=True)
+class Request:
+    session: int
+    epoch: int
+    id: int
+    command: a.Command
+
+
+@dataclass(frozen=True)
+class Completion:
+    request: Request
+    outcome: a.Outcome
+    error: str | None
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    session: int
+    epoch: int
+    state: a.State
+    renderer_attached: bool
+    position: int | None
+    target: int | None
+    width: int
+    height: int
+    fps: float
+    indexed_sets: int
+    expected_sets: int | None
+    generation: int
+    accepted: int
+    play_sets: int
+    play_accepted: int
+    play_presented: int
+    play_dropped: int
+    queue_peak_sets: int
+    play_wall_s: float
+    pending_commands: int
+    pending_completions: int
+    outstanding_commands: int
+    active_request_id: int
+    last_completed_id: int
+    error: str | None
+
+
+def _error(raw: bytes) -> str | None:
+    # Native errors sometimes contain a source path. Only token-shaped
+    # diagnostics are exposed; arbitrary native text is never forwarded.
+    if not raw:
+        return None
+    if re.fullmatch(rb"[A-Z][A-Z0-9_]{2,79}", raw):
+        return raw.decode("ascii")
+    return "NATIVE_ERROR"
+
+
+def _integer(value: object, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+class Session:
+    """Created by Runtime. Keep a strong reference through try_destroy().
+
+    Call on one host thread. A borrowed render HWND stays alive through
+    successful CLOSE or STOPPED and destroy. No implicit shutdown/finalizer.
+    """
+
+    def __init__(self, lib: Any) -> None:
+        self._lib = lib
+        self._owner = threading.current_thread()
+        self._handle = a.PTR()
+        a.check(lib.pv_create(c.byref(self._handle)), "CREATE")
+        if not self._handle:
+            raise a.VideoError("CREATE_NULL_HANDLE")
+        self._session = next(_sessions)
+        self._epoch = 0
+        self._pending: dict[int, Request] = {}
+        self._last_id = 0
+        self._closing = False
+        self._destroyed = False
+        self._opened = False
+        self._expected: int | None = None
+        self._seek: tuple[Request, int, int] | None = None
+        self._seek_done = False
+
+    def _guard(self, *, destroyed_ok: bool = False) -> None:
+        if threading.current_thread() is not self._owner:
+            raise a.VideoError("SESSION_WRONG_THREAD")
+        if self._destroyed and not destroyed_ok:
+            raise a.VideoError("SESSION_DESTROYED")
+
+    def _admit(self, command: a.Command, epoch: int, fn: Any, *args: Any) -> Request | None:
+        self._guard()
+        if self._closing:
+            raise a.VideoError("SESSION_SHUTTING_DOWN")
+        if len(self._pending) >= 16:
+            return None
+        output = a.U64()
+        code = fn(self._handle, *args, c.byref(output))
+        if code == a.Result.BUSY:
+            return None
+        a.check(code, "SUBMIT")
+        if output.value <= self._last_id:
+            raise a.VideoError("ABI_REQUEST_ID")
+        self._last_id = output.value
+        request = Request(self._session, epoch, output.value, command)
+        self._pending[request.id] = request
+        return request
+
+    def open(
+        self,
+        paths: Iterable[str],
+        *,
+        seconds: int,
+        mode: a.Mode = a.Mode.SW,
+        cache_mib: int = 0,
+        preview: bool = False,
+        hwnd: int = 0,
+    ) -> Request | None:
+        """Submit progressive OPEN. None means backpressure, not accepted."""
+        self._guard()
+        if self._closing:
+            raise a.VideoError("SESSION_SHUTTING_DOWN")
+        if self._pending or self.snapshot().state != a.State.CLOSED:
+            raise a.VideoError("OPEN_REQUIRES_CLOSED_DRAINED")
+        if isinstance(paths, str | bytes):
+            raise ValueError("paths must be a sequence of absolute Windows paths")
+        path_tuple = tuple(paths)
+        if not 1 <= len(path_tuple) <= 4 or any(
+            not isinstance(p, str)
+            or "\0" in p
+            or not ntpath.splitdrive(p)[0]
+            or not ntpath.isabs(p)
+            or len(p.encode("utf-16-le", errors="surrogatepass")) >= 65536
+            for p in path_tuple
+        ):
+            raise ValueError("expected 1–4 absolute Windows paths")
+        mode = a.Mode(mode)
+        if not (
+            _integer(seconds, 1, 600)
+            and _integer(cache_mib, 0, 128)
+            and _integer(hwnd, 0, 2**64 - 1)
+            and isinstance(preview, bool)
+            and (bool(hwnd) == (mode == a.Mode.RENDER))
+        ):
+            raise ValueError("invalid OPEN options")
+        opts = a.abi(a.Open)
+        opts.mode, opts.stream_count = mode, len(path_tuple)
+        opts.index_seconds, opts.cache_mib = seconds, cache_mib
+        opts.preview, opts.hwnd = preview, hwnd
+        for index, path in enumerate(path_tuple):
+            opts.paths[index] = path
+        request = self._admit(
+            a.Command.OPEN, self._epoch + 1, self._lib.pv_submit_open_progressive, c.byref(opts)
+        )
+        if request:
+            self._epoch += 1
+            self._opened = False
+            self._expected = None
+            self._seek = None
+        return request
+
+    def submit(self, command: a.Command, ordinal: int = 0) -> Request | None:
+        self._guard()
+        command = a.Command(command)
+        if command == a.Command.OPEN:
+            raise ValueError("use open()")
+        if not _integer(ordinal, 0, 2**64 - 1) or (command != a.Command.SEEK and ordinal):
+            raise ValueError("invalid ordinal")
+        if command == a.Command.SEEK and self._expected is not None and ordinal >= self._expected:
+            raise ValueError("ordinal outside requested prefix")
+        if self._closing:
+            raise a.VideoError("SESSION_SHUTTING_DOWN")
+        previous_generation = 0
+        if command != a.Command.CLOSE:
+            if not self._opened or any(
+                r.command in (a.Command.OPEN, a.Command.CLOSE) for r in self._pending.values()
+            ):
+                raise a.VideoError("COMMAND_REQUIRES_OPEN")
+            status = self.snapshot()
+            previous_generation = status.generation
+            if status.state in (a.State.FAULTED, a.State.STOPPED, a.State.SHUTTING_DOWN):
+                raise a.VideoError("COMMAND_REQUIRES_OPERATIONAL")
+            if self._expected is None:
+                raise a.VideoError("OPEN_NOT_SETTLED")
+            if command == a.Command.SEEK and ordinal >= self._expected:
+                raise ValueError("ordinal outside requested prefix")
+            if command == a.Command.PLAY and self._seek is not None:
+                _, seek_ordinal, previous_generation = self._seek
+                if not (
+                    self._seek_done
+                    and not self._pending
+                    and status.state == a.State.PAUSED
+                    and status.position == seek_ordinal
+                    and status.generation > previous_generation
+                ):
+                    raise a.VideoError("PLAY_REQUIRES_ACCEPTED_SEEK")
+        request = self._admit(command, self._epoch, self._lib.pv_submit, command, ordinal)
+        if request and command == a.Command.SEEK:
+            self._seek = (request, ordinal, previous_generation)
+            self._seek_done = False
+        if request and command == a.Command.PLAY:
+            self._seek = None
+        return request
+
+    def poll(self, limit: int = 16) -> tuple[Completion, ...]:
+        """Return at most limit completions, in native completion order."""
+        self._guard()
+        if not _integer(limit, 1, 16):
+            raise ValueError("limit must be 1–16")
+        result = []
+        for _ in range(limit):
+            raw = a.abi(a.Completion)
+            code = self._lib.pv_poll_completion(self._handle, c.byref(raw))
+            if code == a.Result.EMPTY:
+                break
+            a.check(code, "POLL")
+            request = self._pending.get(raw.request_id)
+            if (
+                (raw.struct_size, raw.abi_version) != (152, 1)
+                or not request
+                or raw.command != request.command
+            ):
+                raise a.VideoError("ABI_COMPLETION_IDENTITY")
+            try:
+                outcome = a.Outcome(raw.outcome)
+            except ValueError:
+                raise a.VideoError("ABI_COMPLETION_OUTCOME") from None
+            del self._pending[request.id]
+            if request.command == a.Command.OPEN:
+                self._opened = outcome == a.Outcome.OK
+            elif request.command == a.Command.CLOSE and outcome == a.Outcome.OK:
+                self._opened, self._expected = False, None
+                self._seek = None
+            elif self._seek is not None:
+                if request == self._seek[0]:
+                    self._seek_done = outcome == a.Outcome.OK
+                elif (
+                    request.command == a.Command.STOP
+                    and outcome == a.Outcome.OK
+                    and request.id > self._seek[0].id
+                ):
+                    self._seek = None
+            result.append(Completion(request, outcome, _error(raw.error)))
+        return tuple(result)
+
+    def snapshot(self) -> Snapshot:
+        self._guard()
+        s = a.abi(a.Status)
+        a.check(self._lib.pv_get_status(self._handle, c.byref(s)), "STATUS")
+        if (s.struct_size, s.abi_version) != (288, 1):
+            raise a.VideoError("ABI_STATUS_LAYOUT")
+        try:
+            state = a.State(s.state)
+        except ValueError:
+            raise a.VideoError("ABI_STATUS_STATE") from None
+        # Query separately only after settled successful OPEN, before any
+        # other command. Expected count is immutable for that open epoch.
+        if (
+            self._opened
+            and self._expected is None
+            and not self._pending
+            and state in (a.State.READY, a.State.PAUSED, a.State.ENDED)
+        ):
+            out = a.U64()
+            a.check(self._lib.pv_get_expected_sets(self._handle, c.byref(out)), "EXPECTED")
+            if not 1 <= out.value <= 18000:
+                raise a.VideoError("ABI_EXPECTED_COUNT")
+            self._expected = out.value
+        expected = (
+            self._expected
+            if state
+            not in (
+                a.State.CLOSED,
+                a.State.CLOSING,
+                a.State.STOPPED,
+                a.State.SHUTTING_DOWN,
+            )
+            else None
+        )
+        return Snapshot(
+            self._session,
+            self._epoch,
+            state,
+            bool(s.renderer_attached),
+            s.position if s.has_position else None,
+            s.target if s.has_target else None,
+            s.width,
+            s.height,
+            s.fps,
+            s.indexed_sets,
+            expected,
+            s.generation,
+            s.accepted,
+            s.play_sets,
+            s.play_accepted,
+            s.play_presented,
+            s.play_dropped,
+            s.queue_peak_sets,
+            s.play_wall_s,
+            s.pending_commands,
+            s.pending_completions,
+            s.outstanding_commands,
+            s.active_request_id,
+            s.last_completed_id,
+            _error(s.error),
+        )
+
+    def request_shutdown(self) -> None:
+        self._guard()
+        if not self._closing:
+            a.check(self._lib.pv_request_shutdown(self._handle), "SHUTDOWN")
+            self._closing = True
+
+    def try_destroy(self) -> bool:
+        """Nonblocking; caller must drain all completions first."""
+        self._guard(destroyed_ok=True)
+        if self._destroyed:
+            return True
+        if self._pending:
+            return False
+        s = self.snapshot()
+        if s.state != a.State.STOPPED or s.outstanding_commands:
+            return False
+        code = self._lib.pv_destroy(self._handle)
+        if code == a.Result.BUSY:
+            return False
+        a.check(code, "DESTROY")
+        self._handle = a.PTR()
+        self._destroyed = True
+        return True

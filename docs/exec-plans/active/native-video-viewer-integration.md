@@ -1,0 +1,257 @@
+# Execution plan: Native Video Viewer integration (V02e–V04)
+
+Status: V02e implemented candidate — Windows owner and CI validation pending
+Owner: Core / public upstream
+Branch/PR: `video/v02e-native-runtime`, refs #265
+Last updated: 2026-12-29
+
+## Goal
+
+Use the already-qualified native video engine from the existing Pixelscope
+application, first as an opt-in independent video window. Establish a safe,
+testable runtime bridge before expanding the Viewer or integrating analysis.
+The standalone engine remains the performance reference, not a replacement
+for the still-image app.
+
+## Current baseline and ownership
+
+- MAIN `c383138d1125d5ba65c6194be1df94811161440f` (#278); post-merge Windows native,
+  change-scope and User Guide CI passed. Qualified native source
+  `aca5e5a8ae947f9b371175759228abdb5af884ed`.
+  See [engine freeze record](native-video-engine-freeze.md).
+- C ABI v1 in [video_bridge.h](../../../native/video_probe/video_bridge.h),
+  [bridge contract](../../../native/video_probe/BRIDGE.md) and
+  [Qt host qualification](../../../native/video_probe/QT_HOST.md).
+  Do not import the standalone smoke-script implementation as a production API.
+  Preserve historical #266/#267; do not merge their old Python player.
+- Core, generic viewer/video, analysis and releases are public/upstream-owned.
+  Enterprise IQA is exclusively downstream-owned. The old temporary handoff
+  has no active development or delivery role; neither sync nor cleanup is part
+  of this plan. Existing generic host/API and public contract compatibility
+  policy stays intact (see [ownership contract](../../iqa/IQA_OWNERSHIP.md)).
+  No private integration dependency. Existing #279 tracks intermittent UI test
+  settlement independently.
+
+## Scope and design
+
+### V02e — runtime adapter only
+
+Add a narrow Qt-free Python runtime/session module under the existing Core
+package (for example `pixelscope.video`, subject to architecture review).
+The only runtime interface is the pinned Windows x64 C ABI DLL; do not use
+OpenCV as a hidden fallback or create a second playback clock.
+
+- Explicit, local, absolute trusted runtime directory; verify bridge and
+  dependency identity against a trusted manifest digest or reviewed allowlist
+  pinned independently of the runtime directory (a co-located replaceable
+  manifest is not authentication). Verify extracted DLL byte hashes including
+  transitive FFmpeg DLLs against the approved inventory and hash-locked SDK.
+  Canonicalize paths and reject reparse/symlink escape. Perform expensive
+  integrity verification and loader initialization off the future GUI thread.
+  Use explicit Windows loader flags
+  restricted to the approved co-located runtime and System32, no implicit
+  current-directory/PATH/working-folder search or video-adjacent loading.
+  Check already-loaded conflicting bridge/FFmpeg modules by actual identity
+  and path; fail closed instead of relying on loader search order. Serialize
+  process-wide runtime identity/load/lifetime; retain any approved search
+  directory handle and library until all sessions have been destroyed. Do not ship unsigned
+  or unreviewed third-party binaries through the main source tree. Test owner
+  can stage the already-qualified artifact and exact hash-locked SDK manually.
+  Dependency provenance, license/notices and production packaging are a later
+  dedicated gate. Preserve CPython 3.10 x64 and PyInstaller 5.7 onedir.
+- Lazy import/load/availability query: unsupported platform/architecture,
+  missing/corrupt library, incompatible ABI/exports, SDK missing, and native
+  open failure are explicit and actionable. No dependency on the DLL for
+  startup or still-image features. Runtime availability is not a guarantee of
+  hardware codec support. A real render OPEN establishes actual support;
+  current ABI has no general adapter capability-query export.
+- Exact ctypes struct size/alignment (72/288/152 bytes) and ABI v1,
+  explicit typed command/result enums. Use progressive OPEN; validate path
+  count/arguments without synchronous per-frame or network file I/O on GUI.
+  Every accepted request receives exactly one completion; dispatch
+  acknowledgment is NOT presented-frame success. Poll bounded completions
+  and snapshot; account PV_BUSY, superseded requests, faulted state,
+  generation and expected vs verified prefix, without unbounded retries.
+  Own a host epoch per handle/open because request IDs can reset on new handle,
+  native generation resets on OPEN, and last_completed_id is not monotonic.
+  Query expected sets after stable successful OPEN (separate API/lock); do
+  not treat two asynchronous getter calls as an atomic snapshot.
+- Single owner for host-side handle, no calls after destroy, no finalizer
+  reliance, no blocking waits in GUI. Preserve borrowed HWND through close
+  completion or STOPPED and final destroy. CLOSE is a reusable queued engine
+  transition, not an interruption of executing OPEN. To cancel active OPEN,
+  request terminal shutdown, drain all admitted completions, await STOPPED,
+  destroy once, then create a new session for reopen. Recover FAULTED through
+  CLOSE or terminal shutdown; do not PLAY after SEEK until the requested
+  accepted paused position is observed. Blocking native I/O remains
+  cooperative; no forced in-process thread termination. On app shutdown,
+  initiate asynchronous stop and defer actual widget/parent destruction
+  until engine STOPPED. No blocking GUI teardown or global worker drain
+  introduced by video. Build fake-library/session tests for every transition.
+- Keep render engine source and ABI frozen unless a repeatable blocker requires
+  a separately reviewed engine correction and regression gate.
+- No production menu, visual widget or packaging modification in V02e.
+  An optional independent diagnostic may use real DLL SW mode for ABI smoke
+  (no claim of SW presentation). V02e is mergeable separately once its
+  actual DLL and deterministic contract checks pass.
+
+### V02f — application-connected independent Video Viewer
+
+One opt-in nonmodal video window, reachable via a minimal File > Open Videos
+action (provisional UX; owner review before implementing). Explicitly select
+1–4 local files; reuse the qualified Qt child HWND rendering pattern. Do not
+replace existing main-window image viewer, Files registry, Memo, session or
+analysis pipelines. Native GPU presentation, no normal-play frame readback.
+One window/session initially; explicit open/cancel/close/reopen, play/pause,
+stop, timeline, step, seek and atomic accepted-set position. Indeterminate
+loading/progress and clear error for unsupported hardware/source. The host
+adapts state, not frame pixels; use request IDs and generations to fence stale
+responses. A seek-0 initial paused preview, if implemented, is distinct from
+a ready-to-end playback benchmark (do not double count accepted frame 0).
+
+The current probe accepts only an explicit integer 1–600 second prefix from
+first decoded frame (not arbitrary in/out), up to 18,000 verified sets, CFR
+30/29.97, same dimensions/rate and supported H.264/HEVC SDR. Every selected
+source must cover the prefix; do not silently trim to the shortest. Unknown
+duration or late fault is surfaced; use the ABI expected-set count, not a
+hardcoded 1,800 except for exactly 30 fps × 60 s. Show the requested prefix
+and available verified prefix; no silent full-clip/truncated-duration claim. Defer long-clip/full duration policy,
+mixed dimensions/rates and VFR/HDR support to separately designed contracts.
+The current SW mode does not render. If no D3D11VA render support, fail
+gracefully and leave still-image work unaffected; explicitly defer true SW
+render fallback rather than mislabeling CPU decode-only as playback.
+
+Verify paused repaint, minimized/occluded recovery, child size/DPI, close
+while opening/seeking/playing, main-window exit while video window alive,
+and application re-open with same/new source. Before implementing V02f,
+review MainWindow's existing folder-registration close filter and
+`_confirm_close_request()`. A user's rejected close prompt must leave video
+alive; after confirmed close, defer actual main/window destruction until the
+video session drains and request one final ordinary close. Coordinate with
+existing two-phase close rather than block in contribution.shutdown() or
+re-enter prompts. Test prompt rejection and repeated close. The independent probe did not
+qualify all these. If paused repaint requires changes, isolate native
+correction rather than draw via Python. Keep actual Windows GPU qualification
+before claiming performance.
+
+### V02g — spatial presentation / synchronization
+
+After V02f acceptance, design GPU-native per-stream view transforms,
+synchronized pan/zoom and physical 100%, layout/primary source and explicit
+time/ordinal alignment/offset. The current engine's grid composition is not
+an implementation of those features. No readback on play. Different source
+content must not be claimed aligned merely by matching PTS relative to each
+source start. Distinct-source GPU performance and representative Intel/AMD
+integrated GPU qualification are needed. SW fallback is a separate design,
+not a mandatory native performance claim. Decide whether to evolve the
+standalone window or use another explicitly owner-approved workspace only
+after real usability evidence.
+
+### V03/V04 — analysis boundary (later)
+
+Stop at paused exact accepted frame set; define canonical original decoded
+domain, explicit color/range/geometry semantics, bounded on-demand frame
+transfer and immutable generation identity. Reuse existing Core numerics
+only through those contracts, never feed rendered preview into numeric
+analysis. Introduce paused ROI/Statistics/Histogram/Difference only after
+exactness and device transfer are validated. Quick Scan/time trend/hotspots
+is an independent cancellable workload after V03, not a step of playback.
+No Enterprise IQA work in any slice.
+
+## Validation and gate
+
+- V02e: deterministic unit tests fake ABI, return codes, malformed
+  manifest/ABI, missing DLL and unsupported OS, command capacity, completion
+  correlation/supersession, shutdown/drain/destroy and exactly-once lifetime.
+  Real Windows x64 C ABI SW fixture tests and qualified artifact hash/provenance.
+  Import/start application without DLL, existing Core image workflow unaffected.
+- V02f: real local Windows owner test on existing qualified hardware, same
+  4×4K30 60 seconds (1,800 timed sets, 0 drops, approximately 30 accepted
+  presents/sec, queue peak <=2, first-frame <=3 s) with 1/2/3/4 streams,
+  four distinct sources when available, FHD, repeated open/close, seek/play,
+  resizing/occlusion and missing/unsupported runtime. Report actual test
+  scopes, no universal 4K/GPU/optical fidelity claim. Real-engine benchmark
+  uses equivalent OPEN→PLAY path; paused-first path is measured separately.
+- Regression: existing image tests and applicable public generic contract
+  guards unchanged; owner pinned normal-GC full pytest before merge, hosted
+  CI focused deterministic coverage only, no Qt timing/geometry gate.
+  Run docs checker for plan changes. No PyInstaller execution without separate
+  owner authorization. No actual engine source or existing UI change in this
+  preparation commit.
+- Small reviewable stage PRs from accepted main, independent review,
+  Windows owner gates before merge. No unvalidated integration branch linked
+  to app release. Main is source baseline; release packaging is separately
+  reviewed.
+
+## Progress log
+
+- 2026-12-29: V02d completed, #278 merged and main post-merge CI passed.
+  Owner confirmed Core and Enterprise IQA development ownership split is
+  already settled; do not reopen old handoff work. V02e–V04 proposed.
+  Plan preparation only; no new runtime or feature implemented yet.
+- 2026-12-29: Independent plan review found no P1 blockers. Clarified three
+  P2 items before coding: independently pinned runtime manifest + DLL module
+  collision detection, queued CLOSE vs terminal OPEN cancellation, and
+  explicit prefix/duration semantics. Follow-up review added per-handle/open
+  host epoch and MainWindow confirmed-close coordination gate. No engine or
+  app source changed.
+
+## Completion summary
+
+V02e adapter candidate: `pixelscope.video` is lazy and Qt-free. It binds the
+frozen ABI, verifies the qualified bridge digest and locked SDK archive,
+rejects unexpected DLLs / module collisions, uses restricted Windows loader
+flags, and pins the DLL for process lifetime. It owns request IDs per
+handle/open epoch, handles backpressure, gates PLAY on accepted SEEK
+position, and supports cooperative shutdown/drain/destroy. The runtime
+directory must be a trusted local directory with no concurrent writes or
+third-party module loading; this is not a sandbox for malicious in-process
+code. No production UI, readback, native engine or distribution changes.
+
+Independent implementation review found two P2 issues (preloaded identical
+path DLL and PLAY before observed SEEK acceptance); both were addressed with
+focused fake regressions. Local stdlib fake ABI tests passed (13 tests,
+CPython 3.12 Linux); actual Windows DLL, CPython 3.10 focused CI, repository
+Ruff/mypy/docs gates and owner-local full pytest remain required. The focused
+Windows workflow includes a real SW-only test of the exact artifact revision
+`5afe53f962a74612bd268eb5793b864371849902`, using the locked SDK and public synthetic
+fixture; the owner-local gate remains authoritative. No claim
+of GPU presentation in the SW diagnostic.
+
+### V02e Windows owner test
+
+From the PR branch, use the existing qualified artifact branch and the
+same manually downloaded locked FFmpeg ZIP (no installer or download is
+required). If the artifact is already in a separate checkout, use that
+directory instead of creating a worktree. The runtime directory must not
+already exist for the first staging command.
+
+```powershell
+git fetch origin
+git switch video/v02e-native-runtime
+git pull --ff-only
+git fetch origin artifacts/native-video-nstream-probe
+git worktree add --detach temp/native-video-artifacts 5afe53f962a74612bd268eb5793b864371849902
+$env:PYTHONPATH = "$PWD/src"
+$py = '.\.venv\Scripts\python.exe'
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02e-runtime"
+& $py -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\native-video-artifacts\pixelscope_video_bridge.dll" --video $v
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --video $v
+& $py scripts/check_docs.py
+& $py -m pytest -q
+```
+
+The first smoke invocation stages the DLLs; the second reuses them and still
+verifies the original archive and every DLL. Change archive and video paths
+to the actual local paths. No SDK download/Visual Studio required. Expected
+JSON: `pass=true`, 30 expected sets for a one-second exact 30fps clip,
+`sw_end_position=29`, `sw_presented=0`, failed/rejected invalid OPEN,
+successful or cancelled shutdown OPEN, and `destroyed=true`. Repeat with
+a valid different FHD/4K source if convenient. An incompatible clip is not
+a pass; report the JSON error code rather than a private file path.
+
+V02f remains deferred until V02e passes the owner gate; no new Viewer
+capabilities are claimed.

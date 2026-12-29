@@ -1,14 +1,18 @@
 # PixelScope current state
 
-### 2026-12-29 Issue #265 native video engine PoC (integration candidate)
+### 2026-12-29 Issue #265 native video engine PoC (merged)
 
 Owner-reported progressive startup ~500 ms versus 20–30 s, with expected
 playback fields; earlier 4×4K30 zero-drop target met. The standalone native
-engine is being frozen at the qualified source `aca5e5a8ae947f9b371175759228abdb5af884ed`.
+engine is frozen at the qualified source `aca5e5a8ae947f9b371175759228abdb5af884ed`.
 See [freeze and integration plan](exec-plans/active/native-video-engine-freeze.md)
-for evidence, remaining gate and explicit limitations. No production video
-UI, package, image workflow, IQA or Handoff change. Earlier Python viewer
-candidates are excluded; actual main integration awaits clean PR validation.
+for evidence and explicit limitations. PR #278 merged as `c383138d`; all post-merge
+CI passed and owner reported full Windows pytest rerun PASS. Earlier Python
+viewer candidates are excluded. No production video UI or package change.
+The next [native Viewer integration plan](exec-plans/active/native-video-viewer-integration.md)
+starts with a lazy runtime/ABI adapter and preserves still-image behavior.
+V02e candidate (#280) provides the Qt-free pinned-runtime loader and asynchronous
+session adapter; Windows DLL and owner-local validation are pending. No new UI.
 
 ### 2026-12-18 Issue #257 interactive performance (candidate)
 
