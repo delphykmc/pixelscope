@@ -14,7 +14,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from ._abi import VideoError, bind
 from .session import Session
@@ -51,7 +51,7 @@ def _local_path(path: str | Path, *, directory: bool = False) -> Path:
     if os.name == "nt":
         if not re.fullmatch(r"[A-Za-z]:\\", path.anchor):
             raise VideoError("RUNTIME_LOCAL_PATH_REQUIRED")
-        kernel = c.WinDLL("kernel32", use_last_error=True)
+        kernel = cast(Any, c).WinDLL("kernel32", use_last_error=True)
         kernel.GetDriveTypeW.argtypes = [c.c_wchar_p]
         kernel.GetDriveTypeW.restype = c.c_uint32
         if kernel.GetDriveTypeW(path.anchor) not in (2, 3):
@@ -73,7 +73,7 @@ def _check_platform() -> None:
         raise VideoError("RUNTIME_WINDOWS_REQUIRED")
     if c.sizeof(c.c_void_p) != 8:
         raise VideoError("RUNTIME_AMD64_REQUIRED")
-    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel = cast(Any, c).WinDLL("kernel32", use_last_error=True)
     try:
         query = kernel.IsWow64Process2
     except AttributeError:
@@ -172,7 +172,7 @@ def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Pat
 
 def _loaded_modules() -> list[Path]:
     """Enumerate actual module paths, not GetModuleHandle's basename guess."""
-    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel = cast(Any, c).WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = c.c_void_p
     process = kernel.GetCurrentProcess()
     enum = kernel.K32EnumProcessModules

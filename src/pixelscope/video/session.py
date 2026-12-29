@@ -71,7 +71,7 @@ def _error(raw: bytes) -> str | None:
 
 
 def _integer(value: object, low: int, high: int) -> bool:
-    return type(value) is int and low <= value <= high
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
 class Session:
@@ -139,7 +139,7 @@ class Session:
             raise a.VideoError("SESSION_SHUTTING_DOWN")
         if self._pending or self.snapshot().state != a.State.CLOSED:
             raise a.VideoError("OPEN_REQUIRES_CLOSED_DRAINED")
-        if isinstance(paths, (str, bytes)):
+        if isinstance(paths, str | bytes):
             raise ValueError("paths must be a sequence of absolute Windows paths")
         path_tuple = tuple(paths)
         if not 1 <= len(path_tuple) <= 4 or any(
@@ -156,7 +156,7 @@ class Session:
             _integer(seconds, 1, 600)
             and _integer(cache_mib, 0, 128)
             and _integer(hwnd, 0, 2**64 - 1)
-            and type(preview) is bool
+            and isinstance(preview, bool)
             and (bool(hwnd) == (mode == a.Mode.RENDER))
         ):
             raise ValueError("invalid OPEN options")

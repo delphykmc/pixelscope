@@ -7,8 +7,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from pixelscope.video import VideoError
-from pixelscope.video import _abi, runtime as r
+from pixelscope.video import VideoError, _abi
+from pixelscope.video import runtime as r
 
 
 def pe_bytes():
@@ -59,9 +59,11 @@ class RuntimeTests(unittest.TestCase):
     def test_malicious_inventory(self):
         with zipfile.ZipFile(self.archive, "a") as package:
             package.writestr("../bin/file.dll", pe_bytes())
-        with patch.object(r, "SDK_SHA256", hashlib.sha256(self.archive.read_bytes()).hexdigest()):
-            with self.assertRaisesRegex(VideoError, "SDK_DLL_INVENTORY"):
-                self.stage()
+        with (
+            patch.object(r, "SDK_SHA256", hashlib.sha256(self.archive.read_bytes()).hexdigest()),
+            self.assertRaisesRegex(VideoError, "SDK_DLL_INVENTORY"),
+        ):
+            self.stage()
 
     @unittest.skipIf(os.name == "nt", "symlinks may require Windows privileges")
     def test_symlink_and_unsupported_os(self):
@@ -76,15 +78,21 @@ class RuntimeTests(unittest.TestCase):
     def test_module_collision(self):
         directory = self.stage()
         files = r._verified_files(directory, self.archive)
-        with patch.object(r, "_loaded_modules", return_value=[self.bridge]):
-            with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_COLLISION"):
-                r._check_collisions(files)
-        with patch.object(r, "_loaded_modules", return_value=[files[r.BRIDGE_NAME]]):
-            with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_PRELOADED"):
-                r._check_collisions(files, reject_preloaded=True)
-        with patch.object(r, "_loaded_modules", return_value=[]):
-            with self.assertRaisesRegex(VideoError, "RUNTIME_BRIDGE_NOT_LOADED"):
-                r._check_collisions(files, require_bridge=True)
+        with (
+            patch.object(r, "_loaded_modules", return_value=[self.bridge]),
+            self.assertRaisesRegex(VideoError, "RUNTIME_DLL_COLLISION"),
+        ):
+            r._check_collisions(files)
+        with (
+            patch.object(r, "_loaded_modules", return_value=[files[r.BRIDGE_NAME]]),
+            self.assertRaisesRegex(VideoError, "RUNTIME_DLL_PRELOADED"),
+        ):
+            r._check_collisions(files, reject_preloaded=True)
+        with (
+            patch.object(r, "_loaded_modules", return_value=[]),
+            self.assertRaisesRegex(VideoError, "RUNTIME_BRIDGE_NOT_LOADED"),
+        ):
+            r._check_collisions(files, require_bridge=True)
 
     def test_abi_exports(self):
         with self.assertRaisesRegex(VideoError, "ABI_EXPORT_MISSING"):
