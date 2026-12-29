@@ -9,12 +9,12 @@ namespace probe {
 // box); no reflection, scaling, shear, or perspective.
 inline std::optional<unsigned> display_quarter(const std::array<int32_t,9>& m){
     constexpr int32_t one=65536;
-    auto near=[](int32_t a,int32_t b){const int64_t delta=int64_t(a)-b;return delta>=-2&&delta<=2;};
+    auto close_code=[](int32_t a,int32_t b){const int64_t delta=int64_t(a)-b;return delta>=-2&&delta<=2;};
     if(m[2]!=0||m[5]!=0||m[8]!=(1<<30))return {};
     constexpr int32_t rotations[4][4]{{one,0,0,one},{0,-one,one,0},{-one,0,0,-one},{0,one,-one,0}};
     for(unsigned i=0;i<4;++i){
         const auto& r=rotations[i];
-        if(near(m[0],r[0])&&near(m[1],r[1])&&near(m[3],r[2])&&near(m[4],r[3]))return i;
+        if(close_code(m[0],r[0])&&close_code(m[1],r[1])&&close_code(m[3],r[2])&&close_code(m[4],r[3]))return i;
     }
     return {};
 }
