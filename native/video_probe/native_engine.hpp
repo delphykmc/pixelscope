@@ -11,7 +11,7 @@ enum class DecodeMode { software, hardware, render };
 struct EngineOptions {
     std::vector<std::wstring> inputs;
     DecodeMode mode=DecodeMode::render;
-    int index_seconds=10;
+    int index_seconds=10; // zero: bounded full clip, single progressive source only
     unsigned cache_mib=128;
     bool preview=false;
     bool progressive=false; // decode one proven set at open, then grow on demand

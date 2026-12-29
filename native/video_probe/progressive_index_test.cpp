@@ -18,5 +18,32 @@ int main(){
     }
     check(index.relative(29,0)&&std::abs(*index.relative(29,0)-29/30.0)<1e-9);
     check(!index.find(1,501));
+    probe::ProgressiveIndex phone({29.8881},4,0,true);
+    probe::IndexedRow row{};
+    const double times[4]{7,7.033,7.133,7.166};
+    for(size_t i=0;i<4;++i){
+        row[0]={static_cast<int64_t>(i+1),times[i],0,.033};
+        phone.append(i,row);
+    }
+    check(phone.size()==4&&std::abs(*phone.relative(2,1)-.1)<1e-9);
+    check(phone.at(3,0).duration_seconds==.033);
+    bool rejected=false;try{probe::ProgressiveIndex invalid({30,30},4,0,true);}
+    catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
+    probe::ProgressiveIndex limited({30},2,0,true);
+    row[0]={1,0,0,.033};limited.append(0,row);
+    row[0]={2,601,0,.033};
+    rejected=false;try{limited.append(1,row);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&limited.size()==1);
+    probe::ProgressiveIndex tail_limit({30},2,600,true);
+    row[0]={1,0,0,.033};tail_limit.append(0,row);
+    row[0]={2,599,0,2};
+    rejected=false;try{tail_limit.append(1,row);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&tail_limit.size()==1);
+    row[0]={2,599,0,0};tail_limit.append(1,row);
+    check(tail_limit.at(1,0).duration_seconds==1);
+    probe::ProgressiveIndex one({30},1,.12,true);
+    row[0]={1,7,0,0};one.append(0,row);
+    check(one.at(0,0).duration_seconds==.12);
     std::cout<<"progressive verified prefix/transaction/PTS contract PASS\n";
 }

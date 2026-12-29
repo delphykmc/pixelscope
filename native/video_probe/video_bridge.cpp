@@ -191,7 +191,7 @@ extern "C" pv_result PV_CALL pv_create(pv_session** out){
 static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;const auto valid=validate(options);if(valid!=PV_OK)return valid;
     if(options->reserved||options->mode>PV_MODE_RENDER||options->stream_count<1||options->stream_count>PV_MAX_STREAMS||
-       options->index_seconds<1||options->index_seconds>600||options->cache_mib>128||options->preview>1||
+       (options->index_seconds==0&&(!progressive||options->stream_count!=1))||options->index_seconds>600||options->cache_mib>128||options->preview>1||
        (options->mode==PV_MODE_RENDER&&!options->hwnd))return PV_INVALID_ARGUMENT;
     try{
         Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;

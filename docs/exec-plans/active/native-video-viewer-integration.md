@@ -404,3 +404,19 @@ are presentation-oriented for new single phone input; coded dimensions
 remain in native source diagnostics and must be preserved for analysis.
 Portable matrix/sign tests and nonuniform WARP rotation parity; non-square
 actual P010/Video Processor hardware output and appearance remain owner gates.
+
+V02g4 candidate: progressive single source with index_seconds=0 selects
+bounded whole-clip playback (positive requested prefix retains strict CFR
+and existing 1–4 stream benchmark). Require declared positive source duration
+at most 600 s and provisional AVStream.nb_frames at most 18,000, then verify
+actual decoder EOF before committing the last indexed row. Never silently
+truncate known-count disagreements; unknown duration/count is an explicit
+initial scope exclusion. PTS must strictly increase, source gaps allowed;
+frame durations and last-frame hold are bounded (50 ms end tolerance).
+Actual next PTS determines late drop, not a fixed nominal frame interval.
+One verified seed at open, existing generation fencing and exact ordinal
+seeks remain. SW synthetic VFR and single-frame EOF candidate bridge smoke,
+portable strict CFR/VFR contracts, Windows build and WARP gates. On successful
+push build of this exact source branch, publish binary plus manifest only to
+`artifacts/native-video-phone-candidate/phone-candidate/`; no change to
+qualified artifact or runtime hash pin until host integration and owner gate.

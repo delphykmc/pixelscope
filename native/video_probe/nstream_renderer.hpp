@@ -46,7 +46,10 @@ public:
         content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         content.InputWidth = width; content.InputHeight = height;
         content.OutputWidth = output_width; content.OutputHeight = output_height;
-        content.InputFrameRate = content.OutputFrameRate = fps < 29.99 ? DXGI_RATIONAL{30000,1001} : DXGI_RATIONAL{30,1};
+        content.InputFrameRate = content.OutputFrameRate =
+            (allow_rotation_&&std::abs(fps-30)>.001&&std::abs(fps-30000.0/1001)>.001)
+            ? DXGI_RATIONAL{static_cast<UINT>(std::round(fps*1000)),1000}
+            : fps < 29.99 ? DXGI_RATIONAL{30000,1001} : DXGI_RATIONAL{30,1};
         content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         hr(video_->CreateVideoProcessorEnumerator(&content, &enumerator_), "nstream processor enumerator");
         D3D11_VIDEO_PROCESSOR_CAPS caps{};

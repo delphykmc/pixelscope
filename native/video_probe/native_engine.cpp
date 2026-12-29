@@ -140,7 +140,7 @@ struct NativeEngine::Impl {
     EngineStateMachine state;
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
-    bool hw=false,render=false,pending=false,clock_started=false;
+    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     uint64_t generation=0;
@@ -226,7 +226,9 @@ struct NativeEngine::Impl {
         hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
         r.mode=render?"render":hw?"hw":"sw";r.stage="open";
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
-        require(opts.index_seconds>=1&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
+        full_clip=opts.index_seconds==0;
+        require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
+        require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
         require(opts.cache_mib<=128,"NAV_CACHE_BUDGET");
         require(!r.interactive||render,"NAV_INTERACTIVE_REQUIRES_RENDER");
         pending=false;clock_started=false;generation=0;desired=range_end=play_start=0;
@@ -238,6 +240,7 @@ struct NativeEngine::Impl {
             open_checkpoint(opts.open_cancel);
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
+            r.inputs[i].diag.allow_vfr=full_clip;
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
                 hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
                 opts.progressive&&paths.size()==1));
@@ -247,11 +250,19 @@ struct NativeEngine::Impl {
         const auto& first=r.inputs.front().diag;
         if(first.hdr_preview)hdr_color=probe::hdr::stream_color(*dec.front()->stream()->codecpar);
         for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
-        probe::NStreamTimeline timeline(rates);
-        const auto expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
+        probe::NStreamTimeline timeline(rates,full_clip);
+        size_t expected=0;
+        if(full_clip){
+            // MP4 sample-table frame count supplies the provisional ordinal
+            // range; prove it against actual decoded EOF before committing the last row.
+            const auto count=dec.front()->stream()->nb_frames;
+            require(std::isfinite(first.duration_s)&&first.duration_s>0&&first.duration_s<=600,"FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN");
+            require(count>0&&count<=18000,"FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN");
+            expected=static_cast<size_t>(count);
+        }else expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
         total_sets=expected;
-        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,opts.index_seconds);
+        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,full_clip?first.duration_s:opts.index_seconds,full_clip);
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
@@ -285,7 +296,11 @@ struct NativeEngine::Impl {
                             hdr_color->chroma=frame->chroma_location==AVCHROMA_LOC_UNSPECIFIED?AVCHROMA_LOC_LEFT:frame->chroma_location;
                         first_hdr=probe::hdr::inspect_frame(*frame,*hdr_color,dec.front()->gpu()->device);
                     }else validate_progressive_frame(frame);
-                    row[i]={pts,normalized[i],hw?0:in.luma.back()};
+                    row[i]={pts,normalized[i],hw?0:in.luma.back(),frame_duration(frame,i)};
+                    if(full_clip&&expected==1){
+                        open_checkpoint(opts.open_cancel);
+                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    }
                 }
             }
             timeline.accept(normalized);
@@ -312,6 +327,10 @@ struct NativeEngine::Impl {
         if(progressive)for(auto& p:position)p=0;
         worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
         state.opened();r.stage="ready";
+    }
+    double frame_duration(const AVFrame* frame,size_t stream)const{
+        const double duration=frame->duration*av_q2d(dec[stream]->stream()->time_base);
+        return std::isfinite(duration)&&duration>0?duration:0;
     }
     void validate_progressive_frame(AVFrame* f)const{
         if(!render)return;
@@ -379,11 +398,17 @@ struct NativeEngine::Impl {
                     if(!mailbox->current(request.generation))return false;
                     if(position[i]!=std::optional<size_t>{n-1}&&!progressive_existing(i,n-1,request,result))return false;
                     if(!mailbox->current(request.generation))return false;
-                    auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
+                    auto* frame=dec[i]->next();
+                    if(full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
                     validate_progressive_frame(frame);
-                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame)};
+                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     position[i]=n;
                     if(n==target)retain(*set,frame,cacheable);
+                    if(full_clip&&n+1==total_sets){
+                        if(!mailbox->current(request.generation))return false;
+                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    }
                 }
                 if(!mailbox->current(request.generation))return false;
                 progressive->append(n,row);
@@ -528,7 +553,13 @@ struct NativeEngine::Impl {
         }
         if(state.state()!=EngineState::playing)return .01;
         if(!pending){
-            const double finish=relative_time(range_end,play_start).value()+period;
+            auto tail=period;
+            if(full_clip){
+                const auto sample=progressive->at(range_end,0);
+                if(sample.duration_seconds>0)tail=sample.duration_seconds;
+
+            }
+            const double finish=relative_time(range_end,play_start).value()+tail;
             const double remaining=finish-seconds(epoch);
             if(remaining>0)return std::min(.01,remaining);
             finish_clock();state.finish_play();return 0;
@@ -544,7 +575,7 @@ struct NativeEngine::Impl {
         const double elapsed=seconds(epoch);
         if(!deadline){
             if(mailbox->failed()){accept(true,false);return 0;}
-            require(elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
+            require(full_clip?request_live():elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
             ++r.play_empty_waits;return .001;
         }
         const double target=*deadline;
@@ -552,7 +583,14 @@ struct NativeEngine::Impl {
         if(!mailbox->size()){
             ++r.play_empty_waits;require(elapsed-target<30,"NAV_PLAYBACK_TIMEOUT");return .001;
         }
-        accept(true,render&&elapsed-target>=period);return 0;
+        bool late=elapsed-target>=period;
+        if(full_clip){
+            // A camera timestamp gap is not an engine drop. Drop only when
+            // the next actual frame deadline is already due. Last frame held.
+            const auto next=relative_time(desired+1,play_start);
+            late=next&&elapsed>=*next;
+        }
+        accept(true,render&&late);return 0;
     }
 };
 NativeEngine::NativeEngine():impl_(std::make_unique<Impl>()){}

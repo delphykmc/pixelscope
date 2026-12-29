@@ -50,3 +50,13 @@ rotation, status width/height report display-oriented extents (swap for
 90/270 degrees), not coded raster dimensions. No struct/ABI layout change.
 The native diagnostics keep coded dimensions and rotation separately. The
 existing unrotated and strict multi-stream contracts retain their dimensions.
+
+### Candidate single-source whole clip (V02g4)
+
+`pv_submit_open_progressive` with `index_seconds=0` is opt-in, single source
+only. Existing positive prefix/eager requests are unchanged. The reported
+expected sets are the positive provisional container frame count; only
+indexed sets are proven. Commit the final row after matching decoded EOF.
+Unknown/over-limit count/duration and count disagreement fault explicitly;
+VFR uses actual monotonic PTS. Bound: 18,000 frames, declared duration <=600 s,
+actual terminal hold <=600.05 s from first PTS. ABI sizes unchanged.

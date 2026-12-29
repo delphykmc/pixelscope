@@ -11,17 +11,19 @@ struct IndexedSample {
     int64_t pts=0;
     double seconds=0;
     uint64_t luma=0;
+    double duration_seconds=0;
 };
 using IndexedRow=std::array<IndexedSample,4>;
 class ProgressiveIndex {
     mutable std::mutex mutex_;
     const size_t count_,total_;
-    const double duration_;
+    const double duration_,nominal_period_;
+    const bool full_clip_;
     NStreamTimeline timeline_;
     std::vector<IndexedRow> rows_;
 public:
-    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration)
-        :count_(rates.size()),total_(total),duration_(duration),timeline_(rates){
+    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false)
+        :count_(rates.size()),total_(total),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),timeline_(rates,full_clip){
         if(!total||total>18000)throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
         rows_.reserve(total);
     }
@@ -36,9 +38,19 @@ public:
         }
         // Validation must be transactional, even when a cancelled request
         // races a rejected row. A failed row never changes the verified prefix.
-        auto next=timeline_;next.accept(pts);
-        if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
-        rows_.push_back(row);timeline_=std::move(next);
+        auto next=timeline_;const auto elapsed=next.accept(pts);
+        auto committed=row;
+        if(full_clip_){
+            if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
+            if(ordinal+1==total_){
+                double tail=row[0].duration_seconds;
+                if(!(std::isfinite(tail)&&tail>0))tail=duration_-elapsed;
+                if(!(std::isfinite(tail)&&tail>0))tail=nominal_period_;
+                if(elapsed+tail>600.05)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
+                committed[0].duration_seconds=tail;
+            }
+        }else if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
+        rows_.push_back(committed);timeline_=std::move(next);
     }
     IndexedSample at(size_t ordinal,size_t stream)const{
         std::lock_guard<std::mutex> lock(mutex_);

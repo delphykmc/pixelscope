@@ -4,6 +4,9 @@ on:
     paths:
       - 'native/video_probe/**'
       - '.github/workflows/native-video-hdr-renderer.yml'
+  push:
+    branches:
+      - 'video/v02g4-full-clip'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +18,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          architecture: x64
       - name: Compile bridge candidate and deterministic HDR contracts
         shell: pwsh
         run: |
@@ -22,8 +29,79 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test
+          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test pixelscope_bridge_probe
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
-          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation)' --output-on-failure
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing)' --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }
+          $clip = Join-Path $env:RUNNER_TEMP 'v02g-full-vfr.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $clip
+          if ($LASTEXITCODE -ne 0) { throw 'VFR fixture failed' }
+          python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $clip --ffprobe (Join-Path $sdk 'bin/ffprobe.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Full clip candidate SW proof failed' }
+          $single = Join-Path $env:RUNNER_TEMP 'v02g-full-single.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -frames:v 1 $single
+          if ($LASTEXITCODE -ne 0) { throw 'Single-frame fixture failed' }
+          python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $single --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --single
+          if ($LASTEXITCODE -ne 0) { throw 'Full clip single-frame proof failed' }
+      - name: Stage unqualified candidate artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g4-full-clip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = 'temp/phone-candidate'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          foreach ($name in @('pixelscope_video_bridge.dll','pixelscope_navigation_probe.exe','pixelscope_bridge_probe.exe')) {
+            Copy-Item "temp/hdr-engine/Release/$name" $dest
+          }
+          $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
+          $manifest = [ordered]@{
+            source_commit = $env:GITHUB_SHA
+            bridge_sha256 = (Get-FileHash "$dest/pixelscope_video_bridge.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
+            sdk_sha256 = $lock.sha256
+            sdk_archive = $lock.archive
+            gpu_qualified = $false
+            windows_ci = 'build, WARP synthetic shader, SW VFR and single-frame, portable contracts'
+          }
+          $manifest | ConvertTo-Json | Set-Content "$dest/phone-candidate.json" -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g4-full-clip'
+        with:
+          name: phone-candidate
+          path: temp/phone-candidate/
+          if-no-files-found: error
+  publish-candidate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g4-full-clip'
+    needs: candidate-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: native-video-phone-candidate-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: artifacts/native-video-phone-candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone-candidate
+          path: phone-candidate
+      - name: Commit candidate only to dedicated artifact branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote origin refs/heads/video/v02g4-full-clip | cut -f1)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "A newer candidate exists; refusing stale publication."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add phone-candidate/
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "Native phone candidate ${GITHUB_SHA}" -m "Co-authored-by: ChatGPT <noreply@openai.com>"
+          git push origin HEAD:refs/heads/artifacts/native-video-phone-candidate

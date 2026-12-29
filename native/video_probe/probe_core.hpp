@@ -235,6 +235,7 @@ public:
             codec_->thread_count = 1; // Single hardware submission owner.
             if (extra_hw_frames > 0) codec_->extra_hw_frames = extra_hw_frames;
         }
+        if(diag.allow_vfr)codec_->pkt_timebase=stream()->time_base;
         av(avcodec_open2(codec_.get(), decoder, nullptr), "open decoder");
     }
     AVStream* stream() const { return format_->streams[stream_]; }
