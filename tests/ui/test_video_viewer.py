@@ -207,7 +207,6 @@ def test_full_clip_default_and_multi_requires_prefix(qtbot):
     viewer.close()
 
 
-
 def test_tick_access_violation_quarantines_surface_and_stops_timer(qtbot, monkeypatch):
     from pixelscope.ui.video_viewer import VideoViewer
 
