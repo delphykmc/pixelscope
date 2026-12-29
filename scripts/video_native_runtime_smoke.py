@@ -39,6 +39,7 @@ def run(runtime, video, seconds):
                 require(done.outcome in allowed, done.error or "SMOKE_COMPLETION_OUTCOME")
                 return done
             return None
+
         return wait(completion)
 
     def shutdown():
@@ -47,6 +48,7 @@ def run(runtime, video, seconds):
         def drain():
             session.poll()
             return session.try_destroy()
+
         wait(drain)
 
     try:
@@ -64,21 +66,21 @@ def run(runtime, video, seconds):
         ordinal = min(15, ready.expected_sets - 1)
         command(session.submit(Command.SEEK, ordinal))
 
-
         def positioned(target):
             snap = session.snapshot()
             return snap.state == State.PAUSED and snap.position == target
+
         wait(lambda: positioned(ordinal))
         command(session.submit(Command.SEEK, 0))
         wait(lambda: positioned(0))
         command(session.submit(Command.PLAY))
-
 
         def ended():
             snap = session.snapshot()
             if snap.state == State.FAULTED:
                 raise VideoError(snap.error or "SMOKE_FAULTED")
             return snap if snap.state == State.ENDED else None
+
         final = wait(ended, timeout=seconds + 60)
         require(
             final.position == ready.expected_sets - 1 and final.play_presented == 0,
@@ -111,9 +113,14 @@ def run(runtime, video, seconds):
         results["destroyed"] = True
         results["pass"] = True
         return results
-    finally:
-        if not results.get("destroyed"):
+    except BaseException as exc:
+        # A cleanup failure must not replace the original diagnostic.
+        try:
             shutdown()
+        except (VideoError, OSError):
+            if isinstance(exc, VideoError):
+                raise VideoError(f"{exc.code}_CLEANUP_FAILED") from None
+        raise
 
 
 def main():

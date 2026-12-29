@@ -212,7 +212,10 @@ Independent implementation review found two P2 issues (preloaded identical
 path DLL and PLAY before observed SEEK acceptance); both were addressed with
 focused fake regressions. Local stdlib fake ABI tests passed (13 tests,
 CPython 3.12 Linux); actual Windows DLL, CPython 3.10 focused CI, repository
-Ruff/mypy/docs gates and owner-local full pytest remain required. No claim
+Ruff/mypy/docs gates and owner-local full pytest remain required. The focused
+Windows workflow includes a real SW-only test of the exact artifact revision
+`5afe53f962a74612bd268eb5793b864371849902`, using the locked SDK and public synthetic
+fixture; the owner-local gate remains authoritative. No claim
 of GPU presentation in the SW diagnostic.
 
 ### V02e Windows owner test
@@ -224,10 +227,11 @@ directory instead of creating a worktree. The runtime directory must not
 already exist for the first staging command.
 
 ```powershell
+git fetch origin
 git switch video/v02e-native-runtime
 git pull --ff-only
 git fetch origin artifacts/native-video-nstream-probe
-git worktree add --detach temp/native-video-artifacts FETCH_HEAD
+git worktree add --detach temp/native-video-artifacts 5afe53f962a74612bd268eb5793b864371849902
 $env:PYTHONPATH = "$PWD/src"
 $py = '.\.venv\Scripts\python.exe'
 $archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'

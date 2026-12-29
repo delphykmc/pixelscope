@@ -140,11 +140,13 @@ class SessionTests(unittest.TestCase):
     def test_cancel_open_and_thread_owner(self):
         req = self.session.open([r"C:\a"], seconds=2)
         errors = []
+
         def wrong_thread():
             try:
                 self.session.snapshot()
             except VideoError as exc:
                 errors.append(exc.code)
+
         thread = threading.Thread(target=wrong_thread)
         thread.start()
         thread.join()

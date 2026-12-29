@@ -285,7 +285,8 @@ class Session:
             self._expected = out.value
         expected = (
             self._expected
-            if state not in (
+            if state
+            not in (
                 a.State.CLOSED,
                 a.State.CLOSING,
                 a.State.STOPPED,

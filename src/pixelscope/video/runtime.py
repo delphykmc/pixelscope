@@ -31,7 +31,8 @@ _FLAGS = 0x100 | 0x800  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32
 
 
 class _Readable(Protocol):
-    def read(self, size: int, /) -> bytes: ...
+    def read(self, size: int, /) -> bytes:
+        ...
 
 
 def _digest(stream: _Readable) -> str:
@@ -263,9 +264,7 @@ def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:
         return _RUNTIME
 
 
-def stage_owner_runtime(
-    bridge: str | Path, archive: str | Path, directory: str | Path
-) -> Path:
+def stage_owner_runtime(bridge: str | Path, archive: str | Path, directory: str | Path) -> Path:
     """Diagnostic-only staging into a new directory. No download or extraction
     of arbitrary archive entries; use load_runtime to verify before execution.
     Existing directories are intentionally never overwritten.

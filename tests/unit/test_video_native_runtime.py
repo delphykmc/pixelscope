@@ -27,7 +27,8 @@ class RuntimeTests(unittest.TestCase):
             for stem in ("avcodec", "avformat", "avutil", "swscale", "swresample"):
                 package.writestr(f"sdk/bin/{stem}-1.dll", pe_bytes())
         patches = patch.multiple(
-            r, BRIDGE_SHA256=hashlib.sha256(pe_bytes()).hexdigest(),
+            r,
+            BRIDGE_SHA256=hashlib.sha256(pe_bytes()).hexdigest(),
             SDK_SHA256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
         )
         patches.start()
