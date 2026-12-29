@@ -12,7 +12,8 @@ static void ensure_window(NativeEngine& engine,std::unique_ptr<Window>& window,c
     if(options.mode!=DecodeMode::render)return;
     const auto info=engine.snapshot();
     if(!window){
-        const auto grid=probe::grid(static_cast<unsigned>(options.inputs.size()),info.width,info.height,options.preview);
+        const auto grid=options.inputs.size()==1?probe::Grid{1,1,info.width,info.height}:
+            probe::grid(static_cast<unsigned>(options.inputs.size()),info.width,info.height,options.preview);
         const int w=static_cast<int>(std::min(1280u,grid.width));
         window=std::make_unique<Window>(w,std::max(1,static_cast<int>(w*grid.height/grid.width)),
             L"PixelScope Native Engine | Space / Left Right / PgUp PgDn / Home End / Esc");
