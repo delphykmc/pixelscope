@@ -1,6 +1,6 @@
 # Execution plan: Native Video Viewer integration (V02e–V04)
 
-Status: Draft — V02e preparation, implementation gated by plan review
+Status: V02e implemented candidate — Windows owner and CI validation pending
 Owner: Core / public upstream
 Branch/PR: `video/v02e-native-runtime`, refs #265
 Last updated: 2026-12-29
@@ -198,5 +198,56 @@ No Enterprise IQA work in any slice.
 
 ## Completion summary
 
-Pending V02e review and implementation. Do not describe projected Viewer
-capabilities as delivered.
+V02e adapter candidate: `pixelscope.video` is lazy and Qt-free. It binds the
+frozen ABI, verifies the qualified bridge digest and locked SDK archive,
+rejects unexpected DLLs / module collisions, uses restricted Windows loader
+flags, and pins the DLL for process lifetime. It owns request IDs per
+handle/open epoch, handles backpressure, gates PLAY on accepted SEEK
+position, and supports cooperative shutdown/drain/destroy. The runtime
+directory must be a trusted local directory with no concurrent writes or
+third-party module loading; this is not a sandbox for malicious in-process
+code. No production UI, readback, native engine or distribution changes.
+
+Independent implementation review found two P2 issues (preloaded identical
+path DLL and PLAY before observed SEEK acceptance); both were addressed with
+focused fake regressions. Local stdlib fake ABI tests passed (13 tests,
+CPython 3.12 Linux); actual Windows DLL, CPython 3.10 focused CI, repository
+Ruff/mypy/docs gates and owner-local full pytest remain required. No claim
+of GPU presentation in the SW diagnostic.
+
+### V02e Windows owner test
+
+From the PR branch, use the existing qualified artifact branch and the
+same manually downloaded locked FFmpeg ZIP (no installer or download is
+required). If the artifact is already in a separate checkout, use that
+directory instead of creating a worktree. The runtime directory must not
+already exist for the first staging command.
+
+```powershell
+git switch video/v02e-native-runtime
+git pull --ff-only
+git fetch origin artifacts/native-video-nstream-probe
+git worktree add --detach temp/native-video-artifacts FETCH_HEAD
+$env:PYTHONPATH = "$PWD/src"
+$py = '.\.venv\Scripts\python.exe'
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02e-runtime"
+& $py -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\native-video-artifacts\pixelscope_video_bridge.dll" --video $v
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --video $v
+& $py scripts/check_docs.py
+& $py -m pytest -q
+```
+
+The first smoke invocation stages the DLLs; the second reuses them and still
+verifies the original archive and every DLL. Change archive and video paths
+to the actual local paths. No SDK download/Visual Studio required. Expected
+JSON: `pass=true`, 30 expected sets for a one-second exact 30fps clip,
+`sw_end_position=29`, `sw_presented=0`, failed/rejected invalid OPEN,
+successful or cancelled shutdown OPEN, and `destroyed=true`. Repeat with
+a valid different FHD/4K source if convenient. An incompatible clip is not
+a pass; report the JSON error code rather than a private file path.
+
+V02f remains deferred until V02e passes the owner gate; no new Viewer
+capabilities are claimed.

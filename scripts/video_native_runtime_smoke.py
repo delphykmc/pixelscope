@@ -1,0 +1,149 @@
+"""Owner-only real DLL SW decode diagnostic; no GPU presentation claim."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from pixelscope.video import Command, Outcome, State, VideoError, load_runtime
+from pixelscope.video.runtime import stage_owner_runtime
+
+
+def wait(predicate, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.005)
+    raise VideoError("SMOKE_TIMEOUT")
+
+
+def require(condition, code):
+    if not condition:
+        raise VideoError(code)
+
+
+def run(runtime, video, seconds):
+    session = runtime.create_session()
+    results = {}
+
+    def command(request, allowed=(Outcome.OK,)):
+        require(request is not None, "SMOKE_BUSY")
+
+        def completion():
+            for done in session.poll():
+                require(done.request == request, "SMOKE_COMPLETION_IDENTITY")
+                require(done.outcome in allowed, done.error or "SMOKE_COMPLETION_OUTCOME")
+                return done
+            return None
+        return wait(completion)
+
+    def shutdown():
+        session.request_shutdown()
+
+        def drain():
+            session.poll()
+            return session.try_destroy()
+        wait(drain)
+
+    try:
+        first = session.open([video], seconds=seconds)
+        command(first)
+        ready = session.snapshot()
+        require(
+            ready.state == State.READY
+            and ready.indexed_sets == 1
+            and ready.expected_sets is not None
+            and ready.expected_sets > 1,
+            "SMOKE_PROGRESSIVE_READY",
+        )
+        results["expected_sets"] = ready.expected_sets
+        ordinal = min(15, ready.expected_sets - 1)
+        command(session.submit(Command.SEEK, ordinal))
+
+
+        def positioned(target):
+            snap = session.snapshot()
+            return snap.state == State.PAUSED and snap.position == target
+        wait(lambda: positioned(ordinal))
+        command(session.submit(Command.SEEK, 0))
+        wait(lambda: positioned(0))
+        command(session.submit(Command.PLAY))
+
+
+        def ended():
+            snap = session.snapshot()
+            if snap.state == State.FAULTED:
+                raise VideoError(snap.error or "SMOKE_FAULTED")
+            return snap if snap.state == State.ENDED else None
+        final = wait(ended, timeout=seconds + 60)
+        require(
+            final.position == ready.expected_sets - 1 and final.play_presented == 0,
+            "SMOKE_SW_END",
+        )
+        results["sw_end_position"] = final.position
+        results["sw_presented"] = final.play_presented
+        command(session.submit(Command.CLOSE))
+        require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
+        second = session.open([video], seconds=seconds)
+        command(second)
+        require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
+        command(session.submit(Command.CLOSE))
+        # OPEN failure is explicitly returned; no real missing media is created.
+        missing = str(
+            Path(video).with_name("pixelscope-nonexistent-" + str(time.time_ns()) + ".mp4")
+        )
+        rejected = command(
+            session.open([missing], seconds=seconds), (Outcome.FAILED, Outcome.REJECTED)
+        )
+        results["invalid_open_outcome"] = rejected.outcome.name
+        command(session.submit(Command.CLOSE))
+        # Shutdown immediately after admission: OPEN may complete or cancel.
+        pending = session.open([video], seconds=seconds)
+        require(pending is not None, "SMOKE_BUSY")
+        session.request_shutdown()
+        cancelled = command(pending, (Outcome.OK, Outcome.CANCELLED))
+        results["shutdown_open_outcome"] = cancelled.outcome.name
+        wait(session.try_destroy)
+        results["destroyed"] = True
+        results["pass"] = True
+        return results
+    finally:
+        if not results.get("destroyed"):
+            shutdown()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--runtime-dir", type=Path, required=True)
+    parser.add_argument(
+        "--bridge", type=Path, help="Stage pinned bridge + SDK into a new directory"
+    )
+    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument("--seconds", type=int, default=1)
+    args = parser.parse_args()
+    try:
+        if args.bridge is not None:
+            stage_owner_runtime(args.bridge, args.archive, args.runtime_dir)
+        runtime = load_runtime(args.runtime_dir, args.archive)
+        result = run(runtime, str(args.video.absolute()), args.seconds)
+    except (VideoError, OSError, ValueError) as exc:
+        print(
+            json.dumps(
+                {
+                    "pass": False,
+                    "error": exc.code if isinstance(exc, VideoError) else "SMOKE_INPUT_OR_IO",
+                }
+            )
+        )
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

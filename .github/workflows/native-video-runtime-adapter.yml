@@ -1,0 +1,28 @@
+name: Native video runtime adapter
+on:
+  pull_request:
+    paths:
+      - 'src/pixelscope/video/**'
+      - 'tests/unit/test_video_native_*.py'
+      - 'scripts/video_native_runtime_smoke.py'
+      - '.github/workflows/native-video-runtime-adapter.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fake-abi:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          architecture: x64
+      - name: Focused stdlib adapter contract (no native DLL or Qt)
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD/src"
+          python -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v

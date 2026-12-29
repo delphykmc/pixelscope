@@ -11,6 +11,8 @@ CI passed and owner reported full Windows pytest rerun PASS. Earlier Python
 viewer candidates are excluded. No production video UI or package change.
 The next [native Viewer integration plan](exec-plans/active/native-video-viewer-integration.md)
 starts with a lazy runtime/ABI adapter and preserves still-image behavior.
+V02e candidate (#280) provides the Qt-free pinned-runtime loader and asynchronous
+session adapter; Windows DLL and owner-local validation are pending. No new UI.
 
 ### 2026-12-18 Issue #257 interactive performance (candidate)
 
