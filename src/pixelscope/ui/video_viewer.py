@@ -298,8 +298,11 @@ class VideoViewer(QMainWindow):
                     and not self._window_close
                 ):
                     self._diagnostic_future = self._executor.submit(
-                        inspect_rejected_sources, self._paths, self._seconds,
-                        self._archive, self._diagnostic_cancel
+                        inspect_rejected_sources,
+                        self._paths,
+                        self._seconds,
+                        self._archive,
+                        self._diagnostic_cancel,
                     )
             else:
                 snap = playback.snapshot
@@ -361,24 +364,27 @@ class VideoViewer(QMainWindow):
             self.status.setText(prefix + cleanup)
         elif self._diagnostic_future is not None:
             diagnostic_status = (
-                "Cancelling metadata inspection…" if self._cancel_load
+                "Cancelling metadata inspection…"
+                if self._cancel_load
                 else "Inspecting rejected source metadata (up to 5 s per source)…"
             )
             self.status.setText(
                 f"Video error: {self._error}. Native session released. " + diagnostic_status
             )
         elif self._error:
-            hint = ("Check Prefix length, SDR/HDR, frame rate, codec and rotation. "
-                    if self._error == "METADATA_PREFLIGHT_REJECTED" else "")
+            hint = (
+                "Check Prefix length, SDR/HDR, frame rate, codec and rotation. "
+                if self._error == "METADATA_PREFLIGHT_REJECTED"
+                else ""
+            )
             detail = (
                 f"\nIndependent metadata check:\n{self._diagnostic_detail}"
-                if self._diagnostic_detail else ""
+                if self._diagnostic_detail
+                else ""
             )
             self.status.setText(f"Video error: {self._error}. {hint}Select another source.{detail}")
         elif self._future is not None:
-            self.status.setText(
-                "Cancelling…" if self._cancel_load else "Verifying native runtime…"
-            )
+            self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
         elif playback and playback.seek_target is not None:
             self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
         elif loading:

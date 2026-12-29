@@ -35,8 +35,8 @@ def describe_metadata(data: dict[str, Any], seconds: int) -> str:
         return "No unique video stream; metadata check inconclusive."
     s = streams[0]
     codec, pix, transfer, matrix, primaries = (
-        _token(s.get(k, "unknown")) for k in
-        ("codec_name", "pix_fmt", "color_transfer", "color_space", "color_primaries")
+        _token(s.get(k, "unknown"))
+        for k in ("codec_name", "pix_fmt", "color_transfer", "color_space", "color_primaries")
     )
     w, h = _number(s.get("width")), _number(s.get("height"))
     duration = _number(s.get("duration")) or _number(data.get("format", {}).get("duration"))
@@ -68,8 +68,10 @@ def describe_metadata(data: dict[str, Any], seconds: int) -> str:
         f"{codec}/{pix}, {w:.0f}x{h:.0f}, fps {rate_text}, {duration:.2f}s, "
         f"{transfer}/{matrix}/{primaries}"
     )
-    return details + " — " + (
-        ", ".join(reasons) or "No clear metadata violation; native rejection not resolved."
+    return (
+        details
+        + " — "
+        + (", ".join(reasons) or "No clear metadata violation; native rejection not resolved.")
     )
 
 
@@ -81,10 +83,13 @@ def inspect_rejected_sources(
         with tempfile.TemporaryDirectory(prefix="pixelscope-video-diag-") as tmp:
             directory = Path(tmp)
             with _sdk(archive) as (package, dlls):
-                candidates = [i for i in package.infolist()
-                              if PurePosixPath(i.filename).name.lower() == "ffprobe.exe"
-                              and PurePosixPath(i.filename).parent in
-                              {PurePosixPath(d.filename).parent for d in dlls.values()}]
+                candidates = [
+                    i
+                    for i in package.infolist()
+                    if PurePosixPath(i.filename).name.lower() == "ffprobe.exe"
+                    and PurePosixPath(i.filename).parent
+                    in {PurePosixPath(d.filename).parent for d in dlls.values()}
+                ]
                 if len(candidates) != 1:
                     return "Metadata check unavailable (SDK_FFPROBE_INVENTORY)."
                 exe = directory / "ffprobe.exe"
@@ -101,17 +106,35 @@ def inspect_rejected_sources(
                     return "Metadata inspection cancelled."
                 try:
                     result = subprocess.run(
-                        [str(exe), "-v", "error", "-protocol_whitelist", "file",
-                         "-select_streams", "v", "-show_entries",
-                         "stream=codec_name,pix_fmt,width,height,color_transfer,color_space,"
-                         "color_primaries,field_order,r_frame_rate,avg_frame_rate,duration:"
-                         "stream_side_data=side_data_type:format=duration",
-                         "-of", "json", "-i", path],
-                        capture_output=True, timeout=5, cwd=directory, env=env,
-                        creationflags=0x08000000 if os.name == "nt" else 0, check=False,
+                        [
+                            str(exe),
+                            "-v",
+                            "error",
+                            "-protocol_whitelist",
+                            "file",
+                            "-select_streams",
+                            "v",
+                            "-show_entries",
+                            "stream=codec_name,pix_fmt,width,height,color_transfer,color_space,"
+                            "color_primaries,field_order,r_frame_rate,avg_frame_rate,duration:"
+                            "stream_side_data=side_data_type:format=duration",
+                            "-of",
+                            "json",
+                            "-i",
+                            path,
+                        ],
+                        capture_output=True,
+                        timeout=5,
+                        cwd=directory,
+                        env=env,
+                        creationflags=0x08000000 if os.name == "nt" else 0,
+                        check=False,
                     )
-                    detail = (describe_metadata(json.loads(result.stdout), seconds)
-                              if result.returncode == 0 else "Metadata read failed.")
+                    detail = (
+                        describe_metadata(json.loads(result.stdout), seconds)
+                        if result.returncode == 0
+                        else "Metadata read failed."
+                    )
                 except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError):
                     detail = "Metadata inspection failed or timed out."
                 results.append(f"Source {index}: {detail}")

@@ -92,9 +92,13 @@ class Playback:
             self.seek_target = ordinal
             self._seek_generation = s.generation
             self._seek_started = perf_counter()
-            direction = ("previous" if s.position is not None and ordinal == s.position - 1
-                         else "next" if s.position is not None and ordinal == s.position + 1
-                         else "jump")
+            direction = (
+                "previous"
+                if s.position is not None and ordinal == s.position - 1
+                else "next"
+                if s.position is not None and ordinal == s.position + 1
+                else "jump"
+            )
             verified = "indexed" if ordinal < s.indexed_sets else "unverified"
             self._seek_kind = f"{direction}, {verified}"
 
