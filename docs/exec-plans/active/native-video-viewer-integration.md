@@ -42,10 +42,18 @@ The only runtime interface is the pinned Windows x64 C ABI DLL; do not use
 OpenCV as a hidden fallback or create a second playback clock.
 
 - Explicit, local, absolute trusted runtime directory; verify bridge and
-  dependency identity against the pinned build manifest and allowed FFmpeg SDK.
-  No implicit current-directory/PATH/working-folder DLL search, download or
-  untrusted video-adjacent loading. Keep dependency search-directory handle
-  and library alive for the full lifetime of all sessions. Do not ship unsigned
+  dependency identity against a trusted manifest digest or reviewed allowlist
+  pinned independently of the runtime directory (a co-located replaceable
+  manifest is not authentication). Verify extracted DLL byte hashes including
+  transitive FFmpeg DLLs against the approved inventory and hash-locked SDK.
+  Canonicalize paths and reject reparse/symlink escape. Perform expensive
+  integrity verification off the GUI thread. Use explicit Windows loader flags
+  restricted to the approved co-located runtime and System32, no implicit
+  current-directory/PATH/working-folder search or video-adjacent loading.
+  Check already-loaded conflicting bridge/FFmpeg modules by actual identity
+  and path; fail closed instead of relying on loader search order. Serialize
+  process-wide runtime identity/load/lifetime; retain any approved search
+  directory handle and library until all sessions have been destroyed. Do not ship unsigned
   or unreviewed third-party binaries through the main source tree. Test owner
   can stage the already-qualified artifact and exact hash-locked SDK manually.
   Dependency provenance, license/notices and production packaging are a later
@@ -65,7 +73,12 @@ OpenCV as a hidden fallback or create a second playback clock.
   generation and expected vs verified prefix, without unbounded retries.
 - Single owner for host-side handle, no calls after destroy, no finalizer
   reliance, no blocking waits in GUI. Preserve borrowed HWND through close
-  completion or STOPPED and final destroy. Blocking native I/O remains
+  completion or STOPPED and final destroy. CLOSE is a reusable queued engine
+  transition, not an interruption of executing OPEN. To cancel active OPEN,
+  request terminal shutdown, drain all admitted completions, await STOPPED,
+  destroy once, then create a new session for reopen. Recover FAULTED through
+  CLOSE or terminal shutdown; do not PLAY after SEEK until the requested
+  accepted paused position is observed. Blocking native I/O remains
   cooperative; no forced in-process thread termination. On app shutdown,
   initiate asynchronous stop and defer actual widget/parent destruction
   until engine STOPPED. No blocking GUI teardown or global worker drain
@@ -91,10 +104,13 @@ adapts state, not frame pixels; use request IDs and generations to fence stale
 responses. A seek-0 initial paused preview, if implemented, is distinct from
 a ready-to-end playback benchmark (do not double count accepted frame 0).
 
-The current probe accepts only explicit 1–600 seconds, up to 18,000 verified
-sets, CFR 30/29.97, same dimensions/rate and supported H.264/HEVC SDR.
-Show the explicit selected interval and available verified prefix; no silent
-full-clip/truncated-duration claim. Defer long-clip/full duration policy,
+The current probe accepts only an explicit integer 1–600 second prefix from
+first decoded frame (not arbitrary in/out), up to 18,000 verified sets, CFR
+30/29.97, same dimensions/rate and supported H.264/HEVC SDR. Every selected
+source must cover the prefix; do not silently trim to the shortest. Unknown
+duration or late fault is surfaced; use the ABI expected-set count, not a
+hardcoded 1,800 except for exactly 30 fps × 60 s. Show the requested prefix
+and available verified prefix; no silent full-clip/truncated-duration claim. Defer long-clip/full duration policy,
 mixed dimensions/rates and VFR/HDR support to separately designed contracts.
 The current SW mode does not render. If no D3D11VA render support, fail
 gracefully and leave still-image work unaffected; explicitly defer true SW
@@ -162,6 +178,10 @@ No Enterprise IQA work in any slice.
   Owner confirmed Core and Enterprise IQA development ownership split is
   already settled; do not reopen old handoff work. V02e–V04 proposed.
   Plan preparation only; no new runtime or feature implemented yet.
+- 2026-12-29: Independent plan review found no P1 blockers. Clarified three
+  P2 items before coding: independently pinned runtime manifest + DLL module
+  collision detection, queued CLOSE vs terminal OPEN cancellation, and
+  explicit prefix/duration semantics. No engine or app source changed.
 
 ## Completion summary
 
