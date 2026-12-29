@@ -57,3 +57,32 @@ class MetadataTests(unittest.TestCase):
         )
         self.assertNotIn("UNSUPPORTED_NOMINAL_FPS", report)
         self.assertIn("not resolved", report)
+
+    def test_phone_candidate_metadata_not_falsely_rejected(self):
+        data = {
+            "streams": [
+                {
+                    "codec_name": "hevc",
+                    "pix_fmt": "yuv420p10le",
+                    "width": 2160,
+                    "height": 3840,
+                    "duration": "16.33",
+                    "nb_frames": "488",
+                    "avg_frame_rate": "298881/10000",
+                    "r_frame_rate": "30/1",
+                    "color_transfer": "arib-std-b67",
+                    "color_space": "bt2020nc",
+                    "color_primaries": "bt2020",
+                    "field_order": "progressive",
+                    "side_data_list": [{"side_data_type": "Display Matrix"}],
+                }
+            ]
+        }
+        report = describe_metadata(data, 0, phone_preview=True)
+        self.assertNotIn("UNSUPPORTED_", report)
+        self.assertNotIn("INSUFFICIENT_CLIP_DURATION", report)
+        self.assertIn("HDR-to-SDR preview candidate", report)
+        del data["streams"][0]["nb_frames"]
+        self.assertIn(
+            "FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN", describe_metadata(data, 0, phone_preview=True)
+        )

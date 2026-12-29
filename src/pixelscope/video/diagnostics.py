@@ -29,7 +29,7 @@ def _token(value: object) -> str:
     return s if re.fullmatch(r"[a-zA-Z0-9_.-]{1,40}", s) else "unknown"
 
 
-def describe_metadata(data: dict[str, Any], seconds: int) -> str:
+def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool = False) -> str:
     streams = data.get("streams", [])
     if len(streams) != 1:
         return "No unique video stream; metadata check inconclusive."
@@ -47,27 +47,49 @@ def describe_metadata(data: dict[str, Any], seconds: int) -> str:
     reasons = []
     if codec not in ("h264", "hevc", "unknown"):
         reasons.append("UNSUPPORTED_CODEC")
-    if not (0 < w <= 3840 and 0 < h <= 2160):
+    width, height = (max(w, h), min(w, h)) if phone_preview else (w, h)
+    if not (0 < width <= 3840 and 0 < height <= 2160):
         reasons.append("UNSUPPORTED_DIMENSIONS")
-    if rates and all(not 29.9 <= r <= 30.1 for r in rates):
+    full_clip = phone_preview and seconds == 0
+    low, high = (1, 120) if full_clip else (29.9, 30.1)
+    if rates and all(not low <= r <= high for r in rates):
         reasons.append("UNSUPPORTED_NOMINAL_FPS")
+    if full_clip:
+        if not 0 < duration <= 600:
+            reasons.append("FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN")
+        if not 0 < _number(s.get("nb_frames")) <= 18000:
+            reasons.append("FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN")
     if duration > 0 and duration + 0.05 < seconds:
         reasons.append("INSUFFICIENT_CLIP_DURATION (reduce Prefix)")
     if s.get("field_order") not in (None, "unknown", "progressive"):
         reasons.append("INTERLACED")
-    if transfer in ("smpte2084", "arib-std-b67"):
+    hdr_compatible = (
+        phone_preview
+        and codec == "hevc"
+        and transfer in ("smpte2084", "arib-std-b67")
+        and matrix == "bt2020nc"
+        and primaries == "bt2020"
+    )
+    if transfer in ("smpte2084", "arib-std-b67") and not hdr_compatible:
         reasons.append("UNSUPPORTED_HDR_TRANSFER")
-    if matrix not in ("bt709", "unknown", "unspecified"):
+    if matrix not in ("bt709", "unknown", "unspecified") and not hdr_compatible:
         reasons.append("UNSUPPORTED_COLOR_MATRIX")
-    if primaries not in ("bt709", "unknown", "unspecified"):
+    if primaries not in ("bt709", "unknown", "unspecified") and not hdr_compatible:
         reasons.append("UNSUPPORTED_COLOR_PRIMARIES")
-    if any(d.get("side_data_type") == "Display Matrix" for d in s.get("side_data_list", [])):
+    has_matrix = any(
+        d.get("side_data_type") == "Display Matrix" for d in s.get("side_data_list", [])
+    )
+    if has_matrix and not phone_preview:
         reasons.append("UNSUPPORTED_DISPLAY_MATRIX")
     rate_text = "/".join(f"{r:.3f}" for r in rates) or "unknown"
     details = (
         f"{codec}/{pix}, {w:.0f}x{h:.0f}, fps {rate_text}, {duration:.2f}s, "
         f"{transfer}/{matrix}/{primaries}"
     )
+    if hdr_compatible:
+        details += ", HDR-to-SDR preview candidate"
+    if has_matrix and phone_preview:
+        details += ", display matrix present (native orthogonality check)"
     return (
         details
         + " — "
@@ -116,7 +138,8 @@ def inspect_rejected_sources(
                             "v",
                             "-show_entries",
                             "stream=codec_name,pix_fmt,width,height,color_transfer,color_space,"
-                            "color_primaries,field_order,r_frame_rate,avg_frame_rate,duration:"
+                            "color_primaries,field_order,r_frame_rate,avg_frame_rate,"
+                            "duration,nb_frames:"
                             "stream_side_data=side_data_type:format=duration",
                             "-of",
                             "json",
@@ -131,7 +154,9 @@ def inspect_rejected_sources(
                         check=False,
                     )
                     detail = (
-                        describe_metadata(json.loads(result.stdout), seconds)
+                        describe_metadata(
+                            json.loads(result.stdout), seconds, phone_preview=len(paths) == 1
+                        )
                         if result.returncode == 0
                         else "Metadata read failed."
                     )

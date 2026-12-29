@@ -20,8 +20,9 @@ from ._abi import VideoError, bind
 from .session import Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# Qualified #278 artifact, source aca5e5a8ae947f9b371175759228abdb5af884ed.
-BRIDGE_SHA256 = "7237f698d8373d23ff271397b42cb8570b6f9e1f7dcfaca447e9d2d4dd884c1b"
+# V02g4 Windows CI candidate (GPU owner gate pending), source
+# 96488365a93b39ead90e357673844d89635f3c47, artifact 47dd24670c0b2520996c8976ae120454cfb5465a.
+BRIDGE_SHA256 = "80d5a535cfce5f5be523c27a1146329938560b377949e15578555c32cfb8b082"
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
@@ -218,7 +219,7 @@ def _check_collisions(
 
 
 class Runtime:
-    """One qualified process-lifetime DLL identity; creates independent handles."""
+    """One pinned process-lifetime DLL identity; creates independent handles."""
 
     def __init__(self, lib: Any, directory: Path) -> None:
         self._lib = lib

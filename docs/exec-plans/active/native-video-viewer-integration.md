@@ -420,3 +420,55 @@ portable strict CFR/VFR contracts, Windows build and WARP gates. On successful
 push build of this exact source branch, publish binary plus manifest only to
 `artifacts/native-video-phone-candidate/phone-candidate/`; no change to
 qualified artifact or runtime hash pin until host integration and owner gate.
+
+
+### V02g5 — Phone Viewer candidate activation
+
+Default Range is Full clip (0) for a single source; 2–4 sources require a
+positive Range. The native engine is unchanged in this slice. The candidate
+SHA pin is deliberately distinct from the previously qualified artifact.
+The exact build source is `96488365a93b39ead90e357673844d89635f3c47`;
+the artifact commit is `47dd24670c0b2520996c8976ae120454cfb5465a`.
+Its manifest marks GPU qualification false. Windows build, WARP and six
+native contract tests passed, along with SW VFR (48 frames, 41.7–141.7 ms
+PTS gaps) and single-frame EOF. No claim about physical GPU rendering or
+throughput is made. Full clip uses strictly increasing PTS; no audio
+playback, HDR display output, HDR10+ dynamic metadata, multi-HDR, arbitrary
+display transforms or unknown declared count/duration are included.
+
+Use the existing manually downloaded locked FFmpeg archive and SDR fixture.
+Change the paths below to your local paths; no Visual Studio required.
+One-time candidate staging (new runtime directory):
+
+```powershell
+git fetch origin
+git switch video/v02g5-phone-viewer
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-artifacts 47dd24670c0b2520996c8976ae120454cfb5465a
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-artifacts\phone-candidate\pixelscope_video_bridge.dll" --video $v
+```
+
+Repeat launch (no archive download or restaging):
+
+```powershell
+$env:PYTHONPATH = "$PWD/src"
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = "$PWD\temp\v02g-runtime"
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pytest -q tests/unit/test_video_playback.py tests/ui/test_video_viewer.py
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+Owner gate: open the prior failed Galaxy clip with Full clip, check orientation,
+brightness/color against a trusted SDR preview (not HDR measurement),
+native open latency, play/EOF/seek/step, close/reopen and rejection recovery.
+Test a second independent HLG/PQ source if available. Then set Range=60
+for SDR 1–4 stream regression: 1800 sets, zero drops, near 30 fps.
+Run full Windows pytest before ordered merge. Keep #281 and all stacked PRs
+unmerged until this gate is complete.

@@ -81,7 +81,7 @@ def run(runtime, video, seconds):
                 raise VideoError(snap.error or "SMOKE_FAULTED")
             return snap if snap.state == State.ENDED else None
 
-        final = wait(ended, timeout=seconds + 60)
+        final = wait(ended, timeout=660 if seconds == 0 else seconds + 60)
         require(
             final.position == ready.expected_sets - 1 and final.play_presented == 0,
             "SMOKE_SW_END",

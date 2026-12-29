@@ -119,6 +119,13 @@ class SessionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.session.submit(Command.SEEK, 30)
 
+    def test_full_clip_only_single_progressive_source(self):
+        with self.assertRaises(ValueError):
+            self.session.open([r"C:\a", r"C:\b"], seconds=0)
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.assertIsNotNone(request)
+        self.assertEqual(self.lib.opts.index_seconds, 0)
+
     def test_capacity_completion_order_and_shutdown(self):
         self.open()
         requests = [self.session.submit(Command.SEEK, i) for i in range(16)]

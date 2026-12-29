@@ -36,16 +36,16 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 5afe53f962a74612bd268eb5793b864371849902
+          ref: 47dd24670c0b2520996c8976ae120454cfb5465a
           path: temp/native-video-artifacts
           persist-credentials: false
-          sparse-checkout: pixelscope_video_bridge.dll
+          sparse-checkout: phone-candidate/pixelscope_video_bridge.dll
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
           architecture: x64
-      - name: Verify locked SDK and exercise qualified DLL (SW only)
+      - name: Verify locked SDK and exercise pinned phone candidate DLL (SW only)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -56,7 +56,9 @@ jobs:
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
           $env:PYTHONPATH = "$PWD/src"
-          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/pixelscope_video_bridge.dll" --video $clip
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/phone-candidate/pixelscope_video_bridge.dll" --video $clip
           if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --seconds 0
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate full-clip adapter smoke failed' }
           python -c "import sys; from pixelscope.video.diagnostics import inspect_rejected_sources; result = inspect_rejected_sources((sys.argv[1],), 600, sys.argv[2]); print(result); assert 'INSUFFICIENT_CLIP_DURATION' in result" $clip $archive
           if ($LASTEXITCODE -ne 0) { throw 'Pinned ffprobe rejection diagnostics failed' }

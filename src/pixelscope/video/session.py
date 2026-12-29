@@ -182,7 +182,8 @@ class Session:
             raise ValueError("expected 1–4 absolute Windows paths")
         mode = a.Mode(mode)
         if not (
-            _integer(seconds, 1, 600)
+            _integer(seconds, 0, 600)
+            and (seconds != 0 or len(path_tuple) == 1)
             and _integer(cache_mib, 0, 128)
             and _integer(hwnd, 0, 2**64 - 1)
             and isinstance(preview, bool)

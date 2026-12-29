@@ -107,7 +107,7 @@ class VideoViewer(QMainWindow):
         self._runtime: Runtime | None = None
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
-        self._seconds = 60
+        self._seconds = 0
         self._hwnd = 0
         self._cancel_load = False
         self._window_close = False
@@ -120,10 +120,11 @@ class VideoViewer(QMainWindow):
         self.open_button = QPushButton("Open videos…")
         self.open_button.clicked.connect(self.choose_videos)  # type: ignore[attr-defined]
         toolbar.addWidget(self.open_button)
-        toolbar.addWidget(QLabel("Prefix (s)"))
+        toolbar.addWidget(QLabel("Range (s)"))
         self.prefix = QSpinBox()
-        self.prefix.setRange(1, 600)
-        self.prefix.setValue(60)
+        self.prefix.setRange(0, 600)
+        self.prefix.setSpecialValueText("Full clip")
+        self.prefix.setValue(0)
         toolbar.addWidget(self.prefix)
         self.close_button = QPushButton("Close videos")
         self.close_button.clicked.connect(self.close_videos)  # type: ignore[attr-defined]
@@ -131,7 +132,10 @@ class VideoViewer(QMainWindow):
         toolbar.addStretch()
         layout.addLayout(toolbar)
 
-        self.sources = QLabel("Select 1–4 same-resolution, same-rate SDR 30/29.97 fps videos.")
+        self.sources = QLabel(
+            "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
+            "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
+        )
         self.sources.setWordWrap(True)
         layout.addWidget(self.sources)
         self.viewport = _Viewport(central)
@@ -196,8 +200,12 @@ class VideoViewer(QMainWindow):
             or self._diagnostic_future is not None
         ):
             return
-        if not 1 <= len(paths) <= 4 or not 1 <= seconds <= 600:
-            self._error = "Select 1–4 videos and a 1–600 second prefix."
+        if (
+            not 1 <= len(paths) <= 4
+            or not 0 <= seconds <= 600
+            or (seconds == 0 and len(paths) != 1)
+        ):
+            self._error = "Full clip is single-source only; set a 1–600 s Range for 2–4 videos."
             self._refresh()
             return
         directory, archive = os.environ.get(_RUNTIME_ENV), os.environ.get(_ARCHIVE_ENV)
@@ -210,7 +218,12 @@ class VideoViewer(QMainWindow):
         self._diagnostic_cancel = Event()
         self._archive = archive
         self._paths, self._seconds = paths, seconds
-        self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
+        if seconds == 0:
+            self.sources.setText("1 video • Full clip • HDR sources shown as SDR preview")
+        elif len(paths) == 1:
+            self.sources.setText(f"1 video • first {seconds} s • HDR sources shown as SDR preview")
+        else:
+            self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
         self._cancel_load = False
         if self._runtime is None:
             # No QObject captured by the work itself; results consumed by timer.
@@ -293,7 +306,11 @@ class VideoViewer(QMainWindow):
                 self._hwnd = 0
                 if (
                     playback.open_failed
-                    and self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
+                    and self._error is not None
+                    and (
+                        self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
+                        or self._error.startswith(("FULL_CLIP_", "HDR_", "NAV_DISPLAY_MATRIX"))
+                    )
                     and not self._cancel_load
                     and not self._window_close
                 ):
@@ -373,7 +390,7 @@ class VideoViewer(QMainWindow):
             )
         elif self._error:
             hint = (
-                "Check Prefix length, SDR/HDR, frame rate, codec and rotation. "
+                "Check range, HDR format, frame rate, codec and rotation. "
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
@@ -382,7 +399,7 @@ class VideoViewer(QMainWindow):
                 if self._diagnostic_detail
                 else ""
             )
-            self.status.setText(f"Video error: {self._error}. {hint}Select another source.{detail}")
+            self.status.setText(f"Video error: {self._error}. {hint}{detail}".rstrip())
         elif self._future is not None:
             self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
         elif playback and playback.seek_target is not None:
