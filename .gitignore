@@ -1,4 +1,5 @@
 ffmpeg-cache/
+__pycache__/
 *-benchmark-*.json
 benchmark-*.json
 *.mp4
