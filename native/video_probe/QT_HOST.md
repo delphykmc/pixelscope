@@ -73,7 +73,7 @@ playback completes is a user-aborted diagnostic, not a passing playback sample.
   admitted request completions drained. If active-open race is missed, repeat
   with a longer clip. A completed-before-cancel race is explicitly reported.
 
-Share the three console summary lines or qt-host-benchmark-*.json. The owner
+Share the four console summary lines or qt-host-benchmark-*.json. The owner
 Windows GPU check is required before integration. Hosted CI uses a small SW
 diagnostic (no real-time or widget-geometry gate); no production pytest/UI
 suite is added to CI.

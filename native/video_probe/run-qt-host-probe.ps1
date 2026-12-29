@@ -20,7 +20,7 @@ try {
         $paths += $path
     }
     $stage='python_verification'
-    $pythonExe=(Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+    $pythonExe=(Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     & $pythonExe -c 'import sys,struct,PySide6; assert sys.version_info[:2]==(3,10) and struct.calcsize(''P'')==8 and PySide6.__version__==''6.4.2'''
     if ($LASTEXITCODE -ne 0) { throw 'Python 3.10 x64 and PySide6 6.4.2 required (use existing Pixelscope environment).' }
     $stage='build_verification'
@@ -93,8 +93,9 @@ $report=[ordered]@{schema=1;kind='qt-host';build=$build;ffmpeg=$lock.version;str
 $name='qt-host-benchmark-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)+'.json'
 $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Encoding UTF8
 Write-Host ("completed={0}; submitted={1}; completions={2}; submit_max_ms={3}; heartbeat_max_ms={4}; resize_verified={5}" -f $metrics.completed,$metrics.submitted,$metrics.completions,$metrics.submit_max_ms,$metrics.heartbeat_max_ms,$metrics.resize_verified)
-Write-Host ("open_ms={0}; first_frame_ms={1}; close_ms={2}; shutdown_ms={3}; cancel_ms={4}; cancel_verified={5}; cancel_active_open={6}" -f $metrics.open_ms,$metrics.first_frame_ms,$metrics.close_ms,$metrics.shutdown_ms,$metrics.cancel_ms,$metrics.cancel_verified,$metrics.cancel_active_open)
+Write-Host ("open_ms={0}; first_frame_ms={1}; close_ms={2}; shutdown_ms={3}; cancel_ms={4}; cancel_verified={5}; cancel_active_open={6}; open_outcome={7}" -f $metrics.open_ms,$metrics.first_frame_ms,$metrics.close_ms,$metrics.shutdown_ms,$metrics.cancel_ms,$metrics.cancel_verified,$metrics.cancel_active_open,$metrics.open_outcome)
 Write-Host ("play_sets={0}; play_present_fps={1}; play_dropped={2}; playback_target_met={3}; queue_peak={4}" -f $metrics.play_sets,$metrics.play_present_fps,$metrics.play_dropped,$metrics.playback_target_met,$metrics.queue_peak_sets)
+Write-Host ("heartbeat phase max ms: opening={0}; first_frame={1}; playing={2}; closing={3}; shutdown={4}; cancel={5}" -f $metrics.heartbeat.opening.max_ms,$metrics.heartbeat.first_frame.max_ms,$metrics.heartbeat.playback.max_ms,$metrics.heartbeat.closing.max_ms,$metrics.heartbeat.shutdown.max_ms,$metrics.heartbeat.cancel_open.max_ms)
 foreach ($reason in $reasons) { Write-Host "  Rejected: $reason" }
 Write-Host "Share only this report: $name"
 if ($exitCode -ne 0) {exit 2}

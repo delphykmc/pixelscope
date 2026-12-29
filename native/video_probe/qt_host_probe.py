@@ -8,11 +8,10 @@ import sys
 import time
 from pathlib import Path
 
+from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
-
-from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 
 OPEN, PLAY, CLOSE = 1, 2, 6
 CLOSED, READY, ENDED, FAULTED, OPENING, STOPPED = 0, 1, 5, 6, 7, 10
