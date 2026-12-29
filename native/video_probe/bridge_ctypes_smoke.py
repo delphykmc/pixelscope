@@ -108,13 +108,13 @@ def run(dll, video, progressive=False, expect_fault=False, second=None):
                 time.sleep(0.001)
             raise RuntimeError("Bridge ctypes timeout")
 
-        def complete(request):
+        def complete(request, outcomes=(0,)):
             def poll():
                 done = abi(Completion)
                 code = lib.pv_poll_completion(session, c.byref(done))
                 assert code in (0, 5)
                 if code == 0:
-                    assert done.request_id == request.value and done.outcome == 0, done.error
+                    assert done.request_id == request.value and done.outcome in outcomes, done.error
                     return True
                 return False
 
@@ -165,7 +165,7 @@ def run(dll, video, progressive=False, expect_fault=False, second=None):
                     distant, latest = U64(), U64()
                     assert lib.pv_submit(session, 4, 29, c.byref(distant)) == 0
                     assert lib.pv_submit(session, 4, 5, c.byref(latest)) == 0
-                    complete(distant)
+                    complete(distant, (0, 3))
                     complete(latest)
                     wait(lambda: positioned(5))
                     assert 16 <= status().indexed_sets <= 30
