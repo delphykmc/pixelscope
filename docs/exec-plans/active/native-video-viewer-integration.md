@@ -1,8 +1,8 @@
 # Execution plan: Native Video Viewer integration (V02e–V04)
 
-Status: V02e implemented candidate — Windows owner and CI validation pending
+Status: V02e merged; V02f independent Viewer candidate — owner validation pending
 Owner: Core / public upstream
-Branch/PR: `video/v02e-native-runtime`, refs #265
+Branch: `video/v02f-native-viewer`, refs #265; V02e PR #280 merged
 Last updated: 2026-12-29
 
 ## Goal
@@ -253,5 +253,70 @@ successful or cancelled shutdown OPEN, and `destroyed=true`. Repeat with
 a valid different FHD/4K source if convenient. An incompatible clip is not
 a pass; report the JSON error code rather than a private file path.
 
-V02f remains deferred until V02e passes the owner gate; no new Viewer
-capabilities are claimed.
+### V02e closeout (2026-12-29)
+
+PR #280 merged as `c8e8e3252957da6ef08ed9b95c22e7b493e045d7`
+after owner Windows DLL and full pytest PASS, four CI workflow successes
+and independent re-review. The frozen engine/ABI/qualified artifact remain
+unchanged.
+
+### V02f candidate implementation
+
+The Core File > Open Videos action raises one independent top-level Viewer
+(parent-owned by MainWindow). Its own Open videos action selects 1–4 sources;
+explicit prefix (1–600 s, default 60) requests the same length for all.
+The runtime is opt-in through two explicit absolute trusted path variables;
+no runtime verification or DLL load occurs on application startup. Verification
+runs on a plain single-worker executor; the GUI polls its result and creates
+the Session on the GUI thread. No auto-play or implicit seek-0: click Play
+from READY for the comparable 60 s benchmark. Only metadata is polled;
+the native fixed-grid renderer owns the child HWND. No source registration,
+analysis, IQA, packaging or native engine changes.
+
+A bounded Playback policy permits one accepted GUI command at a time.
+Enable play/seek only after successful OPEN; following SEEK, wait for
+completion plus matching accepted PAUSED position/new generation. Slider
+submits on release or discrete keyboard change. Initial READY has no
+accepted frame. Close videos requests terminal cooperative shutdown and
+drains all admitted completions before destroy; reopening creates a new
+handle. Failed native OPEN, late fault and missing/incompatible runtime
+are errors rather than automatic software fallback. Progress and actual
+position/verified-prefix/timed-play counts are shown. Main close checks
+the existing confirmation before deferral; registration/path prep filters
+remain authoritative. A cancelled Review prompt leaves the video alive.
+Main close continues after the child completes close. No global worker
+join was added by video.
+
+#### Windows owner verification
+
+Use the V02e staged runtime and the same locked archive, with the new
+branch checked out. If using a new checkout, point both environment
+variables at the existing absolute local paths. This opt-in integration
+is not yet bundled into the release.
+
+```powershell
+git fetch origin
+git switch video/v02f-native-viewer
+git pull --ff-only
+$env:PYTHONPATH = "$PWD/src"
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = "$PWD\temp\v02e-runtime"
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pytest -q tests/unit/test_video_playback.py tests/ui/test_video_viewer.py
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+File > Open Videos opens the separate window. Select Prefix (60 for the
+4K fixture, 1–600 otherwise), then Open videos. Use distinct files when
+available; the file picker selects distinct paths, not repeated copies.
+Run 1/2/3/4-stream 60 s 4K30 (30 fps exact: 1800 sets, no drops, near
+30 measured present fps) from READY without seeking first, then close/reopen
+and check seek/step, pause/resume/stop, resize/minimize/restore, close during
+open/seek/play, cancellation and main exit when video is alive. Test FHD
+and invalid/HDR/VFR/short source rejection, missing runtime and ordinary
+image interaction before/after video. Verify paused repaint explicitly:
+the frozen renderer does not draw in the Qt paint event. If repaint fails,
+record it as an engine correction candidate, not a Python rendering workaround.
+Report actual source count, frame counts, drops, observed performance and
+any incorrect display. Run full Windows pytest before merge.
+

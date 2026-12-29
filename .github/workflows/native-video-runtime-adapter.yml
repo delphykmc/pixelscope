@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/pixelscope/video/**'
       - 'tests/unit/test_video_native_*.py'
+      - 'tests/unit/test_video_playback.py'
       - 'scripts/video_native_runtime_smoke.py'
       - '.github/workflows/native-video-runtime-adapter.yml'
   workflow_dispatch:
@@ -26,6 +27,8 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD/src"
           python -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'Native ABI unit tests failed' }
+          python -m unittest discover -s tests/unit -p 'test_video_playback.py' -v
 
   real-sw:
     runs-on: windows-2022

@@ -1,0 +1,130 @@
+"""Single-session host policy for the opt-in Viewer; independent of Qt."""
+from __future__ import annotations
+
+from ._abi import Command, Mode, Outcome, State, VideoError
+from .session import Request, Session, Snapshot
+
+_OPERATIONAL = {State.READY, State.PAUSED, State.PLAYING, State.ENDED}
+
+
+class Playback:
+    """Serialize UI intents and wait for accepted SEEK position, not dispatch ACK.
+
+    The GUI owns a Session on its own thread and keeps its HWND alive until
+    drained. This controller never waits or uses a second playback clock.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.snapshot: Snapshot | None = None
+        self.pending: Request | None = None
+        self.seek_target: int | None = None
+        self._seek_generation = 0
+        self.error: str | None = None
+        self.closing = False
+        self._shutdown_requested = False
+        self.destroyed = False
+
+    @property
+    def interactive(self) -> bool:
+        s = self.snapshot
+        return (
+            not self.closing
+            and self.pending is None
+            and self.seek_target is None
+            and s is not None
+            and s.state in _OPERATIONAL
+            and s.expected_sets is not None
+            and s.renderer_attached
+        )
+
+    def open(self, paths: tuple[str, ...], seconds: int, hwnd: int) -> None:
+        try:
+            self.pending = self.session.open(
+                paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
+            )
+            if self.pending is None:
+                self._fail("OPEN_BUSY")
+        except (VideoError, ValueError) as exc:
+            self._fail(exc.code if isinstance(exc, VideoError) else "OPEN_ARGUMENT")
+
+    def submit(self, command: Command, ordinal: int = 0) -> None:
+        s = self.snapshot
+        if not self.interactive or s is None:
+            return
+        if command not in (Command.PLAY, Command.PAUSE, Command.STOP, Command.SEEK):
+            raise ValueError("unsupported viewer command")
+        if command == Command.PLAY and s.state == State.PLAYING:
+            return
+        if command == Command.PAUSE and s.state != State.PLAYING:
+            return
+        if command == Command.SEEK and (
+            s.expected_sets is None or not 0 <= ordinal < s.expected_sets
+        ):
+            return
+        try:
+            self.pending = self.session.submit(command, ordinal)
+        except (VideoError, ValueError) as exc:
+            self._fail(exc.code if isinstance(exc, VideoError) else "COMMAND_ARGUMENT")
+            return
+        if self.pending is None:
+            # No admission means no request debt. User can retry.
+            return
+        if command == Command.SEEK:
+            self.seek_target = ordinal
+            self._seek_generation = s.generation
+
+    def close(self) -> None:
+        if self.destroyed or self._shutdown_requested:
+            return
+        self.closing = True
+        self.seek_target = None
+        try:
+            self.session.request_shutdown()
+        except VideoError as exc:
+            if self.error is None:
+                self.error = exc.code
+            return
+        self._shutdown_requested = True
+
+    def _fail(self, code: str) -> None:
+        if self.error is None:
+            self.error = code
+        self.close()
+
+    def tick(self) -> None:
+        if self.destroyed:
+            return
+        for result in self.session.poll():
+            if result.request != self.pending:
+                self._fail("VIEWER_COMPLETION_IDENTITY")
+                continue
+            self.pending = None
+            if not self.closing and result.outcome != Outcome.OK:
+                self._fail(result.error or result.outcome.name)
+        if self.closing:
+            if self._shutdown_requested and self.session.try_destroy():
+                self.destroyed = True
+                self.snapshot = None
+            return
+        s = self.session.snapshot()
+        self.snapshot = s
+        if s.state in (State.FAULTED, State.STOPPED, State.SHUTTING_DOWN):
+            self._fail(s.error or s.state.name)
+            return
+        if (
+            self.pending is None
+            and s.state in _OPERATIONAL
+            and s.expected_sets is not None
+            and not s.renderer_attached
+        ):
+            self._fail("RENDERER_NOT_ATTACHED")
+            return
+        if (
+            self.seek_target is not None
+            and self.pending is None
+            and s.state == State.PAUSED
+            and s.position == self.seek_target
+            and s.generation > self._seek_generation
+        ):
+            self.seek_target = None

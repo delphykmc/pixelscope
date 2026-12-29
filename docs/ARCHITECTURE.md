@@ -2,6 +2,15 @@
 
 ## Current boundaries and data flow
 
+The opt-in native Video Viewer is a MainWindow-owned independent top-level window.
+Its runtime verification runs in a dedicated plain worker with no Qt objects; its
+native Session and borrowed child HWND are owned by the GUI thread and preserved
+through cooperative shutdown, completion drain and destroy. The Viewer polls metadata
+only; native DXGI renders, and the still-image registry/analysis is not involved.
+MainWindow honors existing close confirmation and worker filters before deferring
+final close until the Video Viewer drains. See the [integration plan](exec-plans/active/native-video-viewer-integration.md)
+for scope and owner acceptance; no release packaging is implied.
+
 Explicit Session and file-dialog path preparation uses a window-owned
 `PathPreparationController`: one physically running worker, at most one latest
 pending request, weak GUI continuations and deterministic close deferral. Worker

@@ -1,0 +1,134 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import Mock
+
+from pixelscope.video import Command, Completion, Mode, Outcome, Request, Snapshot, State
+from pixelscope.video.playback import Playback
+from pixelscope.video.session import Session
+
+
+def snapshot(state=State.READY, **changes):
+    return replace(
+        Snapshot(
+            session=1,
+            epoch=1,
+            state=state,
+            renderer_attached=True,
+            position=None,
+            target=None,
+            width=3840,
+            height=2160,
+            fps=30.0,
+            indexed_sets=1,
+            expected_sets=1800,
+            generation=0,
+            accepted=0,
+            play_sets=0,
+            play_accepted=0,
+            play_presented=0,
+            play_dropped=0,
+            queue_peak_sets=0,
+            play_wall_s=0,
+            pending_commands=0,
+            pending_completions=0,
+            outstanding_commands=0,
+            active_request_id=0,
+            last_completed_id=0,
+            error=None,
+        ),
+        **changes,
+    )
+
+
+class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.session = Mock(spec=Session)
+        self.session.poll.return_value = ()
+        self.session.try_destroy.return_value = False
+        self.session.snapshot.return_value = snapshot()
+        self.open_request = Request(1, 1, 1, Command.OPEN)
+        self.session.open.return_value = self.open_request
+        self.playback = Playback(self.session)
+        self.playback.open(("C:\\a.mp4",), 60, 123)
+
+    def complete_open(self):
+        self.session.poll.return_value = (
+            Completion(self.open_request, Outcome.OK, None),
+        )
+        self.playback.tick()
+        self.session.poll.return_value = ()
+
+    def test_open_render_and_first_play_no_implicit_seek(self):
+        self.session.open.assert_called_once_with(
+            ("C:\\a.mp4",), seconds=60, mode=Mode.RENDER, cache_mib=128, hwnd=123
+        )
+        self.assertFalse(self.playback.interactive)
+        self.complete_open()
+        self.assertTrue(self.playback.interactive)
+        self.assertIsNone(self.playback.snapshot.position)
+        self.session.submit.return_value = Request(1, 1, 2, Command.PLAY)
+        self.playback.submit(Command.PLAY)
+        self.session.submit.assert_called_once_with(Command.PLAY, 0)
+
+    def test_seek_completion_not_position_and_play_gate(self):
+        self.complete_open()
+        seek = Request(1, 1, 2, Command.SEEK)
+        self.session.submit.return_value = seek
+        self.playback.submit(Command.SEEK, 120)
+        self.session.poll.return_value = (Completion(seek, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(State.SEEKING, target=120, generation=1)
+        self.playback.tick()
+        self.playback.submit(Command.PLAY)
+        self.assertEqual(self.session.submit.call_count, 1)
+        self.assertFalse(self.playback.interactive)
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(State.PAUSED, position=120, generation=1)
+        self.playback.tick()
+        self.assertTrue(self.playback.interactive)
+        self.session.submit.return_value = Request(1, 1, 3, Command.PLAY)
+        self.playback.submit(Command.PLAY)
+        self.assertEqual(self.session.submit.call_count, 2)
+
+    def test_close_opening_drains_before_destroy(self):
+        self.playback.close()
+        self.playback.close()
+        self.session.request_shutdown.assert_called_once()
+        self.playback.tick()
+        self.assertFalse(self.playback.destroyed)
+        self.session.poll.return_value = (
+            Completion(self.open_request, Outcome.CANCELLED, "CANCELLED"),
+        )
+        self.session.try_destroy.return_value = True
+        self.playback.tick()
+        self.assertTrue(self.playback.destroyed)
+        self.assertIsNone(self.playback.error)
+        self.playback.tick()
+        self.assertEqual(self.session.poll.call_count, 2)
+
+    def test_failed_open_and_fault_close(self):
+        self.session.poll.return_value = (
+            Completion(self.open_request, Outcome.FAILED, "INVALID_SOURCE"),
+        )
+        self.playback.tick()
+        self.assertTrue(self.playback.closing)
+        self.assertEqual(self.playback.error, "INVALID_SOURCE")
+        self.session.request_shutdown.assert_called_once()
+
+    def test_busy_submit_no_pending_or_false_seek(self):
+        self.complete_open()
+        self.session.submit.return_value = None
+        self.playback.submit(Command.SEEK, 10)
+        self.assertIsNone(self.playback.pending)
+        self.assertIsNone(self.playback.seek_target)
+        self.assertTrue(self.playback.interactive)
+
+    def test_fault_during_play_drains(self):
+        self.complete_open()
+        self.session.snapshot.return_value = snapshot(State.FAULTED, error="LATE_INPUT_FAULT")
+        self.playback.tick()
+        self.assertEqual(self.playback.error, "LATE_INPUT_FAULT")
+        self.assertTrue(self.playback.closing)
+
+
+if __name__ == "__main__":
+    unittest.main()

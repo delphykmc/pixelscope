@@ -108,6 +108,7 @@ from pixelscope.ui.plots_dock_title import PlotsDockTitleBar
 from pixelscope.ui.raw_open_dialog import RawOpenDialog
 from pixelscope.ui.settings_dialog import SettingsDialog
 from pixelscope.ui.structured_status_bar import StructuredStatusBar
+from pixelscope.ui.video_viewer import VideoViewer
 from pixelscope.ui.toolbar_icons import toolbar_icon
 from pixelscope.ui.user_guide_help import install_dialog_context_help
 from pixelscope.workers.image_load_worker import ImageLoadWorker
@@ -192,6 +193,8 @@ class MainWindow(QMainWindow):
         self._recent_failures: deque[FailureDiagnostic] = deque(maxlen=MAX_RECENT_FAILURES)
         self._closing = False
         self._close_confirmed = False
+        self._video_viewer: VideoViewer | None = None
+        self._video_close_pending = False
         self._review_terminal_notifying = False
         self.residency_manager = ResidencyManager(self.performance_settings.source_residency_bytes)
         self._visible_document_ids: set[str] = set()
@@ -433,6 +436,7 @@ class MainWindow(QMainWindow):
             menu.setStyleSheet(menu_style())
         add_action("File", "Open Images...", self.open_images, "Ctrl+O")
         add_action("File", "Open Folder...", self.open_folders, "Ctrl+Shift+O")
+        add_action("File", "Open Videos...", self.open_videos)
         for contribution in self._window_contributions:
             contribution.install_actions(self, "File", add_action)
         menus["File"].addSeparator()
@@ -4435,6 +4439,30 @@ class MainWindow(QMainWindow):
         self.set_layout_mode("Auto")
         self.statusBar().showMessage("Workspace layout reset", 3000)
 
+    def open_videos(self) -> None:
+        if self._close_confirmed or self._closing:
+            return
+        viewer = self._video_viewer
+        if viewer is None:
+            viewer = VideoViewer(self)
+            viewer.closed.connect(self._video_viewer_closed)  # type: ignore[attr-defined]
+            self._video_viewer = viewer
+        viewer.show()
+        viewer.raise_()
+        viewer.activateWindow()
+
+    def _video_viewer_closed(self) -> None:
+        self._video_viewer = None
+        if self._video_close_pending:
+            self._video_close_pending = False
+            # Continue the already-confirmed ordinary close after Qt unwinds
+            # the child close event. Existing worker filters remain authoritative.
+            QTimer.singleShot(0, self._continue_video_close)
+
+    def _continue_video_close(self) -> None:
+        if self._close_confirmed and not self._closing and self._video_viewer is None:
+            self.close()
+
     def _confirm_close_request(self) -> bool:
         """Accept a close before either close filter revokes workers.
 
@@ -4452,6 +4480,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._confirm_close_request():
             event.ignore()
+            return
+        if self._video_viewer is not None:
+            self._video_close_pending = True
+            event.ignore()
+            self._video_viewer.close()
             return
         named_review = self.__dict__.get("named_review_coordinator")
         self._closing = True

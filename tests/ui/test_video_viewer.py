@@ -1,0 +1,135 @@
+"""Owner-local Qt lifecycle tests; no D3D11 or native DLL required."""
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from pixelscope.app.main_window import MainWindow
+from pixelscope.app.path_preparation import path_preparation
+from pixelscope.app.registration_controller import install_large_folder_registration
+from pixelscope.video import Command, Completion, Outcome, Request, State
+from pixelscope.video.runtime import Runtime
+from pixelscope.video.session import Session
+
+pytestmark = pytest.mark.usefixtures("isolated_qsettings")
+
+
+def test_video_action_opt_in_and_missing_runtime(qtbot, monkeypatch):
+    monkeypatch.delenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("PIXELSCOPE_FFMPEG_ARCHIVE", raising=False)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    assert window._video_viewer is None
+    window.action_map["Open Videos..."].trigger()
+    viewer = window._video_viewer
+    assert viewer is not None
+    viewer.open_paths(("C:\\test.mp4",), 1)
+    assert "PIXELSCOPE_VIDEO_RUNTIME_DIR" in viewer.status.text()
+    assert not window.documents
+    window.open_videos()
+    assert window._video_viewer is viewer
+    viewer.close()
+    assert window._video_viewer is None
+    window.open_videos()
+    assert window._video_viewer is not None
+    assert window._video_viewer is not viewer
+    window._video_viewer.close()
+
+
+def test_rejected_main_close_preserves_video_and_existing_filters(qtbot):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    install_large_folder_registration(window)
+    path_preparation(window)
+    window.show()
+    window.open_videos()
+    viewer = window._video_viewer
+    assert viewer is not None
+    review = Mock()
+    review.confirm_close.return_value = False
+    window.named_review_coordinator = review
+    try:
+        assert not window.close()
+        assert window._video_viewer is viewer and viewer.isVisible()
+        assert not window._close_confirmed
+        review.confirm_close.return_value = True
+        window.close()
+        qtbot.waitUntil(lambda: not window.isVisible())
+        assert window._video_viewer is None
+        assert review.confirm_close.call_count == 2
+        review.shutdown.assert_called_once()
+    finally:
+        review.confirm_close.return_value = True
+        window.close()
+
+
+def test_main_close_during_runtime_preparation_never_creates_session(qtbot, monkeypatch):
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_videos()
+    viewer = window._video_viewer
+    assert viewer is not None
+    started, release = Event(), Event()
+    runtime = Mock(spec=Runtime)
+
+    def load(_directory, _archive):
+        started.set()
+        assert release.wait(5)
+        return runtime
+
+    viewer._loader = load
+    try:
+        viewer.open_paths(("C:\\test.mp4",), 1)
+        qtbot.waitUntil(started.is_set)
+        assert not window.close()
+        assert window.isVisible() and viewer.isVisible()
+        assert not window.close()
+        release.set()
+        qtbot.waitUntil(lambda: not window.isVisible())
+        assert window._video_viewer is None
+        runtime.create_session.assert_not_called()
+    finally:
+        release.set()
+
+
+def test_closing_active_open_preserves_surface_until_destroy(qtbot, monkeypatch):
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    window.open_videos()
+    viewer = window._video_viewer
+    assert viewer is not None
+    runtime = Mock(spec=Runtime)
+    session = Mock(spec=Session)
+    runtime.create_session.return_value = session
+    request = Request(1, 1, 1, Command.OPEN)
+    session.open.return_value = request
+    session.poll.return_value = ()
+    session.try_destroy.return_value = False
+    session.snapshot.return_value = SimpleNamespace(
+        state=State.OPENING, width=0, height=0, expected_sets=None,
+        position=None, fps=0.0, play_presented=0, play_dropped=0,
+    )
+    viewer._runtime = runtime
+    try:
+        viewer.open_paths(("C:\\test.mp4",), 1)
+        surface = viewer.viewport.surface
+        handle = int(surface.winId())
+        assert handle != 0
+        assert not window.close()
+        assert window.isVisible() and surface.isVisible()
+        assert int(surface.winId()) == handle
+        session.request_shutdown.assert_called_once()
+        session.poll.return_value = (Completion(request, Outcome.CANCELLED, None),)
+        session.try_destroy.return_value = True
+        qtbot.waitUntil(lambda: not window.isVisible())
+        assert window._video_viewer is None
+    finally:
+        session.try_destroy.return_value = True
