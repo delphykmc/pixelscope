@@ -1,0 +1,29 @@
+name: Native video HDR renderer build
+on:
+  pull_request:
+    paths:
+      - 'native/video_probe/**'
+      - '.github/workflows/native-video-hdr-renderer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate-build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile bridge candidate and deterministic HDR contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
+          cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          $env:PATH = "$sdk/bin;$env:PATH"
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_hdr_' --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }

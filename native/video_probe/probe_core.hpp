@@ -65,11 +65,16 @@ static AVPixelFormat hardware_format(AVCodecContext*, const AVPixelFormat* forma
     return AV_PIX_FMT_NONE; // Never silently benchmark software as hardware.
 }
 // Retain observations across exceptions; output only scalar/non-path data.
+static bool hdr_preview_compatible(const AVCodecParameters& p) {
+    return (p.color_trc==AVCOL_TRC_ARIB_STD_B67||p.color_trc==AVCOL_TRC_SMPTE2084)
+        &&p.color_space==AVCOL_SPC_BT2020_NCL&&p.color_primaries==AVCOL_PRI_BT2020
+        &&p.codec_id==AV_CODEC_ID_HEVC;
+}
 struct Diagnostics {
     std::string codec, pix_fmt, transfer, primaries, matrix;
     int width = 0, height = 0;
     double fps = 0, duration_s = 0, rotation = 0;
-    bool rotation_known = false, allow_vfr = false;
+    bool rotation_known = false, allow_vfr = false, hdr_preview = false;
     std::vector<std::string> reasons;
     std::vector<uint64_t> violations;
     uint64_t samples = 0, violation_count = 0;
@@ -110,7 +115,8 @@ struct Diagnostics {
         if (duration_s > 0) out << duration_s; else out << "null";
         out << ",\n  \"rotation_deg\": ";
         if (rotation_known) out << rotation; else out << "null";
-        out << ",\n  \"allow_vfr\": " << allow_vfr
+        out << ",\n  \"hdr_preview\": " << hdr_preview
+            << ",\n  \"allow_vfr\": " << allow_vfr
                   << ",\n  \"pts_sample_count\": " << samples
                   << ",\n  \"min_pts_interval_ms\": ";
         if (samples > 1) out << min_gap * 1000; else out << "null";
@@ -138,7 +144,7 @@ class Decoder {
     bool hw_, flushing_ = false;
     int stream_ = -1;
 public:
-    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr, int extra_hw_frames = 0) : hw_(hw) {
+    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr, int extra_hw_frames = 0, bool allow_hdr_preview = false) : hw_(hw) {
         require(packet_ && frame_, "packet/frame allocation");
         AVFormatContext* raw = nullptr;
         int result = avformat_open_input(&raw, path.c_str(), nullptr, nullptr);
@@ -173,9 +179,10 @@ public:
             diag.reason("UNSUPPORTED_NOMINAL_FPS");
         if (diag.duration_s > 0 && diag.duration_s + 0.05 < duration) diag.reason("INSUFFICIENT_CLIP_DURATION");
         if (par->field_order != AV_FIELD_UNKNOWN && par->field_order != AV_FIELD_PROGRESSIVE) diag.reason("INTERLACED");
-        if (render && (par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67)) diag.reason("UNSUPPORTED_HDR_TRANSFER");
-        if (render && par->color_space != AVCOL_SPC_BT709 && par->color_space != AVCOL_SPC_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_MATRIX");
-        if (render && par->color_primaries != AVCOL_PRI_BT709 && par->color_primaries != AVCOL_PRI_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_PRIMARIES");
+        diag.hdr_preview = render && hw && allow_hdr_preview && hdr_preview_compatible(*par);
+        if (render && !diag.hdr_preview && (par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67)) diag.reason("UNSUPPORTED_HDR_TRANSFER");
+        if (render && !diag.hdr_preview && par->color_space != AVCOL_SPC_BT709 && par->color_space != AVCOL_SPC_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_MATRIX");
+        if (render && !diag.hdr_preview && par->color_primaries != AVCOL_PRI_BT709 && par->color_primaries != AVCOL_PRI_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_PRIMARIES");
         require(diag.reasons.empty(), "metadata preflight rejected");
         require(decoder != nullptr, "no decoder");
         require(decoder->id == AV_CODEC_ID_H264 || decoder->id == AV_CODEC_ID_HEVC,

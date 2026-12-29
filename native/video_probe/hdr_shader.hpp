@@ -11,6 +11,10 @@ cbuffer Params : register(b0) {
     float2 chroma_scale;
     float2 chroma_offset;
     float2 luma_offset;
+    float2 luma_min;
+    float2 luma_max;
+    float2 chroma_min;
+    float2 chroma_max;
 };
 Texture2D<float> YPlane : register(t0);
 Texture2D<float2> UVPlane : register(t1);
@@ -43,8 +47,8 @@ float srgb(float v) {
     return v<=.0031308 ? 12.92*v : 1.055*pow(v,1.0/2.4)-.055;
 }
 float4 PS(Vertex v) : SV_Target {
-    float y_code=YPlane.Sample(LinearClamp,v.uv*luma_scale+luma_offset)*65535.0/64.0;
-    float2 uv_code=UVPlane.Sample(LinearClamp,v.uv*chroma_scale+chroma_offset)*65535.0/64.0;
+    float y_code=YPlane.Sample(LinearClamp,clamp(v.uv*luma_scale+luma_offset,luma_min,luma_max))*65535.0/64.0;
+    float2 uv_code=UVPlane.Sample(LinearClamp,clamp(v.uv*chroma_scale+chroma_offset,chroma_min,chroma_max))*65535.0/64.0;
     float y=full_range ? y_code/1023 : (y_code-64)/876;
     float2 uv=(uv_code-512)/(full_range ? 1023 : 896);
     float3 nits=display_nits(float3(y+1.4746*uv.y,y-.1645531268*uv.x-.5713531268*uv.y,y+1.8814*uv.x));

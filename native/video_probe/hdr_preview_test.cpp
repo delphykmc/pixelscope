@@ -13,6 +13,13 @@ int main(){
     near(pq_nits(.7518270962),1000,.01,"PQ 1000 nits");
     near(pq_nits(1),10000,.01,"PQ peak");
     near(p010_code(940u<<6),940,1e-9,"P010 packing");
+    const auto padded=sampling(1920,1080,1920,1088,true,true);
+    near(padded.luma_scale[1],1080.0/1088,1e-7,"padded visible height");
+    near(padded.chroma_offset[0],.5/1920,1e-8,"left chroma");
+    near(padded.chroma_offset[1],.5/1088,1e-8,"top chroma");
+    near(padded.chroma_max[1],1079.0/1088,1e-7,"exclude padded chroma");
+    const auto centered=sampling(1920,1080,1920,1088,false,false);
+    near(centered.chroma_offset[0],0,1e-9,"centered chroma");
     near(shoulder(203),.75,1e-12,"reference white mapping");
     for(auto transfer:{Transfer::hlg,Transfer::pq}){
         for(bool full:{false,true}){

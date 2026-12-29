@@ -40,8 +40,8 @@ int main(){
     ok(device->CreateRenderTargetView(output.Get(),nullptr,&rtv),"RTV");
     td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ok(device->CreateTexture2D(&td,nullptr,&staging),"staging");
-    auto plane=[&](DXGI_FORMAT format,const void* data,UINT bytes){
-        D3D11_TEXTURE2D_DESC desc{};desc.Width=desc.Height=desc.ArraySize=desc.MipLevels=1;
+    auto plane=[&](DXGI_FORMAT format,const void* data,UINT bytes,UINT width=1,UINT height=1){
+        D3D11_TEXTURE2D_DESC desc{};desc.Width=width;desc.Height=height;desc.ArraySize=desc.MipLevels=1;
         desc.Format=format;desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA init{};init.pSysMem=data;init.SysMemPitch=bytes;
         ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11ShaderResourceView> srv;
@@ -75,5 +75,26 @@ int main(){
             if(!match)throw std::runtime_error("CPU/HLSL preview mismatch");
         }
     }
+    // The visible 2x2 area is neutral; padding is deliberately colored.
+    // Force sample coordinates outside the crop and ensure the shader clamps
+    // to the last visible luma/chroma texel, not the adjacent padding.
+    std::uint16_t padded_y[16],padded_uv[8];
+    for(unsigned i=0;i<16;++i)padded_y[i]=static_cast<std::uint16_t>((i/4<2&&i%4<2?512:940)<<6);
+    for(unsigned i=0;i<8;++i)padded_uv[i]=static_cast<std::uint16_t>((i<2?512:960)<<6);
+    const auto pys=plane(DXGI_FORMAT_R16_UNORM,padded_y,8,4,4);
+    const auto pcs=plane(DXGI_FORMAT_R16G16_UNORM,padded_uv,8,2,2);
+    auto padded=sampling(2,2,4,4,true,true);
+    padded.luma_offset[0]=padded.luma_offset[1]=1;
+    padded.chroma_offset[0]=padded.chroma_offset[1]=1;
+    ctx->UpdateSubresource(constants.Get(),0,nullptr,&padded,0,0);
+    ID3D11ShaderResourceView* padded_inputs[2]{pys.Get(),pcs.Get()};
+    ctx->PSSetShaderResources(0,2,padded_inputs);ctx->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);ctx->Draw(3,0);
+    ID3D11ShaderResourceView* empty[2]{};ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    ctx->CopyResource(staging.Get(),output.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};ok(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"map padded");
+    const auto* sample=static_cast<const float*>(mapped.pData);
+    const auto expected=preview(512,512,512,Transfer::hlg,false);
+    const bool correct=std::abs(sample[0]-expected.r)<.002&&std::abs(sample[1]-expected.g)<.002&&std::abs(sample[2]-expected.b)<.002;
+    ctx->Unmap(staging.Get(),0);if(!correct)throw std::runtime_error("padded shader sampling");
     std::cout<<"HDR WARP synthetic-plane shader parity PASS\n";
 }

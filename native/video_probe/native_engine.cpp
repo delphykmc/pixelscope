@@ -1,6 +1,7 @@
 #include "native_engine.hpp"
 #include "native_engine_probe_access.hpp"
 #include "nstream_renderer.hpp"
+#include "hdr_renderer.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
 #include <d3d11_4.h>
@@ -148,6 +149,10 @@ struct NativeEngine::Impl {
     double first_time_base=0,period=0;
     std::vector<std::unique_ptr<Decoder>> dec;
     std::unique_ptr<NRenderer> renderer;
+    std::unique_ptr<probe::hdr::Renderer> hdr_renderer;
+    std::optional<probe::hdr::InputColor> hdr_color;
+    std::optional<probe::hdr::FrameInfo> first_hdr;
+    bool renderer_attached()const{return bool(renderer)||bool(hdr_renderer);}
     std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
@@ -159,7 +164,7 @@ struct NativeEngine::Impl {
     }
     void require_render_ready()const{
         state.require_operational();
-        if(render&&!renderer)throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
+        if(render&&!renderer_attached())throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
@@ -200,7 +205,7 @@ struct NativeEngine::Impl {
         collect_stats();
         std::exception_ptr error;
         if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
-        renderer.reset();cache.reset();mailbox.reset();
+        renderer.reset();hdr_renderer.reset();cache.reset();mailbox.reset();
         // Flip-model swap-chain destruction may be deferred by the immediate
         // context. Clear/flush after releasing views/chain, before reopening
         // the same borrowed HWND with a new device.
@@ -209,7 +214,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();progressive.reset();total_sets=0;
+        dec.clear();position.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
     }
@@ -234,11 +239,13 @@ struct NativeEngine::Impl {
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
-                hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0));
+                hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
+                opts.progressive&&paths.size()==1));
             rates.push_back(r.inputs[i].diag.fps);
         }
         r.active_input=-1;r.stage="index";
         const auto& first=r.inputs.front().diag;
+        if(first.hdr_preview)hdr_color=probe::hdr::stream_color(*dec.front()->stream()->codecpar);
         for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
         probe::NStreamTimeline timeline(rates);
         const auto expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
@@ -259,7 +266,15 @@ struct NativeEngine::Impl {
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
                 if(progressive){
-                    validate_progressive_frame(frame);
+                    if(hdr_color){
+                        // Resolve absent stream metadata once from the first frame;
+                        // reject later explicit conflicts instead of changing preview.
+                        if(hdr_color->range==AVCOL_RANGE_UNSPECIFIED)
+                            hdr_color->range=frame->color_range==AVCOL_RANGE_UNSPECIFIED?AVCOL_RANGE_MPEG:frame->color_range;
+                        if(hdr_color->chroma==AVCHROMA_LOC_UNSPECIFIED)
+                            hdr_color->chroma=frame->chroma_location==AVCHROMA_LOC_UNSPECIFIED?AVCHROMA_LOC_LEFT:frame->chroma_location;
+                        first_hdr=probe::hdr::inspect_frame(*frame,*hdr_color,dec.front()->gpu()->device);
+                    }else validate_progressive_frame(frame);
                     row[i]={pts,normalized[i],hw?0:in.luma.back()};
                 }
             }
@@ -290,6 +305,7 @@ struct NativeEngine::Impl {
     }
     void validate_progressive_frame(AVFrame* f)const{
         if(!render)return;
+        if(hdr_color){probe::hdr::inspect_frame(*f,*hdr_color,dec.front()->gpu()->device);return;}
         require(f->color_trc!=AVCOL_TRC_SMPTE2084&&f->color_trc!=AVCOL_TRC_ARIB_STD_B67,"NAV_UNSUPPORTED_HDR");
         require(f->colorspace==AVCOL_SPC_BT709||f->colorspace==AVCOL_SPC_UNSPECIFIED,"NAV_UNSUPPORTED_MATRIX");
         require(f->color_primaries==AVCOL_PRI_BT709||f->color_primaries==AVCOL_PRI_UNSPECIFIED,"NAV_UNSUPPORTED_PRIMARIES");
@@ -429,13 +445,16 @@ struct NativeEngine::Impl {
         }
     }
     void attach(void* native){
-        if(!render||state.state()!=EngineState::ready||renderer)throw std::logic_error("ENGINE_ATTACH_STATE");
+        if(!render||state.state()!=EngineState::ready||renderer_attached())throw std::logic_error("ENGINE_ATTACH_STATE");
         auto hwnd=static_cast<HWND>(native);
         if(!hwnd||!IsWindow(hwnd))throw std::invalid_argument("ENGINE_INVALID_HWND");
         const auto& first=r.inputs.front().diag;
         r.stage="renderer_setup";
         UINT vendor=0,adapter=0,streams=0,states=0;
-        renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
+        if(hdr_color){
+            require(first_hdr.has_value(),"HDR_FIRST_FRAME_MISSING");
+            hdr_renderer=std::make_unique<probe::hdr::Renderer>(dec.front()->gpu(),hwnd,first.width,first.height,*hdr_color,*first_hdr);
+        }else renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
             static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states);
         r.stage="ready";
     }
@@ -463,7 +482,9 @@ struct NativeEngine::Impl {
             else {
                 if(render){
                     std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
-                    renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);++r.accepted_present;
+                    if(hdr_renderer){hdr_renderer->draw(*frames.at(0));hdr_renderer->present(paced);}
+                    else{renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);}
+                    ++r.accepted_present;
                 }
                 if(paced){++r.play_accepted;if(render)++r.play_presented;}
                 if(!hw)r.sw_luma_checks+=r.inputs.size();
@@ -579,7 +600,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     if(i.pending)s.target=i.desired;
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
-    s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
+    s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
     return s;
 }

@@ -60,6 +60,23 @@ struct alignas(16) ShaderParams {
     float reserved[2]{};
     float luma_scale[2]{1,1},chroma_scale[2]{1,1};
     float chroma_offset[2]{},luma_offset[2]{};
+    float luma_min[2]{},luma_max[2]{1,1};
+    float chroma_min[2]{},chroma_max[2]{1,1};
 };
-static_assert(sizeof(ShaderParams)==48);
+static_assert(sizeof(ShaderParams)==80);
+// Visible even 4:2:0 image, no nonzero AVFrame crop. Chroma siting shifts
+// a left/top-left chroma sample to the corresponding luma sample center.
+inline ShaderParams sampling(unsigned width,unsigned height,unsigned texture_width,
+                             unsigned texture_height,bool left,bool top) {
+    ShaderParams p;
+    const unsigned visible[2]{width,height},storage[2]{texture_width,texture_height};
+    for(unsigned i=0;i<2;++i){
+        const float w=static_cast<float>(storage[i]),v=static_cast<float>(visible[i]);
+        p.luma_scale[i]=p.chroma_scale[i]=v/w;
+        p.luma_min[i]=.5f/w;p.luma_max[i]=(v-.5f)/w;
+        p.chroma_min[i]=1/w;p.chroma_max[i]=(v-1)/w;
+        p.chroma_offset[i]=(i==0?left:top)?.5f/w:0;
+    }
+    return p;
+}
 }

@@ -379,3 +379,16 @@ HDR10+ is initially a PQ base-layer preview with dynamic metadata ignored.
 Keep original P010 and metadata separate from display conversion. The
 WARP test compares CPU and compiled HLSL using synthetic R16/R16G16 planes;
 not a decoder texture/view or hardware throughput qualification.
+
+V02g2 candidate: allow only explicit HEVC HLG/PQ BT.2020 NCL, one
+progressive render source; first D3D11 frame must provide P010. Freeze
+resolved stream/frame range and chroma siting (unspecified defaults to
+limited/left). Reject conflicting metadata, unsupported siting, nonzero
+cropping, rotation and changed texture dimensions for this slice. Scratch
+P010 GPU copy uses actual decoder array slice and padded texture dimensions;
+clamp sampling to visible luma/chroma bounds. Single native window swap chain
+and existing SDR NRenderer are retained; no CPU readback. Diagnostic JSON
+marks HDR preview. Windows candidate build and synthetic WARP parity are
+required; actual P010 array copy/SRV, renderer appearance and GPU throughput
+are owner gates. The old DLL pin remains unchanged. Prefix and CFR contracts
+remain unchanged until subsequent slices.
