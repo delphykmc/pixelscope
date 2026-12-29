@@ -107,7 +107,7 @@ def run(
             assert lib.pv_submit_open_progressive(session, c.byref(opts), c.byref(request)) == 0
             complete(request, reject=removed > 2)
             if removed > 2:
-                print(f"Edit-list excessive shortfall rejected: container={container}, decoded={count}")
+                print(f"Edit-list shortfall rejected: container={container}, decoded={count}")
                 return
             expected = U64()
             assert lib.pv_get_expected_sets(session, c.byref(expected)) == 0
