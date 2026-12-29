@@ -57,7 +57,8 @@ inline double p010_code(std::uint16_t word) { return word/64.0; }
 // renderer to sample the visible crop and chroma siting in a padded texture.
 struct alignas(16) ShaderParams {
     std::uint32_t transfer=0,full_range=0;
-    float reserved[2]{};
+    std::uint32_t rotation=0;
+    float reserved=0;
     float luma_scale[2]{1,1},chroma_scale[2]{1,1};
     float chroma_offset[2]{},luma_offset[2]{};
     float luma_min[2]{},luma_max[2]{1,1};

@@ -266,7 +266,17 @@ struct NativeEngine::Impl {
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
                 if(progressive){
+                    if(in.diag.phone_preview){
+                        const auto* side=av_frame_get_side_data(frame,AV_FRAME_DATA_DISPLAYMATRIX);
+                        if(side){
+                            const auto q=display_quarter_bytes(side->data,side->size);
+                            require(q&&(!in.diag.rotation_known||in.diag.rotation_quarters==*q),"NAV_DISPLAY_MATRIX_CONFLICT");
+                            in.diag.rotation_quarters=*q;in.diag.rotation_known=true;
+                            in.diag.rotation=*q==3?-90.0:90.0*(*q);
+                        }
+                    }
                     if(hdr_color){
+                        hdr_color->rotation=in.diag.rotation_quarters;
                         // Resolve absent stream metadata once from the first frame;
                         // reject later explicit conflicts instead of changing preview.
                         if(hdr_color->range==AVCOL_RANGE_UNSPECIFIED)
@@ -309,7 +319,8 @@ struct NativeEngine::Impl {
         require(f->color_trc!=AVCOL_TRC_SMPTE2084&&f->color_trc!=AVCOL_TRC_ARIB_STD_B67,"NAV_UNSUPPORTED_HDR");
         require(f->colorspace==AVCOL_SPC_BT709||f->colorspace==AVCOL_SPC_UNSPECIFIED,"NAV_UNSUPPORTED_MATRIX");
         require(f->color_primaries==AVCOL_PRI_BT709||f->color_primaries==AVCOL_PRI_UNSPECIFIED,"NAV_UNSUPPORTED_PRIMARIES");
-        require(!av_frame_get_side_data(f,AV_FRAME_DATA_DISPLAYMATRIX),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
+        const auto& d=r.inputs.front().diag;
+        require(frame_rotation_matches(*f,d.rotation_quarters,d.phone_preview),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
     }
     // Decode an already verified ordinal, never substitute a nearby frame.
     AVFrame* progressive_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result){
@@ -455,7 +466,7 @@ struct NativeEngine::Impl {
             require(first_hdr.has_value(),"HDR_FIRST_FRAME_MISSING");
             hdr_renderer=std::make_unique<probe::hdr::Renderer>(dec.front()->gpu(),hwnd,first.width,first.height,*hdr_color,*first_hdr);
         }else renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
-            static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states);
+            static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states,first.rotation_quarters,first.phone_preview);
         r.stage="ready";
     }
     void start_range(size_t first,size_t last,bool paced){
@@ -601,7 +612,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
-    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
+    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
     return s;
 }
 std::string NativeEngine::diagnostics_json()const{

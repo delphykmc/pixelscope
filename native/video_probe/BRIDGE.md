@@ -42,3 +42,11 @@ options/admission rules, but OPEN completes after one verified synchronized set.
 Unverified seek targets extend the index sequentially; late invalid timing or
 format faults before accepting an invalid set. No estimated frame substitution.
 The caller should continue polling as usual. See QT_HOST.md for startup scope.
+
+### Candidate smartphone presentation dimensions (V02g3)
+
+For a newly supported single progressive render source with an orthogonal
+rotation, status width/height report display-oriented extents (swap for
+90/270 degrees), not coded raster dimensions. No struct/ABI layout change.
+The native diagnostics keep coded dimensions and rotation separately. The
+existing unrotated and strict multi-stream contracts retain their dimensions.

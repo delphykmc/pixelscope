@@ -6,7 +6,8 @@ inline constexpr char shader_source[] = R"hlsl(
 cbuffer Params : register(b0) {
     uint transfer;
     uint full_range;
-    float2 reserved;
+    uint rotation;
+    float reserved;
     float2 luma_scale;
     float2 chroma_scale;
     float2 chroma_offset;
@@ -47,8 +48,12 @@ float srgb(float v) {
     return v<=.0031308 ? 12.92*v : 1.055*pow(v,1.0/2.4)-.055;
 }
 float4 PS(Vertex v) : SV_Target {
-    float y_code=YPlane.Sample(LinearClamp,clamp(v.uv*luma_scale+luma_offset,luma_min,luma_max))*65535.0/64.0;
-    float2 uv_code=UVPlane.Sample(LinearClamp,clamp(v.uv*chroma_scale+chroma_offset,chroma_min,chroma_max))*65535.0/64.0;
+    float2 source_uv=v.uv;
+    if(rotation==1)source_uv=float2(1-v.uv.y,v.uv.x);
+    else if(rotation==2)source_uv=1-v.uv;
+    else if(rotation==3)source_uv=float2(v.uv.y,1-v.uv.x);
+    float y_code=YPlane.Sample(LinearClamp,clamp(source_uv*luma_scale+luma_offset,luma_min,luma_max))*65535.0/64.0;
+    float2 uv_code=UVPlane.Sample(LinearClamp,clamp(source_uv*chroma_scale+chroma_offset,chroma_min,chroma_max))*65535.0/64.0;
     float y=full_range ? y_code/1023 : (y_code-64)/876;
     float2 uv=(uv_code-512)/(full_range ? 1023 : 896);
     float3 nits=display_nits(float3(y+1.4746*uv.y,y-.1645531268*uv.x-.5713531268*uv.y,y+1.8814*uv.x));

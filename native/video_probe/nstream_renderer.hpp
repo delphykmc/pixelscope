@@ -14,14 +14,20 @@ class NRenderer {
     ComPtr<ID3D11VideoProcessor> processor_;
     ComPtr<ID3D11VideoProcessorOutputView> output_;
     UINT width_, height_, count_;
+    unsigned rotation_=0;
+    bool allow_rotation_=false;
     std::array<DXGI_FORMAT,4> formats_{};
 public:
     UINT vendor = 0, adapter = 0, output_width = 0, output_height = 0;
     UINT max_input_streams = 0, max_stream_states = 0;
     NRenderer(AVD3D11VADeviceContext* gpu, HWND hwnd, UINT width, UINT height,
                  double fps, unsigned count, bool preview, UINT& reported_vendor, UINT& reported_adapter,
-                 UINT& reported_streams, UINT& reported_states) : gpu_(gpu), width_(width), height_(height), count_(count) {
-        const auto grid=probe::grid(count,width,height,preview);
+                 UINT& reported_streams, UINT& reported_states,unsigned rotation=0,bool allow_rotation=false) :
+                 gpu_(gpu), width_(width), height_(height), count_(count),rotation_(rotation),allow_rotation_(allow_rotation) {
+        require(!rotation_||(allow_rotation_&&count==1),"NSTREAM_ROTATION_UNSUPPORTED");
+        const auto extent=probe::display_extent(width,height,rotation_);
+        const auto grid=allow_rotation_&&count==1?probe::Grid{1,1,extent.width,extent.height}:
+            probe::grid(count,width,height,preview);
         output_width=grid.width; output_height=grid.height;
         require(output_height > 0, "invalid output dimensions");
         ContextLock lock(gpu);
@@ -46,6 +52,7 @@ public:
         D3D11_VIDEO_PROCESSOR_CAPS caps{};
         hr(enumerator_->GetVideoProcessorCaps(&caps), "nstream processor caps");
         reported_streams = max_input_streams = caps.MaxInputStreams; reported_states = max_stream_states = caps.MaxStreamStates;
+        if(rotation_)require(caps.FeatureCaps&D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION,"GPU_ROTATION_UNSUPPORTED");
         require(max_input_streams >= count && max_stream_states >= count, "GPU_VIDEO_PROCESSOR_N_STREAMS_UNSUPPORTED");
         UINT output_caps = 0;
         hr(enumerator_->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM, &output_caps), "nstream output format check");
@@ -82,6 +89,8 @@ public:
             vc_->VideoProcessorSetStreamSourceRect(processor_.Get(), i, TRUE, &src);
             vc_->VideoProcessorSetStreamDestRect(processor_.Get(), i, TRUE, &dest);
             vc_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), i, FALSE);
+            if(rotation_)vc_->VideoProcessorSetStreamRotation(processor_.Get(),i,TRUE,
+                static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>((4-rotation_)%4));
         }
     }
     void draw(const std::vector<AVFrame*>& frames, UINT ordinal) {
@@ -95,7 +104,7 @@ public:
             require(f->color_trc != AVCOL_TRC_SMPTE2084 && f->color_trc != AVCOL_TRC_ARIB_STD_B67, "nstream HDR unsupported");
             require(f->colorspace == AVCOL_SPC_BT709 || f->colorspace == AVCOL_SPC_UNSPECIFIED, "nstream SDR matrix unsupported");
             require(f->color_primaries == AVCOL_PRI_BT709 || f->color_primaries == AVCOL_PRI_UNSPECIFIED, "nstream SDR primaries unsupported");
-            require(!av_frame_get_side_data(f, AV_FRAME_DATA_DISPLAYMATRIX), "nstream display matrix unsupported");
+            require(frame_rotation_matches(*f,rotation_,allow_rotation_), "nstream display matrix unsupported");
             auto* texture = reinterpret_cast<ID3D11Texture2D*>(f->data[0]);
             const auto slice = reinterpret_cast<uintptr_t>(f->data[1]);
             require(texture != nullptr, "nstream missing decoder texture");

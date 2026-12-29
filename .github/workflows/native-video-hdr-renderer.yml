@@ -22,8 +22,8 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test
+          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
-          ctest --test-dir temp/hdr-engine -C Release -R '^probe_hdr_' --output-on-failure
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation)' --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }

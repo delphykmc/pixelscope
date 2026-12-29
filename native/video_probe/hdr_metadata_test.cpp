@@ -14,5 +14,8 @@ int main(){
     p.color_space=AVCOL_SPC_BT2020_NCL;p.color_primaries=AVCOL_PRI_BT709;check(!hdr_preview_compatible(p));
     p.color_primaries=AVCOL_PRI_BT2020;p.color_trc=AVCOL_TRC_UNSPECIFIED;check(!hdr_preview_compatible(p));
     p.color_trc=AVCOL_TRC_SMPTE2084;p.codec_id=AV_CODEC_ID_H264;check(!hdr_preview_compatible(p));
+    std::array<int32_t,9> matrix{};
+    av_display_rotation_set(matrix.data(),90);check(probe::display_quarter(matrix)==3);
+    av_display_rotation_set(matrix.data(),-90);check(probe::display_quarter(matrix)==1);
     std::cout<<"HDR source color contract PASS\n";
 }

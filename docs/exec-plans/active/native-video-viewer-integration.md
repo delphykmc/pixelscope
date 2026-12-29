@@ -392,3 +392,15 @@ marks HDR preview. Windows candidate build and synthetic WARP parity are
 required; actual P010 array copy/SRV, renderer appearance and GPU throughput
 are owner gates. The old DLL pin remains unchanged. Prefix and CFR contracts
 remain unchanged until subsequent slices.
+
+V02g3 candidate: one progressive native video stream supports orthogonal
+0/90/180/270-degree MP4/first-frame display matrices, including normal
+translation fitted to the visible rectangle. Reject reflection, scale,
+shear, perspective, malformed/conflicting or changing orientation. Accept
+coded portrait up to the same 3840x2160 pixel envelope. Shader rotates in
+output-to-source sampling; SDR uses capability-gated Video Processor
+rotation. Existing multi-stream SDR remains unchanged. Snapshot width/height
+are presentation-oriented for new single phone input; coded dimensions
+remain in native source diagnostics and must be preserved for analysis.
+Portable matrix/sign tests and nonuniform WARP rotation parity; non-square
+actual P010/Video Processor hardware output and appearance remain owner gates.

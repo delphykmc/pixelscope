@@ -1,5 +1,6 @@
 #include "hdr_preview.hpp"
 #include "hdr_shader.hpp"
+#include "display_rotation.hpp"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -96,5 +97,37 @@ int main(){
     const auto expected=preview(512,512,512,Transfer::hlg,false);
     const bool correct=std::abs(sample[0]-expected.r)<.002&&std::abs(sample[1]-expected.g)<.002&&std::abs(sample[2]-expected.b)<.002;
     ctx->Unmap(staging.Get(),0);if(!correct)throw std::runtime_error("padded shader sampling");
+    // Nonuniform 2x2 samples exercise actual HLSL rotation directions.
+    D3D11_TEXTURE2D_DESC rotated_desc{};rotated_desc.Width=rotated_desc.Height=2;
+    rotated_desc.ArraySize=rotated_desc.MipLevels=1;rotated_desc.SampleDesc.Count=1;
+    rotated_desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;rotated_desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> rotated_output,rotated_staging;ComPtr<ID3D11RenderTargetView> rotated_rtv;
+    ok(device->CreateTexture2D(&rotated_desc,nullptr,&rotated_output),"rotated output");
+    ok(device->CreateRenderTargetView(rotated_output.Get(),nullptr,&rotated_rtv),"rotated RTV");
+    rotated_desc.Usage=D3D11_USAGE_STAGING;rotated_desc.BindFlags=0;rotated_desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ok(device->CreateTexture2D(&rotated_desc,nullptr,&rotated_staging),"rotated staging");
+    const std::uint16_t yy2[4]{128u<<6,384u<<6,640u<<6,896u<<6},uv2[2]{512u<<6,512u<<6};
+    const auto y2=plane(DXGI_FORMAT_R16_UNORM,yy2,4,2,2),c2=plane(DXGI_FORMAT_R16G16_UNORM,uv2,4);
+    vp.Width=vp.Height=2;ctx->RSSetViewports(1,&vp);
+    for(unsigned rotation=0;rotation<4;++rotation){
+        auto params=sampling(2,2,2,2,false,false);params.rotation=rotation;
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&params,0,0);
+        ID3D11ShaderResourceView* inputs[2]{y2.Get(),c2.Get()};
+        ctx->PSSetShaderResources(0,2,inputs);ctx->OMSetRenderTargets(1,rotated_rtv.GetAddressOf(),nullptr);ctx->Draw(3,0);
+        ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CopyResource(rotated_staging.Get(),rotated_output.Get());
+        ok(ctx->Map(rotated_staging.Get(),0,D3D11_MAP_READ,0,&mapped),"map rotated");
+        bool matches=true;
+        for(unsigned row=0;row<2;++row){
+            const auto* pixels=reinterpret_cast<const float*>(static_cast<const char*>(mapped.pData)+row*mapped.RowPitch);
+            for(unsigned col=0;col<2;++col){
+                const auto uv=probe::display_sample((col+.5)/2,(row+.5)/2,rotation);
+                const auto index=static_cast<unsigned>(uv[1]*2)*2+static_cast<unsigned>(uv[0]*2);
+                const auto expected_rgb=preview(p010_code(yy2[index]),512,512,Transfer::hlg,false);
+                matches=matches&&std::abs(pixels[col*4]-expected_rgb.r)<.002;
+            }
+        }
+        ctx->Unmap(rotated_staging.Get(),0);if(!matches)throw std::runtime_error("rotated shader sampling");
+    }
     std::cout<<"HDR WARP synthetic-plane shader parity PASS\n";
 }

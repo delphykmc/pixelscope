@@ -1,5 +1,7 @@
 #pragma once
 #include "win_wait.hpp"
+#include "display_rotation.hpp"
+#include <cstring>
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -65,6 +67,17 @@ static AVPixelFormat hardware_format(AVCodecContext*, const AVPixelFormat* forma
     return AV_PIX_FMT_NONE; // Never silently benchmark software as hardware.
 }
 // Retain observations across exceptions; output only scalar/non-path data.
+static std::optional<unsigned> display_quarter_bytes(const uint8_t* bytes,size_t size){
+    if(!bytes||size<9*sizeof(int32_t))return {};
+    std::array<int32_t,9> m{};
+    std::memcpy(m.data(),bytes,sizeof(m));
+    return probe::display_quarter(m);
+}
+static bool frame_rotation_matches(const AVFrame& frame,unsigned quarter,bool allow){
+    const auto* side=av_frame_get_side_data(&frame,AV_FRAME_DATA_DISPLAYMATRIX);
+    if(!side)return true;
+    return allow&&display_quarter_bytes(side->data,side->size)==quarter;
+}
 static bool hdr_preview_compatible(const AVCodecParameters& p) {
     return (p.color_trc==AVCOL_TRC_ARIB_STD_B67||p.color_trc==AVCOL_TRC_SMPTE2084)
         &&p.color_space==AVCOL_SPC_BT2020_NCL&&p.color_primaries==AVCOL_PRI_BT2020
@@ -74,7 +87,8 @@ struct Diagnostics {
     std::string codec, pix_fmt, transfer, primaries, matrix;
     int width = 0, height = 0;
     double fps = 0, duration_s = 0, rotation = 0;
-    bool rotation_known = false, allow_vfr = false, hdr_preview = false;
+    bool rotation_known = false, allow_vfr = false, hdr_preview = false, phone_preview = false;
+    unsigned rotation_quarters = 0;
     std::vector<std::string> reasons;
     std::vector<uint64_t> violations;
     uint64_t samples = 0, violation_count = 0;
@@ -144,7 +158,7 @@ class Decoder {
     bool hw_, flushing_ = false;
     int stream_ = -1;
 public:
-    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr, int extra_hw_frames = 0, bool allow_hdr_preview = false) : hw_(hw) {
+    Decoder(const std::string& path, bool hw, bool render, int duration, Diagnostics& diag, AVBufferRef* shared_device = nullptr, int extra_hw_frames = 0, bool allow_phone_preview = false) : hw_(hw) {
         require(packet_ && frame_, "packet/frame allocation");
         AVFormatContext* raw = nullptr;
         int result = avformat_open_input(&raw, path.c_str(), nullptr, nullptr);
@@ -166,20 +180,30 @@ public:
             diag.duration_s = stream()->duration * av_q2d(stream()->time_base);
         if (diag.duration_s <= 0 && format_->duration != AV_NOPTS_VALUE)
             diag.duration_s = format_->duration / static_cast<double>(AV_TIME_BASE);
+        diag.phone_preview=render&&hw&&allow_phone_preview;
         const auto* side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
-        if (side && side->size >= 9 * sizeof(int32_t)) {
-            diag.rotation = av_display_rotation_get(reinterpret_cast<const int32_t*>(side->data));
-            diag.rotation_known = std::isfinite(diag.rotation);
-            // Reject any display matrix, including mirrored/unknown transforms.
-            if (render) diag.reason("UNSUPPORTED_DISPLAY_MATRIX");
+        if (side) {
+            const auto quarter=display_quarter_bytes(side->data,side->size);
+            if(quarter){
+                diag.rotation_quarters=*quarter;
+                diag.rotation=90.0*static_cast<double>(*quarter);
+                if(diag.rotation>180)diag.rotation-=360;
+                diag.rotation_known=true;
+            }else if(side->size>=9*sizeof(int32_t)){
+                std::array<int32_t,9> matrix{};std::memcpy(matrix.data(),side->data,sizeof(matrix));
+                diag.rotation=av_display_rotation_get(matrix.data());diag.rotation_known=std::isfinite(diag.rotation);
+            }
+            if(render&&(!diag.phone_preview||!quarter))diag.reason("UNSUPPORTED_DISPLAY_MATRIX");
         }
         if (par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_HEVC) diag.reason("UNSUPPORTED_CODEC");
-        if (diag.width <= 0 || diag.height <= 0 || diag.width > 3840 || diag.height > 2160) diag.reason("UNSUPPORTED_DIMENSIONS");
+        if (diag.width <= 0 || diag.height <= 0 ||
+            (diag.phone_preview ? std::max(diag.width,diag.height)>3840||std::min(diag.width,diag.height)>2160
+                                : diag.width>3840||diag.height>2160)) diag.reason("UNSUPPORTED_DIMENSIONS");
         if (!std::isfinite(diag.fps) || (diag.allow_vfr ? diag.fps < 1 || diag.fps > 120 : diag.fps < 29.9 || diag.fps > 30.1))
             diag.reason("UNSUPPORTED_NOMINAL_FPS");
         if (diag.duration_s > 0 && diag.duration_s + 0.05 < duration) diag.reason("INSUFFICIENT_CLIP_DURATION");
         if (par->field_order != AV_FIELD_UNKNOWN && par->field_order != AV_FIELD_PROGRESSIVE) diag.reason("INTERLACED");
-        diag.hdr_preview = render && hw && allow_hdr_preview && hdr_preview_compatible(*par);
+        diag.hdr_preview = diag.phone_preview && hdr_preview_compatible(*par);
         if (render && !diag.hdr_preview && (par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67)) diag.reason("UNSUPPORTED_HDR_TRANSFER");
         if (render && !diag.hdr_preview && par->color_space != AVCOL_SPC_BT709 && par->color_space != AVCOL_SPC_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_MATRIX");
         if (render && !diag.hdr_preview && par->color_primaries != AVCOL_PRI_BT709 && par->color_primaries != AVCOL_PRI_UNSPECIFIED) diag.reason("UNSUPPORTED_COLOR_PRIMARIES");
