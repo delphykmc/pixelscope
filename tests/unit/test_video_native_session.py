@@ -2,9 +2,12 @@ import ctypes as c
 import threading
 import unittest
 from collections import deque
+from pathlib import Path
+from unittest.mock import Mock
 
 from pixelscope.video import Command, Mode, Outcome, State, VideoError
 from pixelscope.video import _abi as a
+from pixelscope.video.runtime import Runtime
 from pixelscope.video.session import Session
 
 
@@ -90,6 +93,50 @@ class SessionTests(unittest.TestCase):
         self.lib.complete(req.id)
         self.assertEqual(self.session.poll()[0].request, req)
         return req
+
+    def test_foreign_poll_fault_latched_no_more_native_calls(self):
+        self.lib.pv_poll_completion = Mock(side_effect=OSError("access violation 0x123"))
+        self.lib.pv_get_status = Mock(wraps=self.lib.pv_get_status)
+        self.lib.pv_request_shutdown = Mock(wraps=self.lib.pv_request_shutdown)
+        for method in (
+            self.session.poll,
+            self.session.poll,
+            self.session.snapshot,
+            self.session.request_shutdown,
+            self.session.try_destroy,
+        ):
+            with self.assertRaisesRegex(a.NativeCallFault, "^NATIVE_CALL_POLL_FAULT$"):
+                method()
+        self.lib.pv_poll_completion.assert_called_once()
+        self.lib.pv_get_status.assert_not_called()
+        self.lib.pv_request_shutdown.assert_not_called()
+        self.assertEqual(self.lib.destroy_count, 0)
+
+    def test_foreign_status_fault_latched(self):
+        self.lib.pv_get_status = Mock(side_effect=OSError("access violation"))
+        self.lib.pv_poll_completion = Mock(wraps=self.lib.pv_poll_completion)
+        with self.assertRaisesRegex(a.NativeCallFault, "NATIVE_CALL_STATUS_FAULT"):
+            self.session.snapshot()
+        with self.assertRaisesRegex(a.NativeCallFault, "NATIVE_CALL_STATUS_FAULT"):
+            self.session.poll()
+        self.lib.pv_get_status.assert_called_once()
+        self.lib.pv_poll_completion.assert_not_called()
+
+    def test_runtime_latch_blocks_other_handles_and_new_sessions(self):
+        runtime = Runtime(self.lib, Path("."))
+        one, two = runtime.create_session(), runtime.create_session()
+        self.lib.pv_create = Mock(wraps=self.lib.pv_create)
+        self.lib.pv_get_status = Mock(side_effect=OSError("access violation"))
+        self.lib.pv_poll_completion = Mock(wraps=self.lib.pv_poll_completion)
+        with self.assertRaises(a.NativeCallFault):
+            one.snapshot()
+        with self.assertRaises(a.NativeCallFault):
+            two.poll()
+        with self.assertRaises(a.NativeCallFault):
+            runtime.create_session()
+        self.lib.pv_get_status.assert_called_once()
+        self.lib.pv_poll_completion.assert_not_called()
+        self.lib.pv_create.assert_not_called()
 
     def test_open_epoch_progressive_reopen(self):
         first = self.open()

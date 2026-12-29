@@ -131,6 +131,10 @@ class VideoError(RuntimeError):
         super().__init__(code)
 
 
+class NativeCallFault(VideoError):
+    """A foreign call raised instead of returning an ABI result; never retry it."""
+
+
 def check(code: int, operation: str) -> None:
     if code != Result.OK:
         try:

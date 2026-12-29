@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 from pixelscope.video import Command, Completion, Mode, Outcome, Request, Snapshot, State
+from pixelscope.video._abi import NativeCallFault
 from pixelscope.video.playback import Playback
 from pixelscope.video.session import Session
 
@@ -128,6 +129,31 @@ class PlaybackTests(unittest.TestCase):
         self.assertIsNone(self.playback.pending)
         self.assertIsNone(self.playback.seek_target)
         self.assertTrue(self.playback.interactive)
+
+    def test_foreign_poll_fault_quarantines_no_retry(self):
+        self.session.poll.side_effect = NativeCallFault("NATIVE_CALL_POLL_FAULT")
+        self.playback.tick()
+        self.assertTrue(self.playback.faulted)
+        self.assertFalse(self.playback.interactive)
+        self.assertEqual(self.playback.error, "NATIVE_CALL_POLL_FAULT")
+        for _ in range(100):
+            self.playback.tick()
+            self.playback.close()
+            self.playback.submit(Command.PLAY)
+        self.session.poll.assert_called_once()
+        self.session.request_shutdown.assert_not_called()
+        self.session.try_destroy.assert_not_called()
+        self.session.snapshot.assert_not_called()
+        self.session.submit.assert_not_called()
+
+    def test_foreign_shutdown_fault_quarantines_without_poll(self):
+        self.session.request_shutdown.side_effect = NativeCallFault("NATIVE_CALL_SHUTDOWN_FAULT")
+        self.playback.close()
+        self.playback.tick()
+        self.playback.close()
+        self.assertTrue(self.playback.faulted)
+        self.session.request_shutdown.assert_called_once()
+        self.session.poll.assert_not_called()
 
     def test_fault_during_play_drains(self):
         self.complete_open()

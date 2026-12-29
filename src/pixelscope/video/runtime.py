@@ -17,12 +17,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 
 from ._abi import VideoError, bind
-from .session import Session
+from .session import NativeFaultLatch, Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# V02g4 Windows CI candidate (GPU owner gate pending), source
-# 96488365a93b39ead90e357673844d89635f3c47, artifact 47dd24670c0b2520996c8976ae120454cfb5465a.
-BRIDGE_SHA256 = "80d5a535cfce5f5be523c27a1146329938560b377949e15578555c32cfb8b082"
+# V02g6 /MT Windows CI candidate (GPU owner gate pending), source
+# 4a74a4cbbfc3784450dda1edc70436c52d7b6056, artifact ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62.
+BRIDGE_SHA256 = "a420016a835bb4fd6fcbebebef61a9032bbde34fc8be8e32bfdb7ea074857b8d"
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
@@ -224,13 +224,14 @@ class Runtime:
     def __init__(self, lib: Any, directory: Path) -> None:
         self._lib = lib
         self._directory = directory
+        self._fault_latch = NativeFaultLatch()
 
     @property
     def directory(self) -> Path:
         return self._directory
 
     def create_session(self) -> Session:
-        return Session(self._lib)
+        return Session(self._lib, self._fault_latch)
 
 
 def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:

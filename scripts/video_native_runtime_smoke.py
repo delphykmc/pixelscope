@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from pixelscope.video import Command, Outcome, State, VideoError, load_runtime
+from pixelscope.video._abi import NativeCallFault
 from pixelscope.video.runtime import stage_owner_runtime
 
 
@@ -52,6 +53,11 @@ def run(runtime, video, seconds):
         wait(drain)
 
     try:
+        initial = session.snapshot()
+        require(
+            initial.state == State.CLOSED and not initial.renderer_attached, "SMOKE_INITIAL_STATUS"
+        )
+        results["initial_state"] = initial.state.name
         first = session.open([video], seconds=seconds)
         command(first)
         ready = session.snapshot()
@@ -113,6 +119,9 @@ def run(runtime, video, seconds):
         results["destroyed"] = True
         results["pass"] = True
         return results
+    except NativeCallFault:
+        # No foreign cleanup after an access violation; process exit owns reclamation.
+        raise
     except BaseException as exc:
         # A cleanup failure must not replace the original diagnostic.
         try:
@@ -132,12 +141,28 @@ def main():
     )
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=1)
+    parser.add_argument(
+        "--qt-first", action="store_true", help="Create QApplication before DLL load"
+    )
     args = parser.parse_args()
+    app = None
+    if args.qt_first:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication([])
     try:
         if args.bridge is not None:
             stage_owner_runtime(args.bridge, args.archive, args.runtime_dir)
-        runtime = load_runtime(args.runtime_dir, args.archive)
+        if app is not None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                runtime = executor.submit(load_runtime, args.runtime_dir, args.archive).result()
+        else:
+            runtime = load_runtime(args.runtime_dir, args.archive)
         result = run(runtime, str(args.video.absolute()), args.seconds)
+        if app is not None:
+            result["qt_first"] = True
     except (VideoError, OSError, ValueError) as exc:
         print(
             json.dumps(

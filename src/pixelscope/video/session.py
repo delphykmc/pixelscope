@@ -103,6 +103,14 @@ def _integer(value: object, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
+class NativeFaultLatch:
+    """Shared by a runtime's sessions. Serialize short ABI calls across handles."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.code: str | None = None
+
+
 class Session:
     """Created by Runtime. Keep a strong reference through try_destroy().
 
@@ -110,11 +118,12 @@ class Session:
     successful CLOSE or STOPPED and destroy. No implicit shutdown/finalizer.
     """
 
-    def __init__(self, lib: Any) -> None:
+    def __init__(self, lib: Any, fault_latch: NativeFaultLatch | None = None) -> None:
         self._lib = lib
+        self._fault_latch = fault_latch if fault_latch is not None else NativeFaultLatch()
         self._owner = threading.current_thread()
         self._handle = a.PTR()
-        a.check(lib.pv_create(c.byref(self._handle)), "CREATE")
+        a.check(self._call("CREATE", lib.pv_create, c.byref(self._handle)), "CREATE")
         if not self._handle:
             raise a.VideoError("CREATE_NULL_HANDLE")
         self._session = next(_sessions)
@@ -128,9 +137,24 @@ class Session:
         self._seek: tuple[Request, int, int] | None = None
         self._seek_done = False
 
+    def _call(self, operation: str, fn: Any, *args: Any) -> int:
+        latch = self._fault_latch
+        with latch.lock:
+            if latch.code is not None:
+                raise a.NativeCallFault(latch.code)
+            try:
+                return int(fn(*args))
+            except Exception:
+                # ctypes maps a Windows access violation to OSError. Never
+                # forward raw pointer text or trust this runtime afterward.
+                latch.code = f"NATIVE_CALL_{operation}_FAULT"
+                raise a.NativeCallFault(latch.code) from None
+
     def _guard(self, *, destroyed_ok: bool = False) -> None:
         if threading.current_thread() is not self._owner:
             raise a.VideoError("SESSION_WRONG_THREAD")
+        if self._fault_latch.code is not None:
+            raise a.NativeCallFault(self._fault_latch.code)
         if self._destroyed and not destroyed_ok:
             raise a.VideoError("SESSION_DESTROYED")
 
@@ -141,7 +165,7 @@ class Session:
         if len(self._pending) >= 16:
             return None
         output = a.U64()
-        code = fn(self._handle, *args, c.byref(output))
+        code = self._call("SUBMIT", fn, self._handle, *args, c.byref(output))
         if code == a.Result.BUSY:
             return None
         a.check(code, "SUBMIT")
@@ -257,7 +281,7 @@ class Session:
         result = []
         for _ in range(limit):
             raw = a.abi(a.Completion)
-            code = self._lib.pv_poll_completion(self._handle, c.byref(raw))
+            code = self._call("POLL", self._lib.pv_poll_completion, self._handle, c.byref(raw))
             if code == a.Result.EMPTY:
                 break
             a.check(code, "POLL")
@@ -293,7 +317,7 @@ class Session:
     def snapshot(self) -> Snapshot:
         self._guard()
         s = a.abi(a.Status)
-        a.check(self._lib.pv_get_status(self._handle, c.byref(s)), "STATUS")
+        a.check(self._call("STATUS", self._lib.pv_get_status, self._handle, c.byref(s)), "STATUS")
         if (s.struct_size, s.abi_version) != (288, 1):
             raise a.VideoError("ABI_STATUS_LAYOUT")
         try:
@@ -309,7 +333,10 @@ class Session:
             and state in (a.State.READY, a.State.PAUSED, a.State.ENDED)
         ):
             out = a.U64()
-            a.check(self._lib.pv_get_expected_sets(self._handle, c.byref(out)), "EXPECTED")
+            a.check(
+                self._call("EXPECTED", self._lib.pv_get_expected_sets, self._handle, c.byref(out)),
+                "EXPECTED",
+            )
             if not 1 <= out.value <= 18000:
                 raise a.VideoError("ABI_EXPECTED_COUNT")
             self._expected = out.value
@@ -355,7 +382,7 @@ class Session:
     def request_shutdown(self) -> None:
         self._guard()
         if not self._closing:
-            a.check(self._lib.pv_request_shutdown(self._handle), "SHUTDOWN")
+            a.check(self._call("SHUTDOWN", self._lib.pv_request_shutdown, self._handle), "SHUTDOWN")
             self._closing = True
 
     def try_destroy(self) -> bool:
@@ -368,7 +395,7 @@ class Session:
         s = self.snapshot()
         if s.state != a.State.STOPPED or s.outstanding_commands:
             return False
-        code = self._lib.pv_destroy(self._handle)
+        code = self._call("DESTROY", self._lib.pv_destroy, self._handle)
         if code == a.Result.BUSY:
             return False
         a.check(code, "DESTROY")

@@ -205,3 +205,45 @@ def test_full_clip_default_and_multi_requires_prefix(qtbot):
     assert viewer._playback is None
     assert viewer.open_button.isEnabled()
     viewer.close()
+
+
+
+def test_tick_access_violation_quarantines_surface_and_stops_timer(qtbot, monkeypatch):
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    qtbot.addWidget(viewer)
+    viewer.show()
+    runtime = Mock(spec=Runtime)
+    session = Mock(spec=Session)
+    runtime.create_session.return_value = session
+    session.open.return_value = Request(1, 1, 1, Command.OPEN)
+    session.poll.side_effect = OSError("access violation 0x123")
+    viewer._runtime = runtime
+    try:
+        viewer.open_paths(("C:\\test.mp4",), 1)
+        surface = viewer.viewport.surface
+        hwnd = int(surface.winId())
+        viewer._tick()
+        assert viewer._playback.faulted
+        assert not viewer._timer.isActive()
+        assert not surface.isVisible()
+        assert viewer.viewport.surface is surface and int(surface.winId()) == hwnd
+        assert not viewer.open_button.isEnabled()
+        assert not viewer.play_button.isEnabled()
+        assert "polling disabled" in viewer.status.text()
+        assert "0x123" not in viewer.status.text()
+        for _ in range(10):
+            viewer._tick()
+            viewer.close_videos()
+        session.poll.assert_called_once()
+        session.request_shutdown.assert_not_called()
+        session.try_destroy.assert_not_called()
+        assert not viewer.close()
+    finally:
+        # Only a fake Session exists in this test. Simulate process teardown
+        # without teaching the production path to release an untrusted HWND.
+        viewer._playback = None
+        viewer.close()

@@ -109,6 +109,7 @@ class VideoViewer(QMainWindow):
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
         self._hwnd = 0
+        self._fatal_runtime = False
         self._cancel_load = False
         self._window_close = False
         self._closed = False
@@ -181,6 +182,7 @@ class VideoViewer(QMainWindow):
     def choose_videos(self) -> None:
         if (
             self._window_close
+            or self._fatal_runtime
             or self._playback is not None
             or self._future is not None
             or self._diagnostic_future is not None
@@ -195,6 +197,7 @@ class VideoViewer(QMainWindow):
     def open_paths(self, paths: tuple[str, ...], seconds: int) -> None:
         if (
             self._window_close
+            or self._fatal_runtime
             or self._future is not None
             or self._playback is not None
             or self._diagnostic_future is not None
@@ -230,7 +233,8 @@ class VideoViewer(QMainWindow):
             self._future = self._executor.submit(self._loader, directory, archive)
         else:
             self._start_session()
-        self._timer.start()
+        if not (self._playback and self._playback.faulted) and not self._fatal_runtime:
+            self._timer.start()
         self._refresh()
 
     def _start_session(self) -> None:
@@ -245,13 +249,18 @@ class VideoViewer(QMainWindow):
             playback = Playback(runtime.create_session())
         except VideoError as exc:
             self._error = exc.code
+            if exc.code.startswith("NATIVE_CALL_"):
+                self._fatal_runtime = True
             self.viewport.retire_surface()
             self._hwnd = 0
             return
         self._playback = playback
         playback.open(self._paths, self._seconds, self._hwnd)
-        if playback.closing:
+        if playback.closing or playback.faulted:
             self.viewport.surface.hide()
+        if playback.faulted:
+            self._error = playback.error
+            self._timer.stop()
 
     def close_videos(self) -> None:
         self._cancel_load = True
@@ -263,6 +272,9 @@ class VideoViewer(QMainWindow):
         if self._playback is not None:
             self._playback.close()
             self.viewport.surface.hide()
+            if self._playback.faulted:
+                self._error = self._playback.error
+                self._timer.stop()
         self._refresh()
 
     def _tick(self) -> None:
@@ -293,13 +305,15 @@ class VideoViewer(QMainWindow):
             try:
                 playback.tick()
             except VideoError as exc:
-                # Do not destroy an HWND on a failed native call. Continue cooperative close.
-                self._error = exc.code
-                playback.close()
+                playback.quarantine(exc.code)
+            except OSError:
+                playback.quarantine("NATIVE_CALL_TICK_FAULT")
             if playback.error is not None:
                 self._error = playback.error
-            if playback.closing:
+            if playback.closing or playback.faulted:
                 self.viewport.surface.hide()
+            if playback.faulted:
+                self._timer.stop()
             if playback.destroyed:
                 self._playback = None
                 self.viewport.retire_surface()
@@ -340,9 +354,9 @@ class VideoViewer(QMainWindow):
         )
         interactive = bool(playback and playback.interactive and not self._window_close)
         playing = bool(s and s.state == State.PLAYING)
-        self.open_button.setEnabled(not busy and not self._window_close)
-        self.prefix.setEnabled(not busy and not self._window_close)
-        self.close_button.setEnabled(busy)
+        self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.prefix.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.close_button.setEnabled(busy and not (playback and playback.faulted))
         self.play_button.setEnabled(interactive)
         self.play_button.setText("Pause" if playing else "Play")
         self.stop_button.setEnabled(interactive)
@@ -363,6 +377,7 @@ class VideoViewer(QMainWindow):
         loading = self._future is not None or bool(
             playback
             and not playback.closing
+            and not playback.faulted
             and (
                 s is None
                 or s.state == State.OPENING
@@ -370,7 +385,13 @@ class VideoViewer(QMainWindow):
             )
         )
         self.progress.setVisible(loading and not self._error and not self._cancel_load)
-        if playback and playback.closing:
+        if (playback and playback.faulted) or self._fatal_runtime:
+            self.status.setText(
+                f"Video error: {self._error}. Native session faulted; polling disabled. "
+                "Save your work and restart PixelScope. "
+                "If a native surface is retained, close requires process termination."
+            )
+        elif playback and playback.closing:
             elapsed = perf_counter() - (playback.closing_started or perf_counter())
             prefix = f"Video error: {self._error}. " if self._error else ""
             cleanup = f"Releasing native session ({elapsed:.1f} s)."
@@ -427,6 +448,10 @@ class VideoViewer(QMainWindow):
     def _submit(self, command: Command, ordinal: int = 0) -> None:
         if self._playback is not None and not self._window_close:
             self._playback.submit(command, ordinal)
+            if self._playback.faulted:
+                self._error = self._playback.error
+                self.viewport.surface.hide()
+                self._timer.stop()
             self._refresh()
 
     def _play_or_pause(self) -> None:
@@ -455,6 +480,9 @@ class VideoViewer(QMainWindow):
         self._submit(Command.SEEK, target)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._playback is not None and self._playback.faulted:
+            event.ignore()
+            return
         self._window_close = True
         if (
             self._future is not None
@@ -462,6 +490,8 @@ class VideoViewer(QMainWindow):
             or self._diagnostic_future is not None
         ):
             self.close_videos()
+            if self._playback is not None and self._playback.faulted:
+                self._window_close = False
             event.ignore()
             return
         self._timer.stop()

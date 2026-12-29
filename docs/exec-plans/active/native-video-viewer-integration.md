@@ -472,3 +472,64 @@ Test a second independent HLG/PQ source if available. Then set Range=60
 for SDR 1–4 stream regression: 1800 sets, zero drops, near 30 fps.
 Run full Windows pytest before ordered merge. Keep #281 and all stacked PRs
 unmerged until this gate is complete.
+
+
+### V02g6/V02g7 — CRT isolation and fail-closed host
+
+Owner reported a native access violation with PySide6 loaded. The HDR candidate
+workflow previously left MSVC CRT selection at the CMake default. Decision:
+use static MSVC CRT consistently for the bridge, native static engine and
+probe targets (Release /MT, Debug /MTd). Compile guards reject _DLL in the
+bridge/engine. Neither preloading System32 MSVC DLLs nor upgrading Qt is
+adopted: preload depends on machine DLL versions/search order, and upgrading
+PySide6 6.4.2 requires separate PyInstaller 5.7 packaging qualification.
+
+Independent ownership audit: pv_create/new and pv_destroy/delete in the
+same bridge module; caller-owned POD/inline outputs, copied UTF-16 paths,
+borrowed HWND. No STL, CRT heap allocation, FILE* or C++ exception returned
+to host. FFmpeg allocation/free pairs use FFmpeg functions; COM resources use
+Release. No ABI version or native struct layout change. Static CRT does not
+remove FFmpeg/Windows dependencies or prove all driver behavior.
+
+Windows CI build source `4a74a4cbbfc3784450dda1edc70436c52d7b6056`,
+artifact `ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62`,
+SHA256 `a420016a835bb4fd6fcbebebef61a9032bbde34fc8be8e32bfdb7ea074857b8d`.
+The candidate is committed under phone-crt-candidate/ on the existing
+artifact branch (previous candidate preserved). PE direct imports audit,
+Qt 6.4.2 QApplication-before-real-DLL create/snapshot/shutdown/destroy
+(three sessions), six native contracts, SW VFR and single-frame EOF passed.
+GPU qualification remains false.
+
+Host: a ctypes foreign-call exception latches a sanitized
+NATIVE_CALL_<operation>_FAULT before another ABI call can execute on any
+handle of that runtime. Stop timer/UI actions, retain the borrowed HWND,
+do not poll, shutdown or destroy an untrusted session, and do not claim
+cleanup success. A normal returned native OPEN failure still drains and
+destroys with independent metadata diagnostics. If a faulted native surface
+remains, normal Viewer close is refused; save still-image work and terminate
+the application process to restart. This is a deliberate fail-closed tradeoff
+rather than risking use-after-free of a renderer. No automatic process kill.
+
+Owner staging (new runtime directory, same SDK archive, no build tools):
+
+```powershell
+git fetch origin
+git switch video/v02g7-crt-host-fault
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-crt-artifacts ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g7-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-crt-artifacts\phone-crt-candidate\pixelscope_video_bridge.dll" --video $v --qt-first
+```
+
+Expect initial_state=CLOSED, qt_first=true, pass=true, destroyed=true
+with the existing SDR smoke fixture. Reuse the new staged runtime on later
+runs (omit --bridge), start the application with PIXELSCOPE_VIDEO_RUNTIME_DIR
+set to $rt and PIXELSCOPE_FFMPEG_ARCHIVE=$archive. Run focused tests
+tests/unit/test_video_playback.py and tests/ui/test_video_viewer.py, then
+the earlier Galaxy HDR and 1–4 SDR owner gates. No merge before owner
+validation. No IQA/Handoff edits.

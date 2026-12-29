@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from time import perf_counter
 
-from ._abi import Command, Mode, Outcome, State, VideoError
+from ._abi import Command, Mode, NativeCallFault, Outcome, State, VideoError
 from .session import Request, Session, Snapshot
 
 _OPERATIONAL = {State.READY, State.PAUSED, State.PLAYING, State.ENDED}
@@ -30,6 +30,7 @@ class Playback:
         self._seek_kind = ""
         self.last_seek_ms: float | None = None
         self.last_seek_kind = ""
+        self.faulted = False
         self.closing = False
         self._shutdown_requested = False
         self.destroyed = False
@@ -44,6 +45,7 @@ class Playback:
         s = self.snapshot
         return (
             not self.closing
+            and not self.faulted
             and self.pending is None
             and self.seek_target is None
             and s is not None
@@ -61,6 +63,8 @@ class Playback:
             )
             if self.pending is None:
                 self._fail("OPEN_BUSY")
+        except NativeCallFault as exc:
+            self.quarantine(exc.code)
         except (VideoError, ValueError) as exc:
             self._fail(exc.code if isinstance(exc, VideoError) else "OPEN_ARGUMENT")
 
@@ -80,6 +84,9 @@ class Playback:
             return
         try:
             self.pending = self.session.submit(command, ordinal)
+        except NativeCallFault as exc:
+            self.quarantine(exc.code)
+            return
         except (VideoError, ValueError) as exc:
             self._fail(exc.code if isinstance(exc, VideoError) else "COMMAND_ARGUMENT")
             return
@@ -103,7 +110,7 @@ class Playback:
             self._seek_kind = f"{direction}, {verified}"
 
     def close(self) -> None:
-        if self.destroyed or self._shutdown_requested:
+        if self.destroyed or self._shutdown_requested or self.faulted:
             return
         if not self.closing:
             self.closing_started = perf_counter()
@@ -112,6 +119,9 @@ class Playback:
         self.snapshot = None
         try:
             self.session.request_shutdown()
+        except NativeCallFault as exc:
+            self.quarantine(exc.code)
+            return
         except VideoError as exc:
             self.shutdown_error = exc.code
             return
@@ -123,16 +133,38 @@ class Playback:
             self.error = code
         self.close()
 
-    def tick(self) -> None:
-        if self.destroyed:
+    def quarantine(self, code: str) -> None:
+        """Retain the handle/HWND but never enter an untrusted ABI again."""
+        if self.faulted:
             return
+        self.faulted = True
+        self.error = code
+        self.snapshot = None
+        self.seek_target = None
+        self.pending = None
+
+    def tick(self) -> None:
+        if self.destroyed or self.faulted:
+            return
+        try:
+            self._tick_native()
+        except VideoError as exc:
+            # Failed poll, status or destroy cannot prove completion debt or
+            # STOPPED. Do not keep polling or attempt unsafe handle release.
+            self.quarantine(exc.code)
+        except OSError:
+            self.quarantine("NATIVE_CALL_TICK_FAULT")
+
+    def _tick_native(self) -> None:
         for result in self.session.poll():
             if result.request != self.pending:
-                self._fail("VIEWER_COMPLETION_IDENTITY")
-                continue
+                self.quarantine("VIEWER_COMPLETION_IDENTITY")
+                return
             self.pending = None
             if not self.closing and result.outcome != Outcome.OK:
                 self._fail(result.error or result.outcome.name)
+                if self.faulted:
+                    return
             elif not self.closing and result.request.command == Command.OPEN:
                 self.open_failed = False
                 self.open_ms = (perf_counter() - self._open_started) * 1000
