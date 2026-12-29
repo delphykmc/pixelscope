@@ -322,4 +322,3 @@ the frozen renderer does not draw in the Qt paint event. If repaint fails,
 record it as an engine correction candidate, not a Python rendering workaround.
 Report actual source count, frame counts, drops, observed performance and
 any incorrect display. Run full Windows pytest before merge.
-
