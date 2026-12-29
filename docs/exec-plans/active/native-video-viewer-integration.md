@@ -47,7 +47,8 @@ OpenCV as a hidden fallback or create a second playback clock.
   manifest is not authentication). Verify extracted DLL byte hashes including
   transitive FFmpeg DLLs against the approved inventory and hash-locked SDK.
   Canonicalize paths and reject reparse/symlink escape. Perform expensive
-  integrity verification off the GUI thread. Use explicit Windows loader flags
+  integrity verification and loader initialization off the future GUI thread.
+  Use explicit Windows loader flags
   restricted to the approved co-located runtime and System32, no implicit
   current-directory/PATH/working-folder search or video-adjacent loading.
   Check already-loaded conflicting bridge/FFmpeg modules by actual identity
@@ -71,6 +72,10 @@ OpenCV as a hidden fallback or create a second playback clock.
   acknowledgment is NOT presented-frame success. Poll bounded completions
   and snapshot; account PV_BUSY, superseded requests, faulted state,
   generation and expected vs verified prefix, without unbounded retries.
+  Own a host epoch per handle/open because request IDs can reset on new handle,
+  native generation resets on OPEN, and last_completed_id is not monotonic.
+  Query expected sets after stable successful OPEN (separate API/lock); do
+  not treat two asynchronous getter calls as an atomic snapshot.
 - Single owner for host-side handle, no calls after destroy, no finalizer
   reliance, no blocking waits in GUI. Preserve borrowed HWND through close
   completion or STOPPED and final destroy. CLOSE is a reusable queued engine
@@ -118,7 +123,13 @@ render fallback rather than mislabeling CPU decode-only as playback.
 
 Verify paused repaint, minimized/occluded recovery, child size/DPI, close
 while opening/seeking/playing, main-window exit while video window alive,
-and application re-open with same/new source. The independent probe did not
+and application re-open with same/new source. Before implementing V02f,
+review MainWindow's existing folder-registration close filter and
+`_confirm_close_request()`. A user's rejected close prompt must leave video
+alive; after confirmed close, defer actual main/window destruction until the
+video session drains and request one final ordinary close. Coordinate with
+existing two-phase close rather than block in contribution.shutdown() or
+re-enter prompts. Test prompt rejection and repeated close. The independent probe did not
 qualify all these. If paused repaint requires changes, isolate native
 correction rather than draw via Python. Keep actual Windows GPU qualification
 before claiming performance.
@@ -181,7 +192,9 @@ No Enterprise IQA work in any slice.
 - 2026-12-29: Independent plan review found no P1 blockers. Clarified three
   P2 items before coding: independently pinned runtime manifest + DLL module
   collision detection, queued CLOSE vs terminal OPEN cancellation, and
-  explicit prefix/duration semantics. No engine or app source changed.
+  explicit prefix/duration semantics. Follow-up review added per-handle/open
+  host epoch and MainWindow confirmed-close coordination gate. No engine or
+  app source changed.
 
 ## Completion summary
 
