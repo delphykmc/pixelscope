@@ -52,8 +52,8 @@ Container AVStream.nb_frames is a positive <=18,000 upper bound; the
 actual nonzero decoded count sets the immutable expected ordinal count.
 An overrun or shortfall greater than two is a fault. A shortfall of one or
 two is accepted only with a known stream duration and last presentation
-inside the declared duration (2 ms endpoint rounding allowance and bounded
-end gap); no fabricated frames or silent truncation. The final hold is
+inside the declared duration (5 ms endpoint rounding allowance in both
+directions, not a nominal-frame-sized gap); no fabricated frames or silent truncation. The final hold is
 clamped to the edited duration for a tolerated shortfall. A shortfall is
 not by itself proof of an MP4 edit list, so report both counts, not a
 definitive diagnosis. No frame pixels retained during counting; the first

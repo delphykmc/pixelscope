@@ -60,6 +60,19 @@ int main(){
         try{check(edits.seal_full_clip()==12-lost);}catch(const std::runtime_error&){rejected=true;}
         check(rejected==(lost>2));
     }
+    // A shortfall alone is not evidence of an edit: a truncated source
+    // with an unchanged duration must still fail.
+    probe::ProgressiveIndex truncated({30},12,.4,true);
+    for(size_t n=0;n<11;++n){
+        row[0]={static_cast<int64_t>(n),n/30.0,0,1/30.0};
+        truncated.append(n,row);
+    }
+    rejected=false;try{truncated.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
+    probe::ProgressiveIndex unknown_tail({30},2,1.0/30,true);
+    row[0]={1,0,0,0};unknown_tail.append(0,row);
+    rejected=false;try{unknown_tail.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
     probe::ProgressiveIndex outside({30},3,.025,true);
     row[0]={1,0,0,.033};outside.append(0,row);
     rejected=false;try{outside.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}

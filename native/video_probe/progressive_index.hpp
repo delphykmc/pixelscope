@@ -54,14 +54,16 @@ public:
         if(rows_.empty()||total_-rows_.size()>2)throw std::runtime_error("FULL_CLIP_FRAME_COUNT_MISMATCH");
         const auto elapsed=rows_.back()[0].seconds-rows_.front()[0].seconds;
         double tail=rows_.back()[0].duration_seconds;
+        if(rows_.size()!=total_&&!(std::isfinite(tail)&&tail>0))
+            throw std::runtime_error("FULL_CLIP_EDIT_DURATION_MISMATCH");
         if(!(std::isfinite(tail)&&tail>0))tail=duration_-elapsed;
         if(!(std::isfinite(tail)&&tail>0))tail=nominal_period_;
         if(elapsed+tail>600.05)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
         if(rows_.size()!=total_){
             // A small shortfall is only admissible inside the declared edit
-            // duration, with millisecond rounding tolerance at the endpoint.
-            if(!(std::isfinite(duration_)&&elapsed<duration_&&elapsed+tail<=duration_+.002
-                 &&duration_-(elapsed+tail)<=std::max(.05,2*nominal_period_)))
+            // duration, with 5 ms endpoint rounding tolerance (not a whole frame).
+            if(!(std::isfinite(duration_)&&elapsed<duration_&&elapsed+tail<=duration_+.005
+                 &&duration_-(elapsed+tail)<=.005))
                 throw std::runtime_error("FULL_CLIP_EDIT_DURATION_MISMATCH");
             tail=std::min(tail,duration_-elapsed);
         }

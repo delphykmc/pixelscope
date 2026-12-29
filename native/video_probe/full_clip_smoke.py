@@ -123,6 +123,17 @@ def run(
             assert s.play_dropped == s.play_presented == 0
             assert s.play_wall_s >= pts[-1] - pts[0] - 0.02, "must honor actual source PTS"
             assert s.play_wall_s <= pts[-1] - pts[0] + 2
+            # Replaying from ENDED must restart at frame zero and produce the same
+            # immutable playable count, without a phantom tail.
+            if removed:
+                command(2)
+                wait(lambda: status().state == 5, timeout=pts[-1] - pts[0] + 30)
+                replay = status()
+                assert replay.position == count - 1 and replay.indexed_sets == count
+                assert replay.play_sets == replay.play_accepted == 2 * count
+                assert lib.pv_get_expected_sets(session, c.byref(expected)) == 0
+                assert lib.pv_get_container_sets(session, c.byref(original)) == 0
+                assert expected.value == count and original.value == container
             if count > 1:
                 command(4, count - 2)
                 wait(lambda: status().state == 4 and status().position == count - 2)
