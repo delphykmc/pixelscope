@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(pixelscope_video_probe LANGUAGES CXX)
+# The bridge and all its C++ static-library objects must use the same CRT.
+# Keep the executable probes standalone as well. The C ABI owns no host CRT heap.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

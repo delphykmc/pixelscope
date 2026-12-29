@@ -39,7 +39,11 @@ enum {
     PV_STATE_OPENING=7, PV_STATE_CLOSING=8, PV_STATE_SHUTTING_DOWN=9, PV_STATE_STOPPED=10
 };
 
-/* Windows x64 ABI v1. Initialize struct_size and abi_version to the exact
+/* CRT boundary: pv_create allocates and pv_destroy frees the opaque handle
+ * within this DLL. All other output storage is supplied by the caller and
+ * written synchronously; no returned allocation, FILE*, STL object, exception,
+ * or allocator crosses the ABI. The HWND is borrowed, not owned.
+ * Windows x64 ABI v1. Initialize struct_size and abi_version to the exact
  * declared values. Paths are valid NUL-terminated UTF-16 until submit returns;
  * the bridge copies them. Borrowed HWND must remain alive and its host must
  * pump messages through CLOSE completion or final STOPPED. */

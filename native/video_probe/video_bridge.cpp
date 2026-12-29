@@ -1,3 +1,6 @@
+#if defined(_MSC_VER) && defined(_DLL)
+#error "Native video engine and bridge require the static MSVC CRT (/MT or /MTd)"
+#endif
 #include "video_bridge.h"
 #include "bridge_mailbox.hpp"
 #include "native_engine.hpp"
