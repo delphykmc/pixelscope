@@ -71,3 +71,13 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 Native owner binary remains the previously qualified artifact from the separate
 `artifacts/native-video-nstream-probe` branch; no Visual Studio required for
 that executable. See [QT_HOST.md](../../../native/video_probe/QT_HOST.md).
+
+## Closeout (2026-12-29)
+
+PR #278 merged into MAIN as `c383138d1125d5ba65c6194be1df94811161440f`.
+The initial 53/53 exact import became 52/53 plus one AST-identical Qt script
+format-only change; all C++ files remained exact. Owner reported final full
+Windows pytest rerun PASS after three intermittent UI failures (#279); raw
+count/log not supplied. Pre- and post-merge native, change-scoped and User Guide
+CI all passed. The historical native stage PRs were closed as superseded;
+#266/#267 remain preserved. No release or tag. Next: [native Viewer integration](native-video-viewer-integration.md).
