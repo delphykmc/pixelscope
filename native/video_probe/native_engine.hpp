@@ -21,7 +21,8 @@ struct EngineSnapshot {
     std::size_t indexed_sets=0;
     unsigned width=0,height=0;
     double fps=0;
-    std::uint64_t generation=0,accepted=0,play_accepted=0,play_dropped=0;
+    std::uint64_t generation=0,accepted=0,play_sets=0,play_accepted=0,play_presented=0,play_dropped=0,queue_peak_sets=0;
+    double play_wall_s=0;
     std::string error;
     bool renderer_attached=false;
 };

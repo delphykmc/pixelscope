@@ -383,3 +383,11 @@ release or source integration branch.
   Keep stack drafts unmerged pending owner qualification and later final
   cumulative integration. Random seek/startup indexing optimization,
   stable C ABI/Python binding, resize and source-change policy remain open.
+
+- V02d-11 (stacked on V02d-10): standalone Windows x64 C ABI DLL and host
+  probe, dedicated engine owner thread, eight queued and sixteen outstanding
+  commands with explicit completions, cooperative shutdown, and standalone
+  ctypes SW smoke. Existing source and artifact branches remain separate;
+  artifact publisher is handed off to the bridge workflow. No production
+  Python UI, A/B, analysis, Enterprise IQA or Handoff changes. Real GPU 4K
+  60-second native/preview qualification and regression remain owner gates.

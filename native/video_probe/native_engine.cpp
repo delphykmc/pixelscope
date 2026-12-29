@@ -455,7 +455,8 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.position=i.state.position();
     if(i.pending)s.target=i.desired;
     s.indexed_sets=i.r.indexed;s.generation=i.generation;s.accepted=i.r.accepted;
-    s.play_accepted=i.r.play_accepted;s.play_dropped=i.r.play_dropped;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
+    s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
+    s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
     return s;
 }
