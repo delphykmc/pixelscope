@@ -79,9 +79,7 @@ class Bridge:
         start = time.perf_counter()
         if kind == OPEN:
             submit = (
-                self.dll.pv_submit_open_progressive
-                if self.progressive
-                else self.dll.pv_submit_open
+                self.dll.pv_submit_open_progressive if self.progressive else self.dll.pv_submit_open
             )
             code = submit(self.handle, c.byref(options), c.byref(request))
         else:

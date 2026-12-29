@@ -10,7 +10,9 @@ candidates: their tree is NOT the native integration baseline.
 ## Scope and provenance
 
 - Import all 53 native/video_probe source, build, tests and documentation files
-  by exact Git blob identity at the qualified SHA. One public synthetic H.264
+  initially by exact Git blob identity at the qualified SHA (53/53 verified).
+  The integrated Qt diagnostic host has one Ruff-format-only line wrap change;
+  Python AST identity was verified, C++ and DLL sources remain byte-identical. One public synthetic H.264
   fixture is copied from the earlier stack to the isolated native fixture
   directory, without importing the old Python player or tests.
 - Consolidate the ten stage-only CI workflows into a single path-scoped Windows
