@@ -373,3 +373,62 @@ def test_manual_alignment_open_and_common_frame_label(qtbot, monkeypatch):
         pending.cancel()
         viewer._playback = None
         viewer.close()
+
+def test_viewer_open_phases_and_measured_seek_progress(qtbot):
+    from pixelscope.ui.video_viewer import VideoViewer
+    from pixelscope.video.playback import Playback
+
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    viewer._paths = ("a.mp4", "b.mp4")
+    viewer._seconds = 10
+    playback = Playback(Mock(spec=Session), prime_first_frame=True)
+    viewer._playback = playback
+    try:
+        viewer._refresh()
+        assert viewer.progress.isVisible()
+        assert "Opening 2 streams" in viewer.status.text()
+        assert not viewer.play_button.isEnabled()
+        playback.snapshot = SimpleNamespace(
+            state=State.READY,
+            expected_sets=300,
+            indexed_sets=1,
+            position=None,
+            container_sets=None,
+            renderer_attached=True,
+            fps=30.0,
+            play_sets=0,
+            play_presented=0,
+            play_dropped=0,
+            queue_peak_sets=0,
+            play_wall_s=0,
+        )
+        playback.priming = True
+        playback.seek_target = 0
+        viewer._refresh()
+        assert viewer.progress.isVisible()
+        assert "Presenting first frame set" in viewer.status.text()
+        assert not viewer.play_button.isEnabled()
+        playback.priming = False
+        playback.seek_target = None
+        playback.snapshot.state = State.PAUSED
+        playback.snapshot.position = 0
+        viewer._refresh()
+        assert viewer.play_button.isEnabled()
+        assert not viewer.progress.isVisible()
+        playback.seek_target = 249
+        playback.snapshot.state = State.SEEKING
+        playback.snapshot.indexed_sets = 50
+        viewer._refresh()
+        assert viewer.progress.isVisible()
+        assert viewer.progress.maximum() == 250
+        assert viewer.progress.value() == 50
+        assert "Seeking to frame 250" in viewer.status.text()
+        playback.snapshot.indexed_sets = 250
+        viewer._refresh()
+        assert viewer.progress.maximum() == 0  # waiting for accepted presentation
+    finally:
+        viewer._playback = None
+        viewer.close()

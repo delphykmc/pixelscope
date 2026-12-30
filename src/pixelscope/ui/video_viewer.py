@@ -116,6 +116,8 @@ class VideoViewer(QMainWindow):
         self._diagnostic_cancel = Event()
         self._archive = ""
         self._runtime: Runtime | None = None
+        self._runtime_started = 0.0
+        self._runtime_ms: float | None = None
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
@@ -326,7 +328,9 @@ class VideoViewer(QMainWindow):
                 )
         self.sources.setToolTip("<qt>" + "<br>".join(escape(path) for path in paths) + "</qt>")
         self._cancel_load = False
+        self._runtime_ms = None
         if self._runtime is None:
+            self._runtime_started = perf_counter()
             # No QObject captured by the work itself; results consumed by timer.
             self._future = self._executor.submit(self._loader, directory, archive)
         else:
@@ -344,7 +348,7 @@ class VideoViewer(QMainWindow):
         self.viewport.fit()
         self._hwnd = int(self.viewport.surface.winId())
         try:
-            playback = Playback(runtime.create_session())
+            playback = Playback(runtime.create_session(), prime_first_frame=True)
         except VideoError as exc:
             self._error = exc.code
             if exc.code.startswith("NATIVE_CALL_"):
@@ -382,6 +386,7 @@ class VideoViewer(QMainWindow):
             if not future.cancelled():
                 try:
                     self._runtime = future.result()
+                    self._runtime_ms = (perf_counter() - self._runtime_started) * 1000
                 except VideoError as exc:
                     if not self._cancel_load:
                         self._error = exc.code
@@ -502,11 +507,29 @@ class VideoViewer(QMainWindow):
             and not playback.faulted
             and (
                 s is None
+                or playback.priming
                 or s.state == State.OPENING
                 or (playback.pending is not None and playback.pending.command == Command.OPEN)
             )
         )
-        self.progress.setVisible(loading and not self._error and not self._cancel_load)
+        seeking = bool(
+            playback
+            and not playback.closing
+            and not playback.faulted
+            and playback.seek_target is not None
+        )
+        target = playback.seek_target if seeking and playback is not None else None
+        if target is not None and s is not None and not loading and s.indexed_sets <= target:
+            # Only show measured committed contiguous rows, not estimated decode work.
+            self.progress.setRange(0, target + 1)
+            self.progress.setValue(s.indexed_sets)
+            self.progress.setFormat("Verified %v / %m sets")
+        else:
+            self.progress.setRange(0, 0)
+            self.progress.setFormat("")
+        self.progress.setVisible(
+            (loading or seeking) and not self._error and not self._cancel_load
+        )
         if (playback and playback.faulted) or self._fatal_runtime:
             self.status.setText(
                 f"Video error: {self._error}. Native session faulted; polling disabled. "
@@ -537,10 +560,6 @@ class VideoViewer(QMainWindow):
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
-            if self._error == "ALIGNMENT_NO_OVERLAP":
-                hint = "Offsets leave no common frames; reduce offsets or use longer clips. "
-            elif self._error == "ALIGNMENT_DURATION_UNKNOWN":
-                hint = "A source has no reliable stream duration for alignment. "
             detail = (
                 f"\nIndependent metadata check:\n{self._diagnostic_detail}"
                 if self._diagnostic_detail
@@ -548,14 +567,21 @@ class VideoViewer(QMainWindow):
             )
             self.status.setText(f"Video error: {self._error}. {hint}{detail}".rstrip())
         elif self._future is not None:
-            self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
+            elapsed = perf_counter() - self._runtime_started
+            self.status.setText(
+                "Cancelling…"
+                if self._cancel_load
+                else f"Verifying native runtime and FFmpeg archive ({elapsed:.1f} s)…"
+            )
+        elif playback and playback.priming:
+            self.status.setText(f"Presenting first frame set ({len(self._paths)} sources)…")
         elif playback and playback.seek_target is not None:
             self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
         elif loading:
             self.status.setText(
-                "Opening and checking full clip metadata…"
+                "Opening source and checking full clip metadata…"
                 if self._seconds == 0
-                else "Opening and indexing…"
+                else f"Opening {len(self._paths)} streams and verifying initial frame set…"
             )
         elif s is not None:
             metrics = (
@@ -563,8 +589,12 @@ class VideoViewer(QMainWindow):
                 f"sets {s.play_sets} · presented {s.play_presented} · dropped {s.play_dropped}"
                 f" · queue peak {s.queue_peak_sets}"
             )
+            if self._runtime_ms is not None:
+                metrics += f" · runtime verification/load {self._runtime_ms:.0f} ms"
             if playback is not None and playback.open_ms is not None:
                 metrics += f" · open {playback.open_ms:.0f} ms"
+            if playback is not None and playback.first_frame_ms is not None:
+                metrics += f" · first frame incl. open {playback.first_frame_ms:.0f} ms"
             if playback is not None and playback.first_present_ms is not None:
                 metrics += f" · first play present {playback.first_present_ms:.0f} ms"
             if playback is not None and playback.last_seek_ms is not None:
