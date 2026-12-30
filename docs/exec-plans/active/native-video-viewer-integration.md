@@ -1161,3 +1161,51 @@ metadata candidate as a verified contiguous index. Preserve the
 current decoder selection, indexed timeline, queue generation, and
 EOF check on fallback. Separately qualify decoder lifecycle and GPU
 memory behavior before enabling the fast path in the app.
+
+### V03c4e — native worker cold-seek shadow qualification (draft)
+
+C++ EngineOptions opt-in only, default off; no C ABI or Python exposure,
+runtime pin or production behavior change. For a single progressive
+full-clip source with a valid metadata candidate matching the FFmpeg
+edit-aware count, codec, time base, duration and initial decoded PTS,
+run a shadow candidate only on a foreground unpaced seek beyond the
+contiguous verified frontier. The original authoritative decoder, cache,
+timeline, and generation queue remain intact.
+
+On the existing decode worker, open a fresh independent native Decoder
+using the same decode mode (shared existing D3D11 device for HW), seek
+to candidate DTS, validate actual packets including byte extent/key/
+discard flags and require each decoded presentation ordinal to be
+contiguous, associated with an already submitted mapped packet and not
+beyond the target. Cap the video packet work at 256 (or less with a
+diagnostic override); checkpoint cancellation and time/work budget at
+each decode/demux loop. At target, SHA256 all active YUV bytes plus exact
+PTS, visible geometry, pixel format and color metadata; in HW mode a
+diagnostic target-only readback supports NV12/P010. After the unchanged
+normal contiguous path decodes the authoritative target, compare the
+evidence. No candidate frame or sparse row is ever presented or cached.
+Count accepted-generation shadow attempts, matches, fallbacks, packet
+work and elapsed time separately from the ordinary decode work. Invalid
+candidate/source change/budget or other diagnostic failure falls back
+to the normal path. No additional work is performed with the flag off.
+
+A candidate decoder constructor, FFmpeg seek/read/decode and HW
+transfer can block inside one call, so checkpoints are cooperative,
+not a hard deadline or measurable cancellation latency. The diagnostic
+includes a second decoder allocation and HW readback; this is not
+a performance-optimized path and must not be enabled by default.
+Do not infer GPU resource limits, 4K latency or application acceptance
+from the SW smoke. Before promotion establish a separate source-bound
+sparse authority contract or keep the contiguous decoder as the sole
+verified authority; do not mislabel provisional prefix rows.
+
+Portable C++17 candidate guard tests cover reordered PTS, stale output,
+unsubmitted packet, discontinuity, wrong extent, seek after anchor and
+budget. Existing progressive and generation contracts pass locally.
+Windows CI builds the real native engine and runs the opt-in SW
+shadow test on CFR/VFR/H.265 B-frame edit fixtures, including forced
+fallback, generation-cancel before publication and fresh seek recovery.
+The hardware test command is intentionally owner-only:
+`probe_cold_seek_shadow_test.exe --hw <eligible-video.mp4>`.
+No hardware results claimed. Existing app/DLL pin and staged owner
+artifact remain unchanged pending integrated candidate qualification.
