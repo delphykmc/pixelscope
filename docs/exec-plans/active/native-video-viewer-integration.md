@@ -623,3 +623,32 @@ Play/Seek/Previous/Next, end and replay; the label must not imply content
 alignment. Repeat the existing single HDR and still-image regressions. The
 diagnostic accepts repeated `--video` arguments; use the existing archive and
 runtime path, without `--bridge`.
+
+
+### V03b1 — signed frame alignment (native candidate)
+
+Owner accepted V03a (`0da268dd`; four CI workflows PASS). Stack V03b1
+on V03a; no change to the application's qualified DLL pin or GUI yet.
+The additive ABI v1 aligned OPEN accepts 2–4 matching SDR CFR sources and
+signed integer frame offsets relative to source 0. A positive offset means
+use a later frame of that source; minimum subtraction yields nonnegative
+start ordinals. Example `[0,+3,-2] → [2,5,0]`. Per-source offset and span
+are bounded to 300 frames. Use an explicit positive Range (1–600 s); cap
+the requested count at estimated common overlap derived from each actual
+video stream duration (unknown/no overlap rejected). Container count is
+not taken as truth. Decode and validate the skipped CFR prefix and actual
+seed before READY; index and verify each shared row before accepting it.
+Unexpected EOF or gaps remain explicit faults, with no padded/stale frames.
+Seek, pause, cache and play use common zero-based ordinal. New ABI accessor
+returns actual seed ordinal and PTS, not presumed container position.
+
+Existing ABI structs/symbols, original OPEN (including single HDR/VFR Full
+clip), runtime pin, queue and rendering policy remain unchanged. No
+arbitrary subframe offsets, VFR pairing, dynamic offset edits, HDR
+multi-stream, Pan/Zoom, analysis or installation changes. Offset is an
+OPEN-time contract and changing it will require a fresh generation/session.
+Native Windows SW CI compares seed PTS against independent FFprobe decoded
+frame timestamps, tests no overlap, seeks across the common index, and
+plays the shortened common range to EOF. This is not GPU qualification.
+V03b2 will bind the new API with an independently source-qualified DLL
+and provide per-source controls and actual owner GPU verification.
