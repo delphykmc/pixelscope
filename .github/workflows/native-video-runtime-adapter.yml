@@ -121,7 +121,8 @@ jobs:
             $result | Write-Host
             $report = $result | ConvertFrom-Json
             if (-not $report.pass -or $report.stream_count -ne $count -or
-                $report.expected_sets -ne 30 -or $report.sw_play_accepted -ne 30 -or
+                $report.expected_sets -ne 30 -or $report.sw_play_accepted -ne 29 -or
+                $report.sw_replay_sets -ne 30 -or $report.sw_replay_accepted -ne 30 -or
                 $report.sw_end_position -ne 29 -or $report.sw_play_dropped -ne 0) {
               throw "Distinct-source synchronized set accounting failed: $count"
             }
