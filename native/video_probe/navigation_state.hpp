@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace probe {
-struct NavRequest { uint64_t generation=0; size_t ordinal=0; };
+struct NavRequest { uint64_t generation=0; size_t ordinal=0; bool paced=false; };
 // A single producer/consumer mailbox: one pending request, one result, no
 // unbounded backlog. Cancellation is cooperative; publication is generation gated.
 template<class Result> class NavigationMailbox {

@@ -4,6 +4,7 @@ namespace pixelscope::video {
 // Probe-only hooks. Not a product API/ABI contract; the regular public API
 // has no way to park a decoder or override the playback range.
 struct ProbeAccess {
+    static void limit_idle_for_test(NativeEngine&,std::size_t limit);
     static void configure(NativeEngine&,bool interactive,bool playback);
     static void cancel_test_arm(NativeEngine&);
     static bool cancel_test_held(const NativeEngine&);

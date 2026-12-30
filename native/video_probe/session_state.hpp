@@ -1,9 +1,11 @@
 #pragma once
 #include "navigation_state.hpp"
+#include <chrono>
 #include <deque>
 #include <memory>
 
 namespace probe {
+struct SessionWork { NavRequest request; bool idle=false; };
 // One decode owner, bounded FIFO, generation changes invalidate both pending
 // work and queued results. Reserve capacity before decoding; no producer
 // can enqueue a second set while an earlier reservation remains outstanding.
@@ -12,7 +14,8 @@ template<class Result> class SessionQueue {
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     uint64_t generation_=0;
-    bool stopped_=false, active_=false, reserved_=false,failed_=false;
+    bool stopped_=false, active_=false, reserved_=false,failed_=false,idle_=false,paced_=false;
+    std::chrono::steady_clock::time_point idle_at_{};
     size_t next_=0,last_=0,peak_=0;
     uint64_t full_waits_=0;
     std::deque<Result> results_;
@@ -20,25 +23,45 @@ public:
     explicit SessionQueue(size_t capacity):capacity_(capacity) {
         if(!capacity||capacity>2)throw std::invalid_argument("session queue depth");
     }
-    uint64_t start(size_t first,size_t last){
+    uint64_t start(size_t first,size_t last,bool paced=false){
         if(first>last)throw std::invalid_argument("session range");
         std::lock_guard<std::mutex> lock(mutex_);
         if(stopped_)throw std::logic_error("session stopped");
-        ++generation_;next_=first;last_=last;active_=true;failed_=false;results_.clear();
+        ++generation_;next_=first;last_=last;active_=true;failed_=false;idle_=false;paced_=paced;results_.clear();
         changed_.notify_all();return generation_;
     }
-    uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;results_.clear();changed_.notify_all();return generation_;}
-    void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;results_.clear();changed_.notify_all();}
+    uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();return generation_;}
+    void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();}
     bool current(uint64_t g)const{std::lock_guard<std::mutex> lock(mutex_);return !stopped_&&g==generation_;}
-    std::optional<NavRequest> take(){
+    void enable_idle(std::chrono::milliseconds delay){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(stopped_||active_||failed_)return;
+        idle_=true;idle_at_=std::chrono::steady_clock::now()+delay;changed_.notify_all();
+    }
+    // Idle work has no reservation or result debt. A foreground start/cancel
+    // changes generation and disables idle immediately, even mid-row.
+    std::optional<SessionWork> take_work(std::optional<size_t> idle_target={}){
         std::unique_lock<std::mutex> lock(mutex_);
         if(reserved_)throw std::logic_error("outstanding session reservation");
         if(active_&&results_.size()>=capacity_)++full_waits_;
-        changed_.wait(lock,[&]{return stopped_||(active_&&results_.size()<capacity_);});
-        if(stopped_)return std::nullopt;
-        const NavRequest request{generation_,next_};
-        if(next_==last_)active_=false;else ++next_;
-        reserved_=true;return request;
+        for(;;){
+            if(stopped_)return std::nullopt;
+            if(active_&&results_.size()<capacity_){
+                const NavRequest request{generation_,next_,paced_};
+                if(next_==last_)active_=false;else ++next_;
+                reserved_=true;return SessionWork{request,false};
+            }
+            if(idle_&&idle_target&&!active_&&results_.empty()&&!failed_){
+                if(std::chrono::steady_clock::now()>=idle_at_)
+                    return SessionWork{NavRequest{generation_,*idle_target},true};
+                changed_.wait_until(lock,idle_at_);
+            }else changed_.wait(lock);
+        }
+    }
+    std::optional<NavRequest> take(){
+        const auto work=take_work();
+        if(!work)return std::nullopt;
+        return work->request;
     }
     bool publish(uint64_t g,Result value,bool failed=false){
         std::lock_guard<std::mutex> lock(mutex_);

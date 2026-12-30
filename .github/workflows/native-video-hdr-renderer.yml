@@ -9,6 +9,7 @@ on:
       - 'video/v02g11-seek-fast-open-native'
       - 'video/v03b1-native-alignment'
       - 'video/v03b2-viewer-alignment'
+      - 'video/v03c1-native-idle-index'
     paths:
       - 'native/video_probe/**'
       - '!native/video_probe/**/*.md'
@@ -35,16 +36,32 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test pixelscope_bridge_probe
+          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test pixelscope_bridge_probe
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
-          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing)' --output-on-failure
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing|session_state)' --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }
+          $idleClips = @()
+          for ($i=0; $i -lt 2; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03c-idle-$i.mp4"
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=5' -vf "hue=h=$($i*90)" -c:v libopenh264 -g 15 -pix_fmt yuv420p $file
+            if ($LASTEXITCODE -ne 0) { throw 'Idle fixture generation failed' }
+            $idleClips += $file
+          }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw 'Full clip idle-index/seek proof failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0] $idleClips[1]
+          if ($LASTEXITCODE -ne 0) { throw 'Dual CFR idle-index/seek proof failed' }
           $clip = Join-Path $env:RUNNER_TEMP 'v02g-full-vfr.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $clip
           if ($LASTEXITCODE -ne 0) { throw 'VFR fixture failed' }
           python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $clip --ffprobe (Join-Path $sdk 'bin/ffprobe.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Full clip candidate SW proof failed' }
+          $idleVfr = Join-Path $env:RUNNER_TEMP 'v03c-idle-vfr.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i $idleClips[0] -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'Idle VFR fixture failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR idle-index proof failed' }
           $single = Join-Path $env:RUNNER_TEMP 'v02g-full-single.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -frames:v 1 $single
           if ($LASTEXITCODE -ne 0) { throw 'Single-frame fixture failed' }
@@ -73,6 +90,8 @@ jobs:
           $fixture = "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4"
           python native/video_probe/seek_stress_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --video $fixture --fixture
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list seek/play/pause regression failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list idle-index proof failed' }
       - name: Verify bridge PE direct dependencies (static CRT)
         shell: pwsh
         run: |
@@ -96,7 +115,7 @@ jobs:
           python native/video_probe/qt_first_session_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin"
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first real DLL lifecycle failed' }
       - name: Stage unqualified candidate artifact
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -112,18 +131,18 @@ jobs:
             sdk_sha256 = $lock.sha256
             sdk_archive = $lock.archive
             gpu_qualified = $false
-            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, signed-frame alignment and common-prefix proof, portable contracts'
+            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, signed-frame alignment and common-prefix proof, idle-index and exact warm seek proof, portable contracts'
             crt = 'MSVC static /MT'
           }
           $manifest | ConvertTo-Json | Set-Content "$dest/phone-seek-candidate.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index')
         with:
           name: phone-seek-candidate
           path: temp/phone-seek-candidate/
           if-no-files-found: error
   publish-candidate:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index')
     needs: candidate-build
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -17,6 +17,7 @@ struct EngineOptions {
     bool preview=false;
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
+    bool idle_index=false; // opt-in paused-only contiguous decoder warmup
     std::vector<int32_t> frame_offsets; // empty: original open; aligned: 2–4 SDR CFR, reference 0
 };
 struct EngineSnapshot {
@@ -30,6 +31,7 @@ struct EngineSnapshot {
     double play_wall_s=0;
     std::string error;
     bool renderer_attached=false;
+    bool idle_index_pending=false; // C++ owner snapshot only, not a C ABI layout change
     unsigned aligned_count=0;
     std::array<uint64_t,4> aligned_start{};
     std::array<double,4> aligned_seed_seconds{};

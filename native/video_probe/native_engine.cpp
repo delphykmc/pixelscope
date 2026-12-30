@@ -54,7 +54,7 @@ struct NavReport {
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
-    uint64_t decode_work=0;
+    uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0;
     bool inflight_cancel_verified=false;
     double index_ms=0;
     std::string json() const {
@@ -91,6 +91,8 @@ struct NavReport {
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
+                 <<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
+                 <<",\"idle_index_failures\":"<<idle_failures
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
                  <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
                  <<",\"active_input_index\":"<<active_input<<",\"rejected_reasons\":[";
@@ -145,7 +147,7 @@ struct NativeEngine::Impl {
     EngineStateMachine state;
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
-    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false;
+    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false,idle_index=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     unsigned aligned_count=0;
@@ -165,10 +167,11 @@ struct NativeEngine::Impl {
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
     std::vector<bool> from_origin;
-    std::atomic<uint64_t> worker_progress{0};
+    std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
     std::atomic<uint64_t> held_generation{0};
+    std::atomic<size_t> idle_test_limit{0};
     std::thread worker;
     void check_owner()const{
         if(std::this_thread::get_id()!=owner)throw std::logic_error("ENGINE_WRONG_THREAD");
@@ -179,6 +182,7 @@ struct NativeEngine::Impl {
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
+        r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
     }
@@ -241,6 +245,8 @@ struct NativeEngine::Impl {
         r.mode=render?"render":hw?"hw":"sw";r.stage="open";
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
         full_clip=opts.index_seconds==0;
+        idle_index=opts.idle_index&&opts.progressive;
+        idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_test_limit.store(0);
         require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
         require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
         const bool aligned=!opts.frame_offsets.empty();
@@ -478,21 +484,26 @@ struct NativeEngine::Impl {
     // Only the existing decode worker extends the index. An unverified jump
     // advances from the contiguous frontier, not from an estimated ordinal.
     // Cancellation may leave a valid complete row committed, but never a partial row.
-    bool progressive_resolve(const probe::NavRequest& request,NavResult& result){
+    bool progressive_resolve(const probe::NavRequest& request,NavResult& result,bool index_only=false){
         const auto target=request.ordinal;
-        if(!hold_after_decode.load())result.set=cache->get(target);
+        if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
+        // A partially indexed full clip must re-establish its origin cursor
+        // during prefill, not replay the entire verified prefix mid-play at
+        // the frontier. Cache hits do not reposition a decoder.
+        const bool origin_play=request.paced&&fast_full_clip&&progressive->size()<total_sets;
+        if(!index_only&&!origin_play&&!hold_after_decode.load())result.set=cache->get(target);
         result.cache_hit=bool(result.set);
         if(result.cache_hit){
             if(!hw)for(size_t i=0;i<dec.size();++i)
                 require(luma_hash(result.set->frames[i].get())==progressive->at(target,i).luma,"NAV_CACHE_LUMA_MISMATCH");
             return true;
         }
-        auto set=std::make_shared<FrameSet>();bool cacheable=true;
+        auto set=index_only?std::shared_ptr<FrameSet>{}:std::make_shared<FrameSet>();bool cacheable=true;
         if(target<progressive->size()){
             for(size_t i=0;i<dec.size();++i){
                 result.input=static_cast<int>(i);
                 if(!mailbox->current(request.generation))return false;
-                auto* frame=resolve_existing(i,target,request,result);
+                auto* frame=resolve_existing(i,target,request,result,origin_play);
                 if(!frame)return false;
                 retain(*set,frame,cacheable);
             }
@@ -515,7 +526,7 @@ struct NativeEngine::Impl {
                     const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
                     validate_progressive_frame(frame);
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
-                    if(n==target)retain(*set,frame,cacheable);
+                    if(n==target&&!index_only)retain(*set,frame,cacheable);
                     require(!fast_full_clip||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
                     const bool final=fast_full_clip&&n+1==total_sets;
                     if(final){
@@ -530,17 +541,35 @@ struct NativeEngine::Impl {
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
             }
         }
-        if(!cacheable)set->bytes=0;
-        result.set=std::move(set);return true;
+        if(set&&!cacheable)set->bytes=0;
+        if(!index_only)result.set=std::move(set);
+        return true;
+    }
+    // Idle uses the same decoder worker, only at the existing contiguous
+    // frontier. Never seek/replay a prefix just to warm the index. No surfaces
+    // retained, no presentation, no accepted generation or playback statistics.
+    std::optional<size_t> idle_target()const{
+        if(!idle_index||!progressive||idle_failures.load()||hold_after_decode.load())return {};
+        const auto n=progressive->size();
+        const auto test_limit=idle_test_limit.load();
+        if(!n||n>=total_sets||(test_limit&&n>=test_limit))return {};
+        for(size_t i=0;i<dec.size();++i)
+            if(position[i]!=std::optional<size_t>{n-1}||(fast_full_clip&&!from_origin[i]))return {};
+        return n;
+    }
+    void enable_idle(){
+        if(idle_index&&progressive&&progressive->size()<total_sets&&!idle_failures.load())
+            mailbox->enable_idle(std::chrono::milliseconds(300));
     }
     void worker_loop(){
-        while(auto request=mailbox->take()){
+        while(auto work=mailbox->take_work(idle_target())){
+            const auto* request=&work->request;
             NavResult result;result.request=*request;const auto started=Clock::now();
             bool cancelled=false;
             try{
                 const auto target=request->ordinal;
                 require(target<total_sets,"NAV_OUT_OF_RANGE");
-                if(progressive){cancelled=!progressive_resolve(*request,result);}
+                if(progressive){cancelled=!progressive_resolve(*request,result,work->idle);}
                 else {
                 // Cache contains only previously accepted complete, immutable sets.
                 if(!hold_after_decode.load())result.set=cache->get(target);
@@ -568,6 +597,12 @@ struct NativeEngine::Impl {
             // unverified decode. A cancelled publication does not invalidate
             // an already verified physical cursor or committed index row.
             if(!result.error.empty()){for(auto& p:position)p.reset();std::fill(from_origin.begin(),from_origin.end(),false);}
+            if(work->idle){
+                idle_decode_work.fetch_add(result.decoded);
+                if(!result.error.empty())++idle_failures;
+                else if(!cancelled)++idle_rows;
+                continue;
+            }
             if(cancelled){mailbox->abandon();continue;}
             result.service_ms=seconds(started)*1000;
             const bool failed=!result.error.empty();
@@ -594,7 +629,7 @@ struct NativeEngine::Impl {
         // Validate transitions before changing a live generation.
         if(paced)state.play();else state.seek();
         finish_clock();
-        desired=first;range_end=last;generation=mailbox->start(first,last);
+        desired=first;range_end=last;generation=mailbox->start(first,last,paced);
         issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;observed_worker_progress=worker_progress.load();pending=true;clock_started=false;play_start=first;++r.requests;
         r.stage=paced?"playback":"navigation";
     }
@@ -643,7 +678,7 @@ struct NativeEngine::Impl {
             if(!accept(false,false)){
                 require(request_live(),"NAV_REQUEST_TIMEOUT");return .001;
             }
-            state.finish_seek();return 0;
+            state.finish_seek();enable_idle();return 0;
         }
         if(state.state()!=EngineState::playing)return .01;
         if(!pending){
@@ -718,7 +753,7 @@ void NativeEngine::play(){
 }
 void NativeEngine::pause(){
     auto& i=*impl_;i.check_owner();i.state.require_operational();
-    if(i.state.active()){i.cancel_work();i.state.pause();}
+    if(i.state.active()){i.cancel_work();i.state.pause();i.enable_idle();}
 }
 void NativeEngine::stop(){
     auto& i=*impl_;i.check_owner();i.state.require_operational();
@@ -744,6 +779,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
+    s.idle_index_pending=i.idle_index&&s.state==EngineState::paused&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load();
     s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
     return s;
@@ -786,3 +822,7 @@ void ProbeAccess::mark_lifecycle(NativeEngine& e,unsigned cycles,unsigned reject
     require(i.r.lifecycle_verified,"ENGINE_LIFECYCLE_ACCOUNTING");
 }
 } // namespace pixelscope::video
+
+void pixelscope::video::ProbeAccess::limit_idle_for_test(NativeEngine& e,std::size_t limit){
+    auto& i=*e.impl_;i.check_owner();i.idle_test_limit.store(limit);
+}

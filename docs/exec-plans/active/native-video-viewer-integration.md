@@ -818,3 +818,60 @@ the fast path while native OPEN/first frame still execute per session.
 Restart PixelScope and confirm the initial full verification returns.
 No packaging, Native ABI, IQA/Handoff or seek-policy change. No merge
 until Windows validation; fast random seek remains next.
+
+
+### V03c1 — exact seek warmup (native candidate)
+
+Owner accepted V03b4 Windows runtime reuse. The immediate unverified-jump
+cost is still linear in distance because actual decoded order (including
+edit lists, B-frames, VFR and EOF) is authoritative. Do not replace it with
+an FPS-derived ordinal or label container DTS/sample count as verified PTS.
+First optimization is idle warmup: after accepted SEEK or PAUSE, wait 300 ms
+without new foreground work, then let the existing exclusive decoder worker
+append actual contiguous verified rows when its physical cursors are at
+the verified frontier. This includes fast single Full clip and positive
+multi-stream CFR (including aligned sources). No speculative rows, extra
+decoder, new GPU surfaces retained, rendering, cache insertion, result debt,
+generation or playback counter changes. A new Play/Seek/Stop/Close
+preempts the idle generation; cancellation can leave a complete valid row,
+never a partially committed row. Never seek/replay a prefix just for idle
+work; invalid cursor or idle error stops warmup and leaves real foreground
+requests to revalidate/recover or fail explicitly. Active playback always
+has exclusive worker priority. The engine retains a bounded index (18,000
+rows), not decoded image history. Idle decoding may use the available GPU
+while paused; it is not a background second hardware decode session.
+
+A partial full-clip warmup moves the physical decoder past the paused
+position. For an incomplete fast Full clip paced request, explicitly
+preserve/reestablish origin before prefill and bypass cache hits that cannot
+restore decoder position; continue origin-aware until actual EOF validates
+the complete index. Otherwise ordinary keyframe seek could lose the origin
+and require replay of the entire verified prefix during paced playback.
+Full verified clips still use the normal bounded cache/keyframe path.
+The native C++ request carries paced intent under the mailbox lock.
+
+No C ABI struct or export changes. Enable idle only for the progressive
+render bridge Viewer; SW/HW bridge diagnostics and standalone probes
+retain their default semantics. The owner publishes actual paused
+indexed_sets at 100 ms intervals while the index is incomplete; existing
+Viewer verified-count label updates without a fictitious percentage.
+An incomplete pause without a valid frontier may still poll at 10 Hz.
+Add native diagnostics idle_index_rows, idle_index_decode_work and
+idle_index_failures separately from foreground decode work.
+Tests: portable mailbox idle preemption/no reservation and prior contracts;
+actual Windows SW dual CFR and Full clip warm index, true luma-checked
+far seek with less decode work, no accepted/position/generation changes
+from background work, foreground seek priority, pause/close, deterministic
+partial Full clip warmup followed by playback across the frontier without
+a second prefix replay. Windows /MT, existing VFR/edit-list/alignment and
+seek stress remain required. GPU owner regression remains required.
+
+This slice improves already-warmed seeks (keyframe plus exact PTS/luma);
+an immediate unverified far jump after OPEN can still take linear decode
+time, long GOP or damaged streams still have legacy fallback costs.
+The next seek slice investigates MP4 metadata/sample-map eligibility and
+bounded random-access verification without weakening exact decoded
+ordinal identity. Do not promise the 200 ms target yet. A separate
+host-pinning PR must reference only a source-qualified immutable artifact
+after CI and independent review; V03b2 pin remains unchanged here.
+No Dynamic Alignment, HDR multi-stream, IQA/Handoff or package changes.
