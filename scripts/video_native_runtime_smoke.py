@@ -106,11 +106,28 @@ def run(runtime, video, seconds, additional_videos=()):
         results["sw_play_sets"] = final.play_sets
         results["sw_play_accepted"] = final.play_accepted
         results["sw_play_dropped"] = final.play_dropped
+        # Frame zero was already accepted by SEEK; PLAY resumes at the next
+        # frame (or replays zero for a single-frame clip).
+        resumed_sets = max(1, ready.expected_sets - 1)
         require(
-            final.play_sets == final.play_accepted == ready.expected_sets
+            final.play_sets == final.play_accepted == resumed_sets
             and final.play_dropped == 0,
             "SMOKE_SW_SET_ACCOUNTING",
         )
+        if len(videos) > 1:
+            # From ENDED, a second PLAY begins at zero. Check the entire
+            # prefix independently of the prior accepted seek.
+            command(session.submit(Command.PLAY))
+            replay = wait(ended, timeout=seconds + 60)
+            results["sw_replay_sets"] = replay.play_sets - final.play_sets
+            results["sw_replay_accepted"] = replay.play_accepted - final.play_accepted
+            require(
+                results["sw_replay_sets"] == results["sw_replay_accepted"] == ready.expected_sets
+                and replay.position == ready.expected_sets - 1
+                and replay.play_dropped == 0
+                and replay.play_presented == 0,
+                "SMOKE_SW_REPLAY_ACCOUNTING",
+            )
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
         second = session.open(videos, seconds=seconds)
