@@ -98,5 +98,33 @@ jobs:
           if (-not $report.pass -or $report.container_sets -ne 12 -or $report.expected_sets -ne 11 -or $report.ready_indexed -ne 1 -or $report.sw_end_position -ne 10) {
             throw 'Wrong edited-clip count in Python adapter'
           }
+          # Distinct content, different lengths and a nonzero timestamp origin.
+          # No GPU performance claim: the actual pinned adapter must deliver atomic sets.
+          $sources = @()
+          $colors = @('red','green','blue','yellow')
+          for ($i=0; $i -lt 4; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03a-source-$i.mp4"
+            $duration = 2 + $i
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "color=c=$($colors[$i]):size=320x240:rate=30:duration=$duration" -c:v libopenh264 -pix_fmt yuv420p -output_ts_offset $i $file
+            if ($LASTEXITCODE -ne 0) { throw "Distinct source generation failed: $i" }
+            $start = & (Join-Path $sdk 'bin/ffprobe.exe') -v error -select_streams v:0 -show_entries stream=start_time -of default=nw=1:nk=1 $file
+            if ($LASTEXITCODE -ne 0 -or [math]::Abs([double]$start - $i) -gt 0.001) {
+              throw "Distinct source PTS origin was not preserved: $i"
+            }
+            $sources += $file
+          }
+          foreach ($count in 2..4) {
+            $videoArgs = @()
+            foreach ($source in $sources[0..($count-1)]) { $videoArgs += @('--video', $source) }
+            $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 1 --qt-first @videoArgs
+            if ($LASTEXITCODE -ne 0) { throw "Distinct-source SW smoke failed: $count" }
+            $result | Write-Host
+            $report = $result | ConvertFrom-Json
+            if (-not $report.pass -or $report.stream_count -ne $count -or
+                $report.expected_sets -ne 30 -or $report.sw_play_accepted -ne 30 -or
+                $report.sw_end_position -ne 29 -or $report.sw_play_dropped -ne 0) {
+              throw "Distinct-source synchronized set accounting failed: $count"
+            }
+          }
           python -c "import sys; from pixelscope.video.diagnostics import inspect_rejected_sources; result = inspect_rejected_sources((sys.argv[1],), 600, sys.argv[2]); print(result); assert 'INSUFFICIENT_CLIP_DURATION' in result" $clip $archive
           if ($LASTEXITCODE -ne 0) { throw 'Pinned ffprobe rejection diagnostics failed' }
