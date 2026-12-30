@@ -909,3 +909,18 @@ For long GOP and newly opened unverified targets, latency may remain high;
 the cold metadata fast lane is still pending. No merges before owner
 Windows 4K GPU regression / full suite and final CI. No new SDK or ABI,
 Dynamic Alignment, HDR multi-stream, IQA, Handoff or packaging changes.
+
+
+#### V03c2 owner staging correction
+
+Owner confirmed V03b4 expected the V03b2 pin (source `fccdf572`, DLL
+`ece410ff`) while the staged V03c2 candidate had source `285e4464`,
+DLL `c2e01708`. V03c2 checkout staging and smoke passed; physical GPU
+and full-suite verification remain separate. This was not a path issue.
+Bridge staging and first-load hash errors now retain their stable codes
+and attach trusted expected/actual hash prefixes and known checkout hints.
+Unknown hashes are not mapped by prefix; all acceptance checks still use
+the full pinned SHA256. The Viewer preserves host runtime error detail.
+QT_HOST.md requires the actual Python import origin and checkout pin be
+checked before selecting an artifact. No new DLL, SDK or re-staging is
+required by this host-only diagnostic update.

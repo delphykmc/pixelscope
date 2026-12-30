@@ -389,7 +389,7 @@ class VideoViewer(QMainWindow):
                     self._runtime_ms = (perf_counter() - self._runtime_started) * 1000
                 except VideoError as exc:
                     if not self._cancel_load:
-                        self._error = exc.code
+                        self._error = str(exc)
                 except Exception:
                     if not self._cancel_load:
                         self._error = "RUNTIME_PREPARATION_FAILED"

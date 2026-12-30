@@ -26,6 +26,17 @@ BRIDGE_SOURCE_COMMIT = "285e446444034fd0554ae01c01140708aa819537"
 BRIDGE_ARTIFACT_COMMIT = "d9dab2274a8f9a5d585d0a09aefc91421ee6a551"
 BRIDGE_ARTIFACT_PATH = f"phone-candidates/{BRIDGE_SOURCE_COMMIT}/{BRIDGE_NAME}"
 BRIDGE_SHA256 = "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c"
+# Diagnostic hints only: never use this table to accept an unpinned DLL.
+# Full hashes identify known candidates; prefixes are for display only.
+_BRIDGE_CHECKOUT_HINTS = {
+    "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7": (
+        "video/v03b2-viewer-alignment, video/v03b3-viewer-open-ux, "
+        "video/v03b4-runtime-reuse (V03b2 pin)"
+    ),
+    "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c": (
+        "video/v03c2-viewer-idle-index (V03c2 pin)"
+    ),
+}
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
@@ -45,6 +56,19 @@ def _digest(stream: _Readable) -> str:
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         sha.update(block)
     return sha.hexdigest()
+
+
+def _bridge_hash_error(code: str, actual: str) -> VideoError:
+    expected_checkout = _BRIDGE_CHECKOUT_HINTS.get(BRIDGE_SHA256, "current app checkout")
+    actual_checkout = _BRIDGE_CHECKOUT_HINTS.get(actual, "unrecognized candidate")
+    return VideoError(
+        code,
+        f"{BRIDGE_NAME}: expected SHA256={BRIDGE_SHA256[:8]}, actual={actual[:8]}; "
+        f"expected native source={BRIDGE_SOURCE_COMMIT[:8]}, "
+        f"artifact={BRIDGE_ARTIFACT_COMMIT[:8]}; "
+        f"expected pin: {expected_checkout}; supplied DLL pin: {actual_checkout}. "
+        "Use the artifact pinned by the imported app runtime, not the artifact branch tip.",
+    )
 
 
 def _local_path(path: str | Path, *, directory: bool = False) -> Path:
@@ -114,8 +138,11 @@ def _sdk(archive: str | Path) -> Iterator[tuple[zipfile.ZipFile, dict[str, zipfi
     archive = _local_path(archive)
     try:
         with archive.open("rb") as stream:
-            if _digest(stream) != SDK_SHA256:
-                raise VideoError("SDK_HASH_MISMATCH")
+            actual = _digest(stream)
+            if actual != SDK_SHA256:
+                raise VideoError(
+                    "SDK_HASH_MISMATCH", f"expected SHA256={SDK_SHA256[:8]}, actual={actual[:8]}"
+                )
             stream.seek(0)
             with zipfile.ZipFile(stream) as package:
                 dlls = {}
@@ -176,8 +203,14 @@ def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Pat
     try:
         for key, path in paths.items():
             with path.open("rb") as stream:
-                if _digest(stream) != expected[key]:
-                    raise VideoError("RUNTIME_DLL_HASH_MISMATCH")
+                actual = _digest(stream)
+                if actual != expected[key]:
+                    if key == BRIDGE_NAME:
+                        raise _bridge_hash_error("RUNTIME_DLL_HASH_MISMATCH", actual)
+                    raise VideoError(
+                        "RUNTIME_DLL_HASH_MISMATCH",
+                        f"{key}: expected SHA256={expected[key][:8]}, actual={actual[:8]}",
+                    )
             _check_pe(path)
     except OSError:
         raise VideoError("RUNTIME_DLL_READ_FAILED") from None
@@ -316,8 +349,9 @@ def stage_owner_runtime(bridge: str | Path, archive: str | Path, directory: str 
     """
     bridge = _local_path(bridge)
     with bridge.open("rb") as stream:
-        if _digest(stream) != BRIDGE_SHA256:
-            raise VideoError("RUNTIME_BRIDGE_HASH_MISMATCH")
+        actual = _digest(stream)
+        if actual != BRIDGE_SHA256:
+            raise _bridge_hash_error("RUNTIME_BRIDGE_HASH_MISMATCH", actual)
     _check_pe(bridge)
     directory = Path(directory)
     if not directory.is_absolute() or directory.name in ("", ".", ".."):

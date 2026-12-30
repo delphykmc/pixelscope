@@ -41,12 +41,59 @@ class RuntimeTests(unittest.TestCase):
     def stage(self):
         return r.stage_owner_runtime(self.bridge, self.archive, self.root / "runtime")
 
+    def test_stage_bridge_pin_mismatch_reports_both_checkouts(self):
+        old = "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7"
+        new = "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c"
+        with (
+            patch.object(r, "BRIDGE_SHA256", old),
+            patch.object(r, "_digest", return_value=new),
+            self.assertRaises(VideoError) as error,
+        ):
+            self.stage()
+        self.assertEqual(error.exception.code, "RUNTIME_BRIDGE_HASH_MISMATCH")
+        message = str(error.exception)
+        self.assertIn("expected SHA256=ece410ff, actual=c2e01708", message)
+        self.assertIn("expected pin: video/v03b2-viewer-alignment", message)
+        self.assertIn("video/v03b4-runtime-reuse", message)
+        self.assertIn("supplied DLL pin: video/v03c2-viewer-idle-index", message)
+        self.assertNotIn(str(self.root), message)
+        self.assertFalse((self.root / "runtime").exists())
+
+    def test_bridge_load_mismatch_and_unknown_prefix_collision(self):
+        directory = self.stage()
+        old = "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7"
+        new = "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c"
+        original_digest = r._digest
+
+        def digest(stream):
+            if getattr(stream, "name", None) == str(directory / r.BRIDGE_NAME):
+                return old
+            return original_digest(stream)
+
+        with (
+            patch.object(r, "BRIDGE_SHA256", new),
+            patch.object(r, "_digest", side_effect=digest),
+            self.assertRaises(VideoError) as error,
+        ):
+            r._verified_files(directory, self.archive)
+        self.assertEqual(error.exception.code, "RUNTIME_DLL_HASH_MISMATCH")
+        self.assertIn("expected SHA256=c2e01708, actual=ece410ff", str(error.exception))
+        self.assertIn("expected pin: video/v03c2-viewer-idle-index", str(error.exception))
+        self.assertIn("video/v03b4-runtime-reuse", str(error.exception))
+        unknown = old[:8] + "0" * 56
+        self.assertIn(
+            "supplied DLL pin: unrecognized candidate",
+            str(r._bridge_hash_error("RUNTIME_BRIDGE_HASH_MISMATCH", unknown)),
+        )
+
     def test_verified_inventory_and_tamper(self):
         directory = self.stage()
         self.assertEqual(len(r._verified_files(directory, self.archive)), 6)
         (directory / "avcodec-1.dll").write_bytes(b"tampered")
-        with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_HASH_MISMATCH"):
+        with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_HASH_MISMATCH") as error:
             r._verified_files(directory, self.archive)
+        self.assertIn("avcodec-1.dll: expected SHA256=", str(error.exception))
+        self.assertIn(hashlib.sha256(b"tampered").hexdigest()[:8], str(error.exception))
 
     def test_extra_missing_archive(self):
         directory = self.stage()

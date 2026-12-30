@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from pixelscope.app.main_window import MainWindow
 from pixelscope.app.path_preparation import path_preparation
 from pixelscope.app.registration_controller import install_large_folder_registration
-from pixelscope.video import Command, Completion, Outcome, Request, State
+from pixelscope.video import Command, Completion, Outcome, Request, State, VideoError
 from pixelscope.video.runtime import Runtime
 from pixelscope.video.session import Session
 
@@ -64,6 +64,28 @@ def test_rejected_main_close_preserves_video_and_existing_filters(qtbot):
     finally:
         review.confirm_close.return_value = True
         window.close()
+
+
+def test_runtime_hash_detail_is_visible(qtbot, monkeypatch):
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_videos()
+    viewer = window._video_viewer
+    assert viewer is not None
+
+    def load(_directory, _archive):
+        raise VideoError("RUNTIME_DLL_HASH_MISMATCH", "expected=c2e01708, actual=ece410ff")
+
+    viewer._loader = load
+    viewer.open_paths(("C:\\test.mp4",), 1)
+    qtbot.waitUntil(lambda: "actual=ece410ff" in viewer.status.text())
+    assert "RUNTIME_DLL_HASH_MISMATCH" in viewer.status.text()
+    assert "expected=c2e01708" in viewer.status.text()
+    assert not viewer.progress.isVisible()
+    assert viewer._playback is None
+    viewer.close()
 
 
 def test_main_close_during_runtime_preparation_never_creates_session(qtbot, monkeypatch):
