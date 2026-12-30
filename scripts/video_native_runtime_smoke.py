@@ -110,8 +110,7 @@ def run(runtime, video, seconds, additional_videos=()):
         # frame (or replays zero for a single-frame clip).
         resumed_sets = max(1, ready.expected_sets - 1)
         require(
-            final.play_sets == final.play_accepted == resumed_sets
-            and final.play_dropped == 0,
+            final.play_sets == final.play_accepted == resumed_sets and final.play_dropped == 0,
             "SMOKE_SW_SET_ACCOUNTING",
         )
         if len(videos) > 1:
