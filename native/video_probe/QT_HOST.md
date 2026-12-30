@@ -13,13 +13,25 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V03b2 / reviewed native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending): source `fccdf5723e03176cbe2c599ab624837502e0296b`, artifact
-`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, bridge SHA256
-`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`.
+Active **V03c2 / reviewed V03c1 native** candidate (Windows CI SW passed; physical
+GPU and owner Windows pending): source `285e446444034fd0554ae01c01140708aa819537`, artifact
+`d9dab2274a8f9a5d585d0a09aefc91421ee6a551`, bridge SHA256
+`c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c`.
 The exact Git artifact binary was independently hashed and matches its
-manifest. The previous V02g12 pin (5efaa066 / 91136cb5) remains qualified
-for the merged application but is not accepted by V03b2. Do not relax verification.
+manifest. V03b2 remains valid for its earlier application checkout, but is
+not accepted by V03c2. Do not relax verification.
+
+| Application branch | Native source (8) | Bridge SHA256 (8) |
+| --- | --- | --- |
+| `video/v03b4-runtime-reuse` (also V03b2/V03b3) | `fccdf572` | `ece410ff` |
+| `video/v03c2-viewer-idle-index` | `285e4464` | `c2e01708` |
+
+A bridge hash mismatch is a pin/contents mismatch, not an absolute-path error.
+V03c2 reports expected and actual SHA256 prefixes and known compatible
+application checkout hints. The hints never override full-hash verification.
+For an unrecognized hash, use the exact artifact for the imported app pin.
+Only a changed pin requires a different staged runtime; the SDK archive is
+unchanged. The diagnostic update itself does not change the V03c2 pin.
 
 From the application checkout, derive the exact artifact coordinates from its
 runtime module (requires only the existing Python environment):
@@ -27,15 +39,21 @@ runtime module (requires only the existing Python environment):
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = "$PWD/src"
-$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
+git branch --show-current
+git rev-parse --short HEAD
+& $py -c 'from pathlib import Path; from pixelscope.video import runtime as r; p=Path(r.__file__).resolve(); print(p); assert p == (Path.cwd() / "src/pixelscope/video/runtime.py").resolve()'
+if ($LASTEXITCODE -ne 0) { throw 'Python runtime import does not match this checkout' }
+$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(source=r.BRIDGE_SOURCE_COMMIT,commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $pin.commit) { throw 'Cannot read app runtime pin' }
+$pin | Format-List
 git fetch origin artifacts/native-video-phone-candidate
 if ($LASTEXITCODE -ne 0) { throw 'Artifact fetch failed' }
 $artifact = "$PWD/temp/phone-artifact-$($pin.commit.Substring(0,12))"
 if (-not (Test-Path $artifact)) { git worktree add --detach $artifact $pin.commit; if ($LASTEXITCODE -ne 0) { throw 'Artifact checkout failed' } }
 if ((git -C $artifact rev-parse HEAD).Trim() -ne $pin.commit) { throw 'Wrong artifact commit' }
 $bridge = Join-Path $artifact $pin.path
-if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha) { throw 'Wrong bridge hash' }
+$actual = (Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $pin.sha) { throw "Wrong bridge hash: expected=$($pin.sha.Substring(0,8)), actual=$($actual.Substring(0,8)); use the artifact pinned by the checkout above" }
 ```
 
 Use `$bridge` in the existing `video_native_runtime_smoke.py --bridge` staging

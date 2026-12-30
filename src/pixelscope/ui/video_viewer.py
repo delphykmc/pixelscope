@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -36,6 +37,7 @@ from pixelscope.video.session import alignment_starts
 
 _RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
 _ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
+_SEEK_PROGRESS_DELAY_S = 0.25
 _SOURCE_HINT = (
     "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
     "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
@@ -128,6 +130,7 @@ class VideoViewer(QMainWindow):
         self._window_close = False
         self._closed = False
         self._error: str | None = None
+        self._seek_progress_since: float | None = None
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -159,6 +162,11 @@ class VideoViewer(QMainWindow):
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
+        progress_policy = self.progress.sizePolicy()
+        progress_policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        progress_policy.setRetainSizeWhenHidden(True)
+        self.progress.setSizePolicy(progress_policy)
+        self.progress.setFixedHeight(self.progress.sizeHint().height())
         self.progress.hide()
         layout.addWidget(self.progress)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
@@ -180,12 +188,21 @@ class VideoViewer(QMainWindow):
         self.next_button = QPushButton("Next frame")
         self.next_button.clicked.connect(self._next)  # type: ignore[attr-defined]
         controls.addWidget(self.next_button)
-        controls.addStretch()
         self.position = QLabel("Frame —")
-        controls.addWidget(self.position)
+        self.position.setTextFormat(Qt.TextFormat.PlainText)
+        self.position.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        controls.addWidget(self.position, 1)
         layout.addLayout(controls)
         self.status = QLabel("Ready to open videos (native GPU rendering).")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.status.setFixedHeight(2 * self.status.fontMetrics().lineSpacing() + 4)
+        self.status.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
         layout.addWidget(self.status)
         self.setCentralWidget(central)
 
@@ -389,7 +406,7 @@ class VideoViewer(QMainWindow):
                     self._runtime_ms = (perf_counter() - self._runtime_started) * 1000
                 except VideoError as exc:
                     if not self._cancel_load:
-                        self._error = exc.code
+                        self._error = str(exc)
                 except Exception:
                     if not self._cancel_load:
                         self._error = "RUNTIME_PREPARATION_FAILED"
@@ -449,6 +466,43 @@ class VideoViewer(QMainWindow):
             if self._window_close:
                 self.close()
 
+    @staticmethod
+    def _set_information(label: QLabel, text: str) -> None:
+        # Keep full diagnostics available even when the fixed display area clips them.
+        if label.text() == text and label.toolTip():
+            return
+        label.setText(text)
+        label.setToolTip("<qt>" + escape(text).replace("\n", "<br>") + "</qt>")
+
+    def _refresh_progress(
+        self, *, loading: bool, seeking: bool, target: int | None, indexed: int | None
+    ) -> bool:
+        """Delay transient seeks; retain the progress row without animating when hidden."""
+        if seeking and not loading and not self._error and not self._cancel_load:
+            now = perf_counter()
+            if self._seek_progress_since is None:
+                self._seek_progress_since = now
+            slow_seek = now - self._seek_progress_since >= _SEEK_PROGRESS_DELAY_S
+        else:
+            self._seek_progress_since = None
+            slow_seek = False
+        visible = (loading or slow_seek) and not self._error and not self._cancel_load
+        if visible:
+            measured = (
+                slow_seek and target is not None and indexed is not None and indexed <= target
+            )
+            maximum = target + 1 if measured and target is not None else 0
+            fmt = "Verified %v / %m sets" if measured else ""
+            if self.progress.maximum() != maximum:
+                self.progress.setRange(0, maximum)
+            if self.progress.format() != fmt:
+                self.progress.setFormat(fmt)
+            if measured and indexed is not None and self.progress.value() != indexed:
+                self.progress.setValue(indexed)
+        if self.progress.isHidden() == visible:
+            self.progress.setVisible(visible)
+        return slow_seek
+
     def _refresh(self) -> None:
         playback = self._playback
         s = playback.snapshot if playback else None
@@ -498,9 +552,9 @@ class VideoViewer(QMainWindow):
                 if s.position is not None:
                     frames = "/".join(str(start + s.position + 1) for start in starts)
                     label += f" · source frames {frames}"
-            self.position.setText(label)
+            self._set_information(self.position, label)
         else:
-            self.position.setText("Frame —")
+            self._set_information(self.position, "Frame —")
         loading = self._future is not None or bool(
             playback
             and not playback.closing
@@ -519,20 +573,18 @@ class VideoViewer(QMainWindow):
             and playback.seek_target is not None
         )
         target = playback.seek_target if seeking and playback is not None else None
-        if target is not None and s is not None and not loading and s.indexed_sets <= target:
-            # Only show measured committed contiguous rows, not estimated decode work.
-            self.progress.setRange(0, target + 1)
-            self.progress.setValue(s.indexed_sets)
-            self.progress.setFormat("Verified %v / %m sets")
-        else:
-            self.progress.setRange(0, 0)
-            self.progress.setFormat("")
-        self.progress.setVisible((loading or seeking) and not self._error and not self._cancel_load)
+        slow_seek = self._refresh_progress(
+            loading=loading,
+            seeking=seeking,
+            target=target,
+            indexed=s.indexed_sets if s is not None else None,
+        )
         if (playback and playback.faulted) or self._fatal_runtime:
-            self.status.setText(
+            self._set_information(
+                self.status,
                 f"Video error: {self._error}. Native session faulted; polling disabled. "
                 "Save your work and restart PixelScope. "
-                "If a native surface is retained, close requires process termination."
+                "If a native surface is retained, close requires process termination.",
             )
         elif playback and playback.closing:
             elapsed = perf_counter() - (playback.closing_started or perf_counter())
@@ -542,15 +594,16 @@ class VideoViewer(QMainWindow):
                 cleanup = f"Shutdown request failed: {playback.shutdown_error}. Retry Close videos."
             elif elapsed >= 10:
                 cleanup += " Waiting for decoder/driver cleanup; do not reopen yet."
-            self.status.setText(prefix + cleanup)
+            self._set_information(self.status, prefix + cleanup)
         elif self._diagnostic_future is not None:
             diagnostic_status = (
                 "Cancelling metadata inspection…"
                 if self._cancel_load
                 else "Inspecting rejected source metadata (up to 5 s per source)…"
             )
-            self.status.setText(
-                f"Video error: {self._error}. Native session released. " + diagnostic_status
+            self._set_information(
+                self.status,
+                f"Video error: {self._error}. Native session released. " + diagnostic_status,
             )
         elif self._error:
             hint = (
@@ -563,23 +616,30 @@ class VideoViewer(QMainWindow):
                 if self._diagnostic_detail
                 else ""
             )
-            self.status.setText(f"Video error: {self._error}. {hint}{detail}".rstrip())
+            self._set_information(
+                self.status, f"Video error: {self._error}. {hint}{detail}".rstrip()
+            )
         elif self._future is not None:
             elapsed = perf_counter() - self._runtime_started
-            self.status.setText(
+            self._set_information(
+                self.status,
                 "Cancelling…"
                 if self._cancel_load
-                else f"Verifying native runtime and FFmpeg archive ({elapsed:.1f} s)…"
+                else f"Verifying native runtime and FFmpeg archive ({elapsed:.1f} s)…",
             )
         elif playback and playback.priming:
-            self.status.setText(f"Presenting first frame set ({len(self._paths)} sources)…")
-        elif playback and playback.seek_target is not None:
-            self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
+            self._set_information(
+                self.status, f"Presenting first frame set ({len(self._paths)} sources)…"
+            )
+        elif seeking:
+            if slow_seek and target is not None:
+                self._set_information(self.status, f"Seeking to frame {target + 1}…")
         elif loading:
-            self.status.setText(
+            self._set_information(
+                self.status,
                 "Opening source and checking full clip metadata…"
                 if self._seconds == 0
-                else f"Opening {len(self._paths)} streams and verifying initial frame set…"
+                else f"Opening {len(self._paths)} streams and verifying initial frame set…",
             )
         elif s is not None:
             metrics = (
@@ -599,9 +659,9 @@ class VideoViewer(QMainWindow):
                 metrics += f" · seek {playback.last_seek_ms:.0f} ms ({playback.last_seek_kind})"
             if not playing and s.play_wall_s > 0:
                 metrics += f" · measured {s.play_presented / s.play_wall_s:.3f} present fps"
-            self.status.setText(metrics)
+            self._set_information(self.status, metrics)
         else:
-            self.status.setText("Ready to open videos (native GPU rendering).")
+            self._set_information(self.status, "Ready to open videos (native GPU rendering).")
 
     def _submit(self, command: Command, ordinal: int = 0) -> None:
         if self._playback is not None and not self._window_close:

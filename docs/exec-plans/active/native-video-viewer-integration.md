@@ -875,3 +875,75 @@ ordinal identity. Do not promise the 200 ms target yet. A separate
 host-pinning PR must reference only a source-qualified immutable artifact
 after CI and independent review; V03b2 pin remains unchanged here.
 No Dynamic Alignment, HDR multi-stream, IQA/Handoff or package changes.
+
+
+### V03c2 — source-qualified idle index runtime pin / owner test
+
+V03c1 Windows native PR candidate build and push build passed actual SW
+idle-index exercises. On small 320x240 synthetic clips, warm seek was
+5.8882 ms / 13 decoded frames (single SDR), 7.8988 ms / 26 frames (dual
+distinct SDR), 31.1225 ms / 13 frames (VFR), and 31.003 ms / 21 frames
+(HEVC B-frame edit list), including native probe host polling. These are
+not 4K GPU latency figures. Deterministic partial full-clip warmup across
+the origin boundary, all seven selected native contracts, existing
+edit-list/seek stress and Qt-first static CRT lifecycle passed. Twelve
+portable contracts passed locally. Independent review found the partial
+full-clip origin replay risk and confirmed the paced prefill correction;
+no remaining blocker. Parent #300 Ruff formatting correction synced
+on native branch without changing the qualified native source.
+
+- Source: `285e446444034fd0554ae01c01140708aa819537`
+- Artifact: `d9dab2274a8f9a5d585d0a09aefc91421ee6a551`
+- DLL SHA256: `c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c`
+- Exact Git binary independently hashed; SDK pin unchanged, GPU-qualified false.
+
+Owner stage a fresh runtime using the pin-derived commands in QT_HOST.md;
+reuse the already downloaded FFmpeg SDK archive. Open phone HDR/VFR single
+and 1–4 SDR streams with positive Range. After first frame (paused),
+observe verified count growing until complete; then seek near the end and
+back to start, compare `seek ... ms (jump, indexed)` against an immediate
+unverified seek on a freshly opened clip. Also press Play immediately
+after OPEN and during partial warmup; confirm zero drops and no frontier
+stall, pause/resume/close behavior, alignment and full runtime reuse.
+For long GOP and newly opened unverified targets, latency may remain high;
+the cold metadata fast lane is still pending. No merges before owner
+Windows 4K GPU regression / full suite and final CI. No new SDK or ABI,
+Dynamic Alignment, HDR multi-stream, IQA, Handoff or packaging changes.
+
+
+#### V03c2 owner staging correction
+
+Owner confirmed V03b4 expected the V03b2 pin (source `fccdf572`, DLL
+`ece410ff`) while the staged V03c2 candidate had source `285e4464`,
+DLL `c2e01708`. V03c2 checkout staging and smoke passed; physical GPU
+and full-suite verification remain separate. This was not a path issue.
+Bridge staging and first-load hash errors now retain their stable codes
+and attach trusted expected/actual hash prefixes and known checkout hints.
+Unknown hashes are not mapped by prefix; all acceptance checks still use
+the full pinned SHA256. The Viewer preserves host runtime error detail.
+QT_HOST.md requires the actual Python import origin and checkout pin be
+checked before selecting an artifact. No new DLL, SDK or re-staging is
+required by this host-only diagnostic update.
+
+
+#### V03c2 owner Viewer layout correction
+
+Owner confirmed seek becomes fast after idle indexing. Each SEEK formerly
+showed and hid the progress widget immediately, resizing the native viewport.
+Status wrapping and variable frame/clip/alignment text could also change
+the layout during frame comparison. Reserve a fixed-height progress slot
+even while hidden and a two-line status area; ignore content-driven width
+hints for status and frame information. Keep complete text in hover tooltips
+and allow status selection. Opening and first-frame priming still show
+progress immediately. Ordinary seeks keep the settled status and hide the
+progress bar for the first 250 ms; longer seeks display real committed-index
+progress or indeterminate waiting, then hide without resizing. No redundant
+range/format/value or unchanged label updates. No native polling, seek,
+decoder, DLL, SDK, ABI, or runtime pin change.
+
+Owner-local Qt regression drives fast frame steps and slow indexed/unverified
+seeks with an injected clock, including long metrics, excluded-frame text and
+error details. It checks exact window, viewport, child surface, timeline and
+status geometry across transitions. Windows GUI verification remains
+required: after index warmup, step next/previous repeatedly, seek far, and
+check that the video and timeline do not shift. No new artifact staging.
