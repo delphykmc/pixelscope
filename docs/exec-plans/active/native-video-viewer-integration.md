@@ -652,3 +652,27 @@ frame timestamps, tests no overlap, seeks across the common index, and
 plays the shortened common range to EOF. This is not GPU qualification.
 V03b2 will bind the new API with an independently source-qualified DLL
 and provide per-source controls and actual owner GPU verification.
+
+
+### V03b2 — Viewer alignment controls / exact runtime candidate
+
+Native V03b1 source `da1968fd145c100fb64efd7f5a99a5d119f31207`, immutable artifact
+`775c99ca7ff6d0abb6a2c04d70b04fb88a740f18`, DLL SHA256
+`51c465837f4d364ab3627e6e7fffe4ec8296fd1460a6148849a8a0c9bdf24567`. Native Windows CI passed actual seed PTS and 58-set
+common overlap proof, /MT PE dependency checks, Qt-first and existing
+HDR/Full clip regressions. Exact DLL bytes independently hash-verified.
+The Python adapter binds both additive symbols, validates immutable offset
+input and checks the returned seed ordinals against the normalized mapping.
+It reads seeds once after settled OPEN, clears them at CLOSE and applies
+existing session/fault boundaries. The Viewer opt-in Manual frame alignment
+checkbox opens a dialog after selecting 2–4 sources; Source 1 fixed at zero.
+Positive offsets use later source frames. Timeline represents the common
+range, with one-based actual source frame numbers on accepted positions.
+Unaligned operation uses the original ABI symbol as before; no live
+reconfiguration during playback. Close and reopen to change offsets.
+Owner must stage this exact new DLL in a fresh runtime directory; use
+pin-derived instructions in QT_HOST.md and same FFmpeg archive.
+Test matching SDR videos with offset `[0,+3,-2]` (starts `[2,5,0]` zero
+based), end/seek/replay, shorter common range and no overlap rejection;
+repeat zero-offset 1–4 stream, single phone HDR/VFR and full suite. No
+merge until Owner Windows acceptance. No IQA/Handoff or packaging change.
