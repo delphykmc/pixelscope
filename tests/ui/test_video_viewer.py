@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PySide6.QtCore import Qt
 
 from pixelscope.app.main_window import MainWindow
 from pixelscope.app.path_preparation import path_preparation
@@ -149,6 +150,8 @@ def test_failed_open_hides_surface_until_destroy_then_reports_metadata(qtbot, mo
     inspect = Mock(return_value="Source 1: INSUFFICIENT_CLIP_DURATION")
     monkeypatch.setattr(video_viewer, "inspect_rejected_sources", inspect)
     viewer = video_viewer.VideoViewer()
+    # qtbot owns teardown for standalone viewers; production close still deletes.
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
     viewer.show()
     runtime = Mock(spec=Runtime)
@@ -196,6 +199,8 @@ def test_full_clip_default_and_multi_requires_prefix(qtbot):
     from pixelscope.ui.video_viewer import VideoViewer
 
     viewer = VideoViewer()
+    # qtbot owns teardown for standalone viewers; production close still deletes.
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
     assert viewer.prefix.value() == 0
     assert viewer.prefix.specialValueText() == "Full clip"
@@ -213,6 +218,8 @@ def test_tick_access_violation_quarantines_surface_and_stops_timer(qtbot, monkey
     monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
     monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
     viewer = VideoViewer()
+    # qtbot owns teardown for standalone viewers; production close still deletes.
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
     viewer.show()
     runtime = Mock(spec=Runtime)
@@ -253,6 +260,8 @@ def test_full_clip_reports_trimmed_count_and_slider_extent(qtbot):
     from pixelscope.video.playback import Playback
 
     viewer = VideoViewer()
+    # qtbot owns teardown for standalone viewers; production close still deletes.
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
     playback = Playback(Mock(spec=Session))
     playback.snapshot = SimpleNamespace(

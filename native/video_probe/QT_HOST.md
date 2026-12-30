@@ -5,6 +5,44 @@ PySide6 6.4.2 host loads the same native C ABI DLL with ctypes. Existing
 Pixelscope Python environments can be reused; the artifact does not contain
 Python or Qt binaries. FFmpeg remains the locked external SDK.
 
+## Active application runtime — read before staging
+
+The production Viewer accepts **only** the exact candidate pinned by its checked-out
+application source (`src/pixelscope/video/runtime.py`). The artifact branch tip
+is a build-publication channel, not an application release channel. Do not use
+its latest DLL or mix an SDK/runtime staged for another application revision.
+Native-only probe instructions below may refer to historical moving artifacts.
+
+V02g9 owner-confirmed /MT and Galaxy M2(1) full-clip candidate:
+source `518dbc6a6f3f929239c3012620bece3a4c4edfee`, artifact
+`49ee58fb649d67a7dd9e276d65b8f92866f25e40`, bridge SHA256
+`d85eb16cee67f50a807cbe308470c92e1615b2c58a21f29d51a8c7299f2e1b1c`.
+The later branch-tip candidate `4e9f73e6`/DLL `7e42f32e` is **not** accepted by
+this app pin. Do not relax the hash check. The owner has reported seek faults
+and slow full-clip OPEN; these remain unqualified pending the follow-up.
+
+From the application checkout, derive the exact artifact coordinates from its
+runtime module (requires only the existing Python environment):
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or -not $pin.commit) { throw 'Cannot read app runtime pin' }
+git fetch origin artifacts/native-video-phone-candidate
+if ($LASTEXITCODE -ne 0) { throw 'Artifact fetch failed' }
+$artifact = "$PWD/temp/phone-artifact-$($pin.commit.Substring(0,12))"
+if (-not (Test-Path $artifact)) { git worktree add --detach $artifact $pin.commit; if ($LASTEXITCODE -ne 0) { throw 'Artifact checkout failed' } }
+if ((git -C $artifact rev-parse HEAD).Trim() -ne $pin.commit) { throw 'Wrong artifact commit' }
+$bridge = Join-Path $artifact $pin.path
+if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha) { throw 'Wrong bridge hash' }
+```
+
+Use `$bridge` in the existing `video_native_runtime_smoke.py --bridge` staging
+command. Use a fresh runtime directory for a changed pin. The locked FFmpeg
+archive may be reused. These coordinates, not the newest artifact branch tip,
+are authoritative for the tested application branch.
+
 ## Normal playback versus cancellation
 
 The Qt probe performs **one** open/index, one timed playback, one close and one
