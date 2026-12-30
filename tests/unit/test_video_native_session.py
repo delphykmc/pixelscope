@@ -198,8 +198,8 @@ class SessionTests(unittest.TestCase):
         self.open()
         self.assertIsNone(self.session.snapshot().container_sets)
 
-    def test_full_clip_rejects_unsealed_or_large_shortfall(self):
-        for indexed, container in ((29, 31), (30, 33), (30, 29)):
+    def test_full_clip_rejects_invalid_count_or_large_shortfall(self):
+        for indexed, container in ((0, 31), (31, 31), (30, 33), (30, 29)):
             with self.subTest(indexed=indexed, container=container):
                 lib = Fake()
                 lib.container_count = container
@@ -210,6 +210,21 @@ class SessionTests(unittest.TestCase):
                 session.poll()
                 with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):
                     session.snapshot()
+
+    def test_full_clip_provisional_count_until_final_verified_row(self):
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.lib.complete(request.id)
+        self.lib.status.indexed_sets = 1
+        self.session.poll()
+        ready = self.session.snapshot()
+        self.assertEqual((ready.expected_sets, ready.container_sets, ready.indexed_sets), (30, 31, 1))
+        self.lib.status.indexed_sets = 29
+        self.lib.status.state = State.ENDED
+        with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):
+            self.session.snapshot()
+        self.lib.status.indexed_sets = 30
+        self.assertEqual(self.session.snapshot().indexed_sets, 30)
+        self.assertEqual(self.lib.container_queries, 1)
 
     def test_capacity_completion_order_and_shutdown(self):
         self.open()

@@ -63,12 +63,13 @@ def run(runtime, video, seconds):
         ready = session.snapshot()
         require(
             ready.state == State.READY
-            and ready.indexed_sets == (ready.expected_sets if seconds == 0 else 1)
+            and ready.indexed_sets in ((1, ready.expected_sets) if seconds == 0 else (1,))
             and ready.expected_sets is not None
             and ready.expected_sets > 0,
             "SMOKE_PROGRESSIVE_READY",
         )
         results["expected_sets"] = ready.expected_sets
+        results["ready_indexed"] = ready.indexed_sets
         if seconds == 0:
             require(ready.container_sets is not None, "SMOKE_CONTAINER_COUNT")
             results["container_sets"] = ready.container_sets
@@ -92,7 +93,9 @@ def run(runtime, video, seconds):
 
         final = wait(ended, timeout=660 if seconds == 0 else seconds + 60)
         require(
-            final.position == ready.expected_sets - 1 and final.play_presented == 0,
+            final.position == ready.expected_sets - 1
+            and final.indexed_sets == ready.expected_sets
+            and final.play_presented == 0,
             "SMOKE_SW_END",
         )
         results["sw_end_position"] = final.position

@@ -284,6 +284,11 @@ def test_full_clip_reports_trimmed_count_and_slider_extent(qtbot):
         assert viewer.timeline.maximum() == 487
         assert "Container 489, playable 488" in viewer.position.text()
         assert "1 excluded by presentation timeline" in viewer.position.text()
+        playback.snapshot.indexed_sets = 1
+        viewer._refresh()
+        assert viewer.timeline.maximum() == 487
+        assert "estimated playable 488 (EOF pending)" in viewer.position.text()
+        assert "excluded by presentation timeline" not in viewer.position.text()
     finally:
         viewer._playback = None
         viewer.close()

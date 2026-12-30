@@ -11,7 +11,7 @@ from pathlib import Path
 from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 
 
-def run(dll, video, sdk_bin, mode, seeds, iterations, fixture):
+def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
     with os.add_dll_directory(str(dll.parent)), os.add_dll_directory(str(sdk_bin)):
         lib = c.CDLL(str(dll))
         for name, args in {
@@ -108,7 +108,7 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture):
                     if rng.random() < 0.25:
                         command(2)
                         # Actual GPU owner can increase stress duration independently.
-                        time.sleep(rng.uniform(0.05, 0.20))
+                        time.sleep(rng.uniform(0.05, play_max))
                         command(3)
                         paused = wait(lambda s: s.state in (4, 5))
                         if target < count.value - 1:
@@ -144,6 +144,9 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", type=int, nargs="+", default=[17, 41, 83])
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--fixture", action="store_true")
+    parser.add_argument("--play-max-seconds", type=float, default=0.20)
     args = parser.parse_args()
+    if not 0.05 <= args.play_max_seconds <= 1.2 or not 1 <= args.iterations <= 1000:
+        parser.error("play maximum must be 0.05–1.2 s; iterations 1–1000")
     run(args.dll.resolve(), args.video.resolve(), args.sdk_bin.resolve(),
-        int(args.mode == "hw"), args.seeds, args.iterations, args.fixture)
+        int(args.mode == "hw"), args.seeds, args.iterations, args.fixture, args.play_max_seconds)
