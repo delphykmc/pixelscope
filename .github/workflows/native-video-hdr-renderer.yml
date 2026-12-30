@@ -36,7 +36,7 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test pixelscope_bridge_probe
+          cmake --build temp/hdr-engine --config Release --target probe_mp4_sample_table pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test pixelscope_bridge_probe
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
           ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing|session_state)' --output-on-failure
@@ -48,10 +48,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Idle fixture generation failed' }
             $idleClips += $file
           }
+          $tableProbe = "$PWD/temp/hdr-engine/Release/probe_mp4_sample_table.exe"
+          python native/video_probe/test_mp4_sample_table.py --probe $tableProbe -v
+          if ($LASTEXITCODE -ne 0) { throw 'MP4 metadata-only parser contracts failed' }
           python -m unittest discover -s native/video_probe -p 'test_cold_seek_sample_map.py' -v
           if ($LASTEXITCODE -ne 0) { throw 'Cold-seek packet-map contracts failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'CFR MP4 table/demux/decoder oracle failed' }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'CFR packet-map oracle failed' }
+          $interleaved = Join-Path $env:RUNNER_TEMP 'v03c4-interleaved.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=3' -f lavfi -i 'sine=frequency=400:sample_rate=48000:duration=3' -c:v libopenh264 -g 15 -c:a aac -pix_fmt yuv420p -movflags +faststart $interleaved
+          if ($LASTEXITCODE -ne 0) { throw 'Interleaved MP4 fixture failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $interleaved --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'Interleaved MP4 table/demux/decoder oracle failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0]
           if ($LASTEXITCODE -ne 0) { throw 'Full clip idle-index/seek proof failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0] $idleClips[1]
@@ -64,6 +74,8 @@ jobs:
           $idleVfr = Join-Path $env:RUNNER_TEMP 'v03c-idle-vfr.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i $idleClips[0] -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $idleVfr
           if ($LASTEXITCODE -ne 0) { throw 'Idle VFR fixture failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'VFR MP4 table/demux/decoder oracle failed' }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'VFR packet-map oracle failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $idleVfr
@@ -94,6 +106,8 @@ jobs:
           python native/video_probe/alignment_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') @aligned
           if ($LASTEXITCODE -ne 0) { throw 'Aligned seed/common prefix regression failed' }
           $fixture = "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4"
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $fixture --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list MP4 table/demux/decoder oracle failed' }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $fixture --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list packet-map oracle failed' }
           python native/video_probe/seek_stress_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --video $fixture --fixture
