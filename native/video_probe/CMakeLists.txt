@@ -79,7 +79,7 @@ endforeach()
 add_executable(probe_cold_seek_identity cold_seek_identity_main.cpp)
 target_compile_options(probe_cold_seek_identity PRIVATE /W4 /EHsc /utf-8)
 target_include_directories(probe_cold_seek_identity PRIVATE "${FFMPEG_INCLUDE}")
-target_link_libraries(probe_cold_seek_identity PRIVATE "${FFMPEG_avformat}" "${FFMPEG_avcodec}" "${FFMPEG_avutil}")
+target_link_libraries(probe_cold_seek_identity PRIVATE "${FFMPEG_avformat}" "${FFMPEG_avcodec}" "${FFMPEG_avutil}" Threads::Threads)
 
 add_executable(probe_hdr_metadata_test hdr_metadata_test.cpp)
 target_compile_definitions(probe_hdr_metadata_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
