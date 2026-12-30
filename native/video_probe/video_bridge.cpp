@@ -119,6 +119,9 @@ struct pv_session{
             if(engine.snapshot().state!=EngineState::closed)throw std::logic_error("ENGINE_ALREADY_OPEN");
             if(c.open.mode==DecodeMode::render&&!IsWindow(reinterpret_cast<HWND>(c.hwnd)))throw std::invalid_argument("BRIDGE_INVALID_HWND");
             c.open.open_cancel=&cancel_open;
+            // Only the host-rendered progressive Viewer opts into idle warmup.
+            // SW/HW throughput probes retain their exact original semantics.
+            c.open.idle_index=c.open.progressive&&c.open.mode==DecodeMode::render;
             open_checkpoint(&cancel_open);
             engine.open(c.open);
             open_checkpoint(&cancel_open);
@@ -159,11 +162,16 @@ struct pv_session{
                 if(queue.closing())break;
             }
             double delay=-1;
-            if(active(engine.snapshot().state)){
+            const auto current=engine.snapshot();
+            if(active(current.state)){
                 try{delay=engine.tick();}
                 catch(const std::exception&){delay=-1;} // engine enters Faulted
                 const auto s=engine.snapshot();
                 std::lock_guard<std::mutex> lock(mutex);publish(s);
+            }else if(current.state==EngineState::paused){
+                // Publish real committed row counts, including the final row.
+                std::lock_guard<std::mutex> lock(mutex);publish(current);
+                if(current.idle_index_pending)delay=.1;
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
