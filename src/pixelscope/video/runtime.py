@@ -13,6 +13,7 @@ import threading
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 
@@ -28,6 +29,7 @@ BRIDGE_SHA256 = "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
+_IDENTITY: _RuntimeIdentity | None = None
 _PINNED_LIBRARY: Any = None
 _LOAD_FAILED = False
 _FLAGS = 0x100 | 0x800  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32
@@ -147,13 +149,7 @@ def _sdk(archive: str | Path) -> Iterator[tuple[zipfile.ZipFile, dict[str, zipfi
         raise VideoError("SDK_READ_FAILED") from None
 
 
-def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Path]:
-    directory = _local_path(directory, directory=True)
-    with _sdk(archive) as (package, dlls):
-        expected = {BRIDGE_NAME: BRIDGE_SHA256}
-        for name, info in dlls.items():
-            with package.open(info) as stream:
-                expected[name] = _digest(stream)
+def _dll_paths(directory: Path, expected: set[str]) -> dict[str, Path]:
     paths = {}
     try:
         for item in directory.iterdir():
@@ -162,8 +158,22 @@ def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Pat
                 if key not in expected or key in paths:
                     raise VideoError("RUNTIME_DLL_INVENTORY")
                 paths[key] = _local_path(item)
-        if set(paths) != set(expected):
+        if set(paths) != expected:
             raise VideoError("RUNTIME_DLL_INVENTORY")
+    except OSError:
+        raise VideoError("RUNTIME_DLL_READ_FAILED") from None
+    return paths
+
+
+def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Path]:
+    directory = _local_path(directory, directory=True)
+    with _sdk(archive) as (package, dlls):
+        expected = {BRIDGE_NAME: BRIDGE_SHA256}
+        for name, info in dlls.items():
+            with package.open(info) as stream:
+                expected[name] = _digest(stream)
+    paths = _dll_paths(directory, set(expected))
+    try:
         for key, path in paths.items():
             with path.open("rb") as stream:
                 if _digest(stream) != expected[key]:
@@ -172,6 +182,26 @@ def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Pat
     except OSError:
         raise VideoError("RUNTIME_DLL_READ_FAILED") from None
     return paths
+
+
+@dataclass(frozen=True)
+class _RuntimeIdentity:
+    archive: Path
+    paths: tuple[tuple[str, Path], ...]
+    stamps: tuple[tuple[int, int, int, int, int], ...]
+
+
+def _runtime_identity(archive: Path, paths: dict[str, Path]) -> _RuntimeIdentity:
+    ordered = tuple(sorted(paths.items()))
+    try:
+        infos = [path.stat() for path in (archive, *(path for _, path in ordered))]
+    except OSError:
+        raise VideoError("RUNTIME_FILE_STAT_FAILED") from None
+    stamps = tuple(
+        (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        for info in infos
+    )
+    return _RuntimeIdentity(archive, ordered, stamps)
 
 
 def _loaded_modules() -> list[Path]:
@@ -242,24 +272,35 @@ def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:
     The caller must supply a trusted local directory not writable by other
     actors during verification/load/use. This is not an adversarial-directory
     sandbox. No DLL unload or alternate runtime identity within this process.
+    Hash and PE checks are done before first load. Later calls check paths,
+    inventory, file metadata and loaded modules, not DLL/ZIP contents. Metadata
+    is a change detector for the trusted immutable runtime, not authentication.
     """
-    global _RUNTIME, _PINNED_LIBRARY, _LOAD_FAILED
+    global _RUNTIME, _IDENTITY, _PINNED_LIBRARY, _LOAD_FAILED
     _check_platform()
     with _LOCK:
         if _LOAD_FAILED:
             raise VideoError("RUNTIME_RESTART_REQUIRED")
-        paths = _verified_files(runtime_dir, archive)
-        directory = paths[BRIDGE_NAME].parent
+        directory = _local_path(runtime_dir, directory=True)
+        archive_path = _local_path(archive)
         if _RUNTIME is not None:
-            if _RUNTIME.directory != directory:
+            if _IDENTITY is None:
+                raise VideoError("RUNTIME_RESTART_REQUIRED")
+            if _RUNTIME.directory != directory or _IDENTITY.archive != archive_path:
                 raise VideoError("RUNTIME_IDENTITY_CONFLICT")
+            paths = _dll_paths(directory, {name for name, _ in _IDENTITY.paths})
+            if _runtime_identity(archive_path, paths) != _IDENTITY:
+                raise VideoError("RUNTIME_FILES_CHANGED_RESTART_REQUIRED")
             _check_collisions(paths, require_bridge=True)
             return _RUNTIME
+        paths = _verified_files(directory, archive_path)
+        identity = _runtime_identity(archive_path, paths)
         _check_collisions(paths, reject_preloaded=True)
         try:
             _PINNED_LIBRARY = c.CDLL(str(paths[BRIDGE_NAME]), winmode=_FLAGS)
             _check_collisions(paths, require_bridge=True)
             _RUNTIME = Runtime(bind(_PINNED_LIBRARY), directory)
+            _IDENTITY = identity
         except (OSError, VideoError) as exc:
             _LOAD_FAILED = True
             if isinstance(exc, VideoError):
