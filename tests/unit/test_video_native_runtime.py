@@ -30,6 +30,10 @@ class RuntimeTests(unittest.TestCase):
             r,
             BRIDGE_SHA256=hashlib.sha256(pe_bytes()).hexdigest(),
             SDK_SHA256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+            SDK_DLL_SHA256={
+                f"{stem}-1.dll": hashlib.sha256(pe_bytes()).hexdigest()
+                for stem in ("avcodec", "avformat", "avutil", "swscale", "swresample")
+            },
             _RUNTIME=None,
             _IDENTITY=None,
             _PINNED_LIBRARY=None,
@@ -75,7 +79,7 @@ class RuntimeTests(unittest.TestCase):
             patch.object(r, "_digest", side_effect=digest),
             self.assertRaises(VideoError) as error,
         ):
-            r._verified_files(directory, self.archive)
+            r._verified_files(directory)
         self.assertEqual(error.exception.code, "RUNTIME_DLL_HASH_MISMATCH")
         self.assertIn("expected SHA256=c2e01708, actual=ece410ff", str(error.exception))
         self.assertIn("expected pin: video/v03c2-viewer-idle-index", str(error.exception))
@@ -88,10 +92,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_verified_inventory_and_tamper(self):
         directory = self.stage()
-        self.assertEqual(len(r._verified_files(directory, self.archive)), 6)
+        self.assertEqual(len(r._verified_files(directory)), 6)
         (directory / "avcodec-1.dll").write_bytes(b"tampered")
         with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_HASH_MISMATCH") as error:
-            r._verified_files(directory, self.archive)
+            r._verified_files(directory)
         self.assertIn("avcodec-1.dll: expected SHA256=", str(error.exception))
         self.assertIn(hashlib.sha256(b"tampered").hexdigest()[:8], str(error.exception))
 
@@ -99,14 +103,44 @@ class RuntimeTests(unittest.TestCase):
         directory = self.stage()
         (directory / "unapproved.dll").write_bytes(pe_bytes())
         with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_INVENTORY"):
-            r._verified_files(directory, self.archive)
+            r._verified_files(directory)
         (directory / "unapproved.dll").unlink()
         (directory / "avutil-1.dll").unlink()
         with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_INVENTORY"):
-            r._verified_files(directory, self.archive)
+            r._verified_files(directory)
         self.archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(VideoError, "SDK_HASH_MISMATCH"):
-            r._verified_files(directory, self.archive)
+            r.verify_sdk_manifest(self.archive)
+
+    def test_sdk_manifest_exact_dll_inventory_and_hashes(self):
+        r.verify_sdk_manifest(self.archive)
+        for pins in (
+            {**r.SDK_DLL_SHA256, "extra.dll": "0" * 64},
+            {name: digest for name, digest in r.SDK_DLL_SHA256.items() if name != "avutil-1.dll"},
+            {**r.SDK_DLL_SHA256, "avutil-1.dll": "0" * 64},
+        ):
+            with (
+                patch.object(r, "SDK_DLL_SHA256", pins),
+                self.assertRaisesRegex(VideoError, "SDK_DLL_PIN_MISMATCH"),
+            ):
+                r.verify_sdk_manifest(self.archive)
+
+    def test_first_load_never_opens_sdk_archive(self):
+        directory = self.stage()
+        load, _ = self.mock_native_load(directory)
+        # The ZIP isn't an executable dependency: an unreadable/invalid
+        # archive must not replace the independently pinned DLL verification.
+        self.archive.write_bytes(b"invalid ZIP")
+        with (
+            patch.object(r, "_sdk", side_effect=AssertionError("unexpected ZIP read")),
+            patch.object(r.zipfile, "ZipFile", side_effect=AssertionError("unexpected ZIP open")),
+            patch.object(r, "_digest", wraps=r._digest) as digest,
+        ):
+            r.load_runtime(directory, self.archive)
+            self.assertEqual(digest.call_count, len(r.SDK_DLL_SHA256) + 1)
+        load.assert_called_once()
+        with self.assertRaisesRegex(VideoError, "SDK_HASH_MISMATCH"):
+            r.verify_sdk_manifest(self.archive)
 
     def test_malicious_inventory(self):
         with zipfile.ZipFile(self.archive, "a") as package:
@@ -123,13 +157,13 @@ class RuntimeTests(unittest.TestCase):
         link = self.root / "link"
         link.symlink_to(target, target_is_directory=True)
         with self.assertRaisesRegex(VideoError, "RUNTIME_REPARSE_POINT"):
-            r._verified_files(link, self.archive)
+            r._verified_files(link)
         with self.assertRaisesRegex(VideoError, "RUNTIME_WINDOWS_REQUIRED"):
             r.load_runtime(target, self.archive)
 
     def test_module_collision(self):
         directory = self.stage()
-        files = r._verified_files(directory, self.archive)
+        files = r._verified_files(directory)
         with (
             patch.object(r, "_loaded_modules", return_value=[self.bridge]),
             self.assertRaisesRegex(VideoError, "RUNTIME_DLL_COLLISION"),

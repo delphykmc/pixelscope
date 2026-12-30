@@ -34,10 +34,21 @@ _BRIDGE_CHECKOUT_HINTS = {
         "video/v03b4-runtime-reuse (V03b2 pin)"
     ),
     "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c": (
-        "video/v03c2-viewer-idle-index (V03c2 pin)"
+        "video/v03c2-viewer-idle-index, video/v03c3-runtime-startup (V03c2 pin)"
     ),
 }
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
+# Exact DLL inventory from SDK_SHA256, verified against the locked ZIP in CI.
+# Runtime loading verifies the installed bytes directly, without opening the ZIP.
+SDK_DLL_SHA256 = {
+    "avcodec-62.dll": "4f817870cfaeaced3e34a083c50a1b4be0389202d7fb821632d47cf9b3f4d82a",
+    "avdevice-62.dll": "34bc695cfdd3106de29551c6868f1c2cdc0fa36903494506f1708251e6a3075e",
+    "avfilter-11.dll": "28e202431dc0643af97c307dc6437da13f8c08aa016fc28d1f9ec8fd0336e172",
+    "avformat-62.dll": "bcf514a394dc5ec43fe64e4f1624ba63b23e9c25967081ea2d03d95b0dc359ef",
+    "avutil-60.dll": "481620c7b5cd8e831a50762fae55699c821091e96c42226d04fee725a4aae2f5",
+    "swresample-6.dll": "3baad8ac0c8f0050cfd5742f5104603a27127397521409bf7d1742e6d02f955b",
+    "swscale-9.dll": "d217a08bcd92b3a4b7ecb02e841724460a5c94a103d957370cfe75e892ac3dc2",
+}
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
 _IDENTITY: _RuntimeIdentity | None = None
@@ -47,8 +58,7 @@ _FLAGS = 0x100 | 0x800  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32
 
 
 class _Readable(Protocol):
-    def read(self, size: int, /) -> bytes:
-        ...
+    def read(self, size: int, /) -> bytes: ...
 
 
 def _digest(stream: _Readable) -> str:
@@ -192,13 +202,29 @@ def _dll_paths(directory: Path, expected: set[str]) -> dict[str, Path]:
     return paths
 
 
-def _verified_files(directory: str | Path, archive: str | Path) -> dict[str, Path]:
-    directory = _local_path(directory, directory=True)
+def verify_sdk_manifest(archive: str | Path) -> None:
+    """CI/release check: prove the source-pinned inventory matches the locked ZIP."""
     with _sdk(archive) as (package, dlls):
-        expected = {BRIDGE_NAME: BRIDGE_SHA256}
+        actual = {}
         for name, info in dlls.items():
             with package.open(info) as stream:
-                expected[name] = _digest(stream)
+                actual[name] = _digest(stream)
+    if actual != SDK_DLL_SHA256:
+        missing = sorted(SDK_DLL_SHA256.keys() - actual.keys())
+        extra = sorted(actual.keys() - SDK_DLL_SHA256.keys())
+        changed = [
+            f"{name}: expected={SDK_DLL_SHA256[name][:8]}, actual={actual[name][:8]}"
+            for name in sorted(actual.keys() & SDK_DLL_SHA256.keys())
+            if actual[name] != SDK_DLL_SHA256[name]
+        ]
+        raise VideoError(
+            "SDK_DLL_PIN_MISMATCH", f"missing={missing}; extra={extra}; changed={changed}"
+        )
+
+
+def _verified_files(directory: str | Path) -> dict[str, Path]:
+    directory = _local_path(directory, directory=True)
+    expected = {**SDK_DLL_SHA256, BRIDGE_NAME: BRIDGE_SHA256}
     paths = _dll_paths(directory, set(expected))
     try:
         for key, path in paths.items():
@@ -305,8 +331,11 @@ def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:
     The caller must supply a trusted local directory not writable by other
     actors during verification/load/use. This is not an adversarial-directory
     sandbox. No DLL unload or alternate runtime identity within this process.
-    Hash and PE checks are done before first load. Later calls check paths,
-    inventory, file metadata and loaded modules, not DLL/ZIP contents. Metadata
+    The staged DLL inventory, full hashes and PE checks are verified before
+    first load against source pins. ZIP content is checked at staging,
+    CI manifest verification and rejection diagnostics, not here. The
+    archive path and metadata remain part of the process identity.
+    Later calls check paths, inventory, file metadata and loaded modules. Metadata
     is a change detector for the trusted immutable runtime, not authentication.
     """
     global _RUNTIME, _IDENTITY, _PINNED_LIBRARY, _LOAD_FAILED
@@ -326,7 +355,7 @@ def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:
                 raise VideoError("RUNTIME_FILES_CHANGED_RESTART_REQUIRED")
             _check_collisions(paths, require_bridge=True)
             return _RUNTIME
-        paths = _verified_files(directory, archive_path)
+        paths = _verified_files(directory)
         identity = _runtime_identity(archive_path, paths)
         _check_collisions(paths, reject_preloaded=True)
         try:
