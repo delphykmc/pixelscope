@@ -27,9 +27,12 @@ def require(condition, code):
         raise VideoError(code)
 
 
-def run(runtime, video, seconds):
+def run(runtime, video, seconds, additional_videos=()):
+    videos = (video, *additional_videos)
+    require(1 <= len(videos) <= 4, "SMOKE_SOURCE_COUNT")
+    require(seconds > 0 or len(videos) == 1, "SMOKE_MULTI_REQUIRES_PREFIX")
     session = runtime.create_session()
-    results = {}
+    results = {"stream_count": len(videos)}
 
     def command(request, allowed=(Outcome.OK,), timeout=60):
         require(request is not None, "SMOKE_BUSY")
@@ -58,7 +61,7 @@ def run(runtime, video, seconds):
             initial.state == State.CLOSED and not initial.renderer_attached, "SMOKE_INITIAL_STATUS"
         )
         results["initial_state"] = initial.state.name
-        first = session.open([video], seconds=seconds)
+        first = session.open(videos, seconds=seconds)
         command(first, timeout=660 if seconds == 0 else 60)
         ready = session.snapshot()
         require(
@@ -100,9 +103,17 @@ def run(runtime, video, seconds):
         )
         results["sw_end_position"] = final.position
         results["sw_presented"] = final.play_presented
+        results["sw_play_sets"] = final.play_sets
+        results["sw_play_accepted"] = final.play_accepted
+        results["sw_play_dropped"] = final.play_dropped
+        require(
+            final.play_sets == final.play_accepted == ready.expected_sets
+            and final.play_dropped == 0,
+            "SMOKE_SW_SET_ACCOUNTING",
+        )
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
-        second = session.open([video], seconds=seconds)
+        second = session.open(videos, seconds=seconds)
         command(second, timeout=660 if seconds == 0 else 60)
         require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
         command(session.submit(Command.CLOSE))
@@ -111,12 +122,13 @@ def run(runtime, video, seconds):
             Path(video).with_name("pixelscope-nonexistent-" + str(time.time_ns()) + ".mp4")
         )
         rejected = command(
-            session.open([missing], seconds=seconds), (Outcome.FAILED, Outcome.REJECTED)
+            session.open((*videos[:-1], missing), seconds=seconds),
+            (Outcome.FAILED, Outcome.REJECTED),
         )
         results["invalid_open_outcome"] = rejected.outcome.name
         command(session.submit(Command.CLOSE))
         # Shutdown immediately after admission: OPEN may complete or cancel.
-        pending = session.open([video], seconds=seconds)
+        pending = session.open(videos, seconds=seconds)
         require(pending is not None, "SMOKE_BUSY")
         session.request_shutdown()
         cancelled = command(pending, (Outcome.OK, Outcome.CANCELLED))
@@ -145,7 +157,10 @@ def main():
     parser.add_argument(
         "--bridge", type=Path, help="Stage pinned bridge + SDK into a new directory"
     )
-    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument(
+        "--video", type=Path, action="append", required=True,
+        help="Source path; repeat for up to four synchronized SDR videos",
+    )
     parser.add_argument("--seconds", type=int, default=1)
     parser.add_argument(
         "--qt-first", action="store_true", help="Create QApplication before DLL load"
@@ -166,7 +181,8 @@ def main():
                 runtime = executor.submit(load_runtime, args.runtime_dir, args.archive).result()
         else:
             runtime = load_runtime(args.runtime_dir, args.archive)
-        result = run(runtime, str(args.video.absolute()), args.seconds)
+        videos = tuple(str(path.absolute()) for path in args.video)
+        result = run(runtime, videos[0], args.seconds, videos[1:])
         if app is not None:
             result["qt_first"] = True
     except (VideoError, OSError, ValueError) as exc:
