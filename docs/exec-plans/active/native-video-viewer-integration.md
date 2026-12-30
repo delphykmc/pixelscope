@@ -924,3 +924,26 @@ the full pinned SHA256. The Viewer preserves host runtime error detail.
 QT_HOST.md requires the actual Python import origin and checkout pin be
 checked before selecting an artifact. No new DLL, SDK or re-staging is
 required by this host-only diagnostic update.
+
+
+#### V03c2 owner Viewer layout correction
+
+Owner confirmed seek becomes fast after idle indexing. Each SEEK formerly
+showed and hid the progress widget immediately, resizing the native viewport.
+Status wrapping and variable frame/clip/alignment text could also change
+the layout during frame comparison. Reserve a fixed-height progress slot
+even while hidden and a two-line status area; ignore content-driven width
+hints for status and frame information. Keep complete text in hover tooltips
+and allow status selection. Opening and first-frame priming still show
+progress immediately. Ordinary seeks keep the settled status and hide the
+progress bar for the first 250 ms; longer seeks display real committed-index
+progress or indeterminate waiting, then hide without resizing. No redundant
+range/format/value or unchanged label updates. No native polling, seek,
+decoder, DLL, SDK, ABI, or runtime pin change.
+
+Owner-local Qt regression drives fast frame steps and slow indexed/unverified
+seeks with an injected clock, including long metrics, excluded-frame text and
+error details. It checks exact window, viewport, child surface, timeline and
+status geometry across transitions. Windows GUI verification remains
+required: after index warmup, step next/previous repeatedly, seek far, and
+check that the video and timeline do not shift. No new artifact staging.

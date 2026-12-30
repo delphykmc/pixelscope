@@ -397,21 +397,41 @@ def test_manual_alignment_open_and_common_frame_label(qtbot, monkeypatch):
         viewer.close()
 
 
-def test_viewer_open_phases_and_measured_seek_progress(qtbot):
+def test_viewer_open_phases_and_measured_seek_progress(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from pixelscope.ui import video_viewer
     from pixelscope.ui.video_viewer import VideoViewer
     from pixelscope.video.playback import Playback
 
+    now = [10.0]
+    monkeypatch.setattr(video_viewer, "perf_counter", lambda: now[0])
     viewer = VideoViewer()
     viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
+    viewer.resize(850, 600)
     viewer.show()
     viewer._paths = ("a.mp4", "b.mp4")
     viewer._seconds = 10
     playback = Playback(Mock(spec=Session), prime_first_frame=True)
     viewer._playback = playback
+
+    def geometry():
+        viewer.centralWidget().layout().activate()
+        QApplication.processEvents()
+        return (
+            viewer.size(),
+            viewer.viewport.geometry(),
+            viewer.viewport.surface.geometry(),
+            viewer.timeline.geometry(),
+            viewer.status.geometry(),
+        )
+
     try:
+        baseline = geometry()
         viewer._refresh()
         assert viewer.progress.isVisible()
+        assert geometry() == baseline
         assert "Opening 2 streams" in viewer.status.text()
         assert not viewer.play_button.isEnabled()
         playback.snapshot = SimpleNamespace(
@@ -434,6 +454,7 @@ def test_viewer_open_phases_and_measured_seek_progress(qtbot):
         assert viewer.progress.isVisible()
         assert "Presenting first frame set" in viewer.status.text()
         assert not viewer.play_button.isEnabled()
+        assert geometry() == baseline
         playback.priming = False
         playback.seek_target = None
         playback.snapshot.state = State.PAUSED
@@ -441,17 +462,83 @@ def test_viewer_open_phases_and_measured_seek_progress(qtbot):
         viewer._refresh()
         assert viewer.play_button.isEnabled()
         assert not viewer.progress.isVisible()
+
+        assert geometry() == baseline
+        previous_status = viewer.status.text()
+        # Cached frame steps and even a short step at the index frontier must
+        # neither flash an indeterminate bar nor move the video surface.
+        for ordinal in (1, 2, 1, 2):
+            playback.seek_target = ordinal
+            playback.snapshot.state = State.SEEKING
+            viewer._refresh()
+            now[0] += 0.1
+            viewer._refresh()
+            assert not viewer.progress.isVisible()
+            assert viewer.status.text() == previous_status
+            assert geometry() == baseline
+            playback.seek_target = None
+            playback.snapshot.state = State.PAUSED
+            playback.snapshot.position = ordinal
+            playback.snapshot.indexed_sets = max(playback.snapshot.indexed_sets, ordinal + 1)
+            playback.last_seek_ms = 100
+            playback.last_seek_kind = "next, indexed"
+            viewer._refresh()
+            previous_status = viewer.status.text()
+            assert geometry() == baseline
+
+        # A genuinely slow cold seek gives measured progress in the same slot.
         playback.seek_target = 249
         playback.snapshot.state = State.SEEKING
         playback.snapshot.indexed_sets = 50
+        viewer._refresh()
+        assert not viewer.progress.isVisible()
+        now[0] += 0.3
         viewer._refresh()
         assert viewer.progress.isVisible()
         assert viewer.progress.maximum() == 250
         assert viewer.progress.value() == 50
         assert "Seeking to frame 250" in viewer.status.text()
+        assert geometry() == baseline
         playback.snapshot.indexed_sets = 250
         viewer._refresh()
         assert viewer.progress.maximum() == 0  # waiting for accepted presentation
+        assert geometry() == baseline
+
+        playback.seek_target = None
+        playback.snapshot.state = State.PAUSED
+        playback.snapshot.position = 249
+        playback.snapshot.indexed_sets = 300
+        playback.snapshot.container_sets = 301
+        playback.last_seek_ms = 500
+        playback.last_seek_kind = "jump, unverified"
+        viewer._runtime_ms = 5000
+        playback.open_ms = 1000
+        playback.first_frame_ms = 1100
+        playback.first_present_ms = 50
+        viewer._refresh()
+        assert not viewer.progress.isVisible()
+        assert "seek 500 ms" in viewer.status.text()
+        assert "seek 500 ms" in viewer.status.toolTip()
+        assert "excluded by presentation timeline" in viewer.position.toolTip()
+        assert geometry() == baseline
+
+        # A slow already-indexed seek still gives useful waiting feedback.
+        playback.seek_target = 100
+        playback.snapshot.state = State.SEEKING
+        viewer._refresh()
+        assert not viewer.progress.isVisible()
+        now[0] += 0.3
+        viewer._refresh()
+        assert viewer.progress.isVisible()
+        assert viewer.progress.maximum() == 0
+        assert geometry() == baseline
+
+        viewer._error = "RUNTIME_DLL_HASH_MISMATCH"
+        viewer._diagnostic_detail = "\n".join(["Long diagnostic detail"] * 10)
+        viewer._refresh()
+        assert not viewer.progress.isVisible()
+        assert "Long diagnostic detail" in viewer.status.toolTip()
+        assert geometry() == baseline
     finally:
         viewer._playback = None
         viewer.close()
