@@ -13,13 +13,13 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V03b2 / reviewed native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending): source `fccdf5723e03176cbe2c599ab624837502e0296b`, artifact
-`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, bridge SHA256
-`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`.
+Active **V03c2 / reviewed V03c1 native** candidate (Windows CI SW passed; physical
+GPU and owner Windows pending): source `285e446444034fd0554ae01c01140708aa819537`, artifact
+`d9dab2274a8f9a5d585d0a09aefc91421ee6a551`, bridge SHA256
+`c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c`.
 The exact Git artifact binary was independently hashed and matches its
-manifest. The previous V02g12 pin (5efaa066 / 91136cb5) remains qualified
-for the merged application but is not accepted by V03b2. Do not relax verification.
+manifest. V03b2 remains valid for its earlier application checkout, but is
+not accepted by V03c2. Do not relax verification.
 
 From the application checkout, derive the exact artifact coordinates from its
 runtime module (requires only the existing Python environment):

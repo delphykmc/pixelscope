@@ -17,7 +17,8 @@ V03b3 Owner behavior passed. V03b4 reuses the verified runtime across Viewer
 recreation in one process with path/inventory/metadata/module checks, not
 repeat hashing. V03b4 Owner behavior passed. V03c1 native candidate adds cancellable paused-only
 actual contiguous index warmup; immediate unverified jumps still use sequential
-decode. Windows native/owner and exact artifact pin are pending. Prioritize
+decode. Windows native SW build passed and V03c2 binds the independently verified
+new artifact; Windows GPU/owner validation remains pending. Prioritize
 fast exact random seek and paused alignment changes before HDR multi-stream. Multi-source Full clip,
 analysis and runtime installation remain follow-ups.
 See the [Viewer integration plan](exec-plans/active/native-video-viewer-integration.md).
