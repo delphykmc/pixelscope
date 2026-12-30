@@ -456,9 +456,7 @@ class Session:
                 and (not s.has_position or s.position < s.indexed_sets)
             )
         ):
-            raise a.VideoError(
-                "ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT"
-            )
+            raise a.VideoError("ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT")
         return Snapshot(
             self._session,
             self._epoch,
