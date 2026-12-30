@@ -12,7 +12,11 @@ from time import perf_counter
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QPaintEvent, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -28,6 +32,7 @@ from pixelscope.video import Command, State, VideoError, load_runtime
 from pixelscope.video.diagnostics import inspect_rejected_sources
 from pixelscope.video.playback import Playback
 from pixelscope.video.runtime import Runtime
+from pixelscope.video.session import alignment_starts
 
 _RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
 _ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
@@ -114,6 +119,7 @@ class VideoViewer(QMainWindow):
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
+        self._frame_offsets: tuple[int, ...] | None = None
         self._hwnd = 0
         self._fatal_runtime = False
         self._cancel_load = False
@@ -133,6 +139,9 @@ class VideoViewer(QMainWindow):
         self.prefix.setSpecialValueText("Full clip")
         self.prefix.setValue(0)
         toolbar.addWidget(self.prefix)
+        self.manual_alignment = QCheckBox("Manual frame alignment")
+        self.manual_alignment.setToolTip("Set source offsets before opening 2–4 SDR videos")
+        toolbar.addWidget(self.manual_alignment)
         self.close_button = QPushButton("Close videos")
         self.close_button.clicked.connect(self.close_videos)  # type: ignore[attr-defined]
         toolbar.addWidget(self.close_button)
@@ -196,9 +205,65 @@ class VideoViewer(QMainWindow):
             self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
         )
         if paths:
-            self.open_paths(tuple(paths), self.prefix.value())
+            offsets = None
+            if self.manual_alignment.isChecked() and len(paths) > 1 and self.prefix.value() > 0:
+                offsets = self._choose_offsets(tuple(paths))
+                if offsets is None:
+                    return
+            self.open_paths(tuple(paths), self.prefix.value(), offsets)
 
-    def open_paths(self, paths: tuple[str, ...], seconds: int) -> None:
+    def _choose_offsets(self, paths: tuple[str, ...]) -> tuple[int, ...] | None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Align video sources")
+        layout = QVBoxLayout(dialog)
+        info = QLabel(
+            "Source 1 is the reference (0). Positive means use a later frame of that source. "
+            "Maximum offset span: 300 frames. The common range may shorten."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        form = QFormLayout()
+        spins = []
+        for i, path in enumerate(paths):
+            spin = QSpinBox()
+            spin.setRange(-300, 300)
+            spin.setEnabled(i != 0)
+            label = QLabel(f"{i + 1}: {PureWindowsPath(path).name}")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            form.addRow(label, spin)
+            spins.append(spin)
+        layout.addLayout(form)
+        error = QLabel("")
+        layout.addWidget(error)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        layout.addWidget(buttons)
+        buttons.rejected.connect(dialog.reject)  # type: ignore[attr-defined]
+
+        def accept() -> None:
+            try:
+                alignment_starts(tuple(spin.value() for spin in spins), len(paths))
+            except ValueError as exc:
+                error.setText(str(exc))
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(accept)  # type: ignore[attr-defined]
+        try:
+            result = dialog.exec()
+            return (
+                tuple(spin.value() for spin in spins)
+                if result == QDialog.DialogCode.Accepted
+                else None
+            )
+        finally:
+            buttons.accepted.disconnect(accept)  # type: ignore[attr-defined]
+            dialog.deleteLater()
+
+    def open_paths(
+        self, paths: tuple[str, ...], seconds: int, frame_offsets: tuple[int, ...] | None = None
+    ) -> None:
         if (
             self._window_close
             or self._fatal_runtime
@@ -215,6 +280,15 @@ class VideoViewer(QMainWindow):
             self._error = "Full clip is single-source only; set a 1–600 s Range for 2–4 videos."
             self._refresh()
             return
+        if frame_offsets is not None:
+            try:
+                alignment_starts(frame_offsets, len(paths))
+                if seconds == 0:
+                    raise ValueError("Alignment requires a positive Range")
+            except ValueError as exc:
+                self._error = str(exc)
+                self._refresh()
+                return
         directory, archive = os.environ.get(_RUNTIME_ENV), os.environ.get(_ARCHIVE_ENV)
         if not directory or not archive:
             self._error = f"Configure {_RUNTIME_ENV} and {_ARCHIVE_ENV} before starting PixelScope."
@@ -225,6 +299,7 @@ class VideoViewer(QMainWindow):
         self._diagnostic_cancel = Event()
         self._archive = archive
         self._paths, self._seconds = paths, seconds
+        self._frame_offsets = frame_offsets
         if len(paths) == 1:
             scope = "Full clip" if seconds == 0 else f"First {seconds} s"
             self.sources.setText(
@@ -240,10 +315,15 @@ class VideoViewer(QMainWindow):
                 f"{location}: {PureWindowsPath(path).name}"
                 for location, path in zip(locations[: len(paths)], paths, strict=True)
             )
-            self.sources.setText(
-                f"First {seconds} s • Each source starts at its first frame "
-                f"(no content alignment)\n{order}"
-            )
+            if frame_offsets is None:
+                self.sources.setText(
+                    f"First {seconds} s • Each source starts at its first frame "
+                    f"(no content alignment)\n{order}"
+                )
+            else:
+                self.sources.setText(
+                    f"Manual alignment • up to {seconds} s • offsets {frame_offsets}\n{order}"
+                )
         self.sources.setToolTip("<qt>" + "<br>".join(escape(path) for path in paths) + "</qt>")
         self._cancel_load = False
         if self._runtime is None:
@@ -273,7 +353,7 @@ class VideoViewer(QMainWindow):
             self._hwnd = 0
             return
         self._playback = playback
-        playback.open(self._paths, self._seconds, self._hwnd)
+        playback.open(self._paths, self._seconds, self._hwnd, self._frame_offsets)
         if playback.closing or playback.faulted:
             self.viewport.surface.hide()
         if playback.faulted:
@@ -377,6 +457,9 @@ class VideoViewer(QMainWindow):
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
         self.prefix.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.manual_alignment.setEnabled(
+            not busy and not self._window_close and not self._fatal_runtime
+        )
         self.close_button.setEnabled(busy and not (playback and playback.faulted))
         self.play_button.setEnabled(interactive)
         self.play_button.setText("Pause" if playing else "Play")
@@ -404,6 +487,12 @@ class VideoViewer(QMainWindow):
                         f" · Container {s.container_sets}, playable {count}"
                         f" ({s.container_sets - count} excluded by presentation timeline)"
                     )
+            if self._frame_offsets is not None and s.alignment_starts:
+                starts = s.alignment_starts
+                label += f" · aligned {count} sets"
+                if s.position is not None:
+                    frames = "/".join(str(start + s.position + 1) for start in starts)
+                    label += f" · source frames {frames}"
             self.position.setText(label)
         else:
             self.position.setText("Frame —")
@@ -448,6 +537,10 @@ class VideoViewer(QMainWindow):
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
+            if self._error == "ALIGNMENT_NO_OVERLAP":
+                hint = "Offsets leave no common frames; reduce offsets or use longer clips. "
+            elif self._error == "ALIGNMENT_DURATION_UNKNOWN":
+                hint = "A source has no reliable stream duration for alignment. "
             detail = (
                 f"\nIndependent metadata check:\n{self._diagnostic_detail}"
                 if self._diagnostic_detail
