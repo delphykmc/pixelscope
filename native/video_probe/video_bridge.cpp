@@ -80,6 +80,9 @@ struct pv_session{
     BridgeMailbox<Command> queue;
     pv_status status{};
     uint64_t expected_sets=0,container_sets=0;
+    unsigned aligned_count=0;
+    std::array<uint64_t,4> aligned_start{};
+    std::array<double,4> aligned_seed_seconds{};
     std::atomic<bool> cancel_open{false};
     bool stopped=false;
     std::thread owner;
@@ -99,6 +102,7 @@ struct pv_session{
         status.has_position=s.position.has_value()?1u:0u;status.position=s.position.value_or(0);
         status.has_target=s.target.has_value()?1u:0u;status.target=s.target.value_or(0);
         status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;container_sets=s.container_sets;
+        aligned_count=s.aligned_count;aligned_start=s.aligned_start;aligned_seed_seconds=s.aligned_seed_seconds;
         status.generation=s.generation;status.accepted=s.accepted;status.play_sets=s.play_sets;status.play_accepted=s.play_accepted;
         status.play_presented=s.play_presented;status.play_dropped=s.play_dropped;status.queue_peak_sets=s.queue_peak_sets;status.play_wall_s=s.play_wall_s;
         error_text(status.error,s.error.c_str());
@@ -191,13 +195,16 @@ extern "C" pv_result PV_CALL pv_create(pv_session** out){
     if(!out)return PV_INVALID_ARGUMENT;*out=nullptr;
     try{*out=new pv_session;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
-static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive){
+static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive,
+                             const int32_t* offsets=nullptr,uint32_t count=0){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;const auto valid=validate(options);if(valid!=PV_OK)return valid;
     if(options->reserved||options->mode>PV_MODE_RENDER||options->stream_count<1||options->stream_count>PV_MAX_STREAMS||
        (options->index_seconds==0&&(!progressive||options->stream_count!=1))||options->index_seconds>600||options->cache_mib>128||options->preview>1||
        (options->mode==PV_MODE_RENDER&&!options->hwnd))return PV_INVALID_ARGUMENT;
+    if(offsets&&(!progressive||count!=options->stream_count||count<2||!options->index_seconds))return PV_INVALID_ARGUMENT;
     try{
         Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;
+        if(offsets)c.open.frame_offsets.assign(offsets,offsets+count);
         c.open.mode=options->mode==PV_MODE_SW?DecodeMode::software:options->mode==PV_MODE_HW?DecodeMode::hardware:DecodeMode::render;
         c.open.index_seconds=static_cast<int>(options->index_seconds);c.open.cache_mib=options->cache_mib;c.open.preview=options->preview!=0;
         for(uint32_t i=0;i<options->stream_count;++i){
@@ -214,6 +221,19 @@ extern "C" pv_result PV_CALL pv_submit_open(pv_session* s,const pv_open_options*
 }
 extern "C" pv_result PV_CALL pv_submit_open_progressive(pv_session* s,const pv_open_options* options,uint64_t* id){
     return submit_open(s,options,id,true);
+}
+extern "C" pv_result PV_CALL pv_submit_open_aligned(pv_session* s,const pv_open_options* options,const int32_t* offsets,uint32_t count,uint64_t* id){
+    if(!offsets){if(id)*id=0;return PV_INVALID_ARGUMENT;}
+    return submit_open(s,options,id,true,offsets,count);
+}
+extern "C" pv_result PV_CALL pv_get_alignment_seed(pv_session* s,uint32_t stream,uint64_t* ordinal,double* pts_seconds){
+    if(!s||!ordinal||!pts_seconds)return PV_INVALID_ARGUMENT;
+    try{
+        std::lock_guard<std::mutex> lock(s->mutex);
+        if(stream>=s->aligned_count||s->status.state<PV_STATE_READY||s->status.state>PV_STATE_ENDED)return PV_NOT_READY;
+        *ordinal=s->aligned_start[stream];*pts_seconds=s->aligned_seed_seconds[stream];
+        return PV_OK;
+    }catch(...){return PV_INTERNAL;}
 }
 extern "C" pv_result PV_CALL pv_get_expected_sets(pv_session* s,uint64_t* out){
     if(!s||!out)return PV_INVALID_ARGUMENT;
