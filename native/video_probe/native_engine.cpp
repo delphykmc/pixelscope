@@ -7,6 +7,7 @@
 #include "hdr_renderer.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
+#include "alignment.hpp"
 #include <d3d11_4.h>
 #include <thread>
 #include <atomic>
@@ -147,6 +148,9 @@ struct NativeEngine::Impl {
     bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
+    unsigned aligned_count=0;
+    std::array<uint64_t,4> aligned_start{};
+    std::array<double,4> aligned_seed_seconds{};
     uint64_t generation=0;
     Time issued=Clock::now(),epoch=issued,progress_at=issued;
     size_t progress_count=0;
@@ -224,6 +228,7 @@ struct NativeEngine::Impl {
         }
         collect_progress();
         dec.clear();position.clear();from_origin.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
+        aligned_count=0;aligned_start={};aligned_seed_seconds={};
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
     }
@@ -238,6 +243,11 @@ struct NativeEngine::Impl {
         full_clip=opts.index_seconds==0;
         require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
         require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
+        const bool aligned=!opts.frame_offsets.empty();
+        if(aligned){
+            require(opts.progressive&&!full_clip&&opts.frame_offsets.size()==paths.size(),"ALIGNMENT_OPEN_CONTRACT");
+            probe::alignment_starts(opts.frame_offsets);
+        }
         require(opts.cache_mib<=128,"NAV_CACHE_BUDGET");
         require(!r.interactive||render,"NAV_INTERACTIVE_REQUIRES_RENDER");
         pending=false;clock_started=false;generation=0;desired=range_end=play_start=0;
@@ -250,7 +260,7 @@ struct NativeEngine::Impl {
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
             r.inputs[i].diag.allow_vfr=full_clip;
-            dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
+            dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,aligned?0:r.requested_seconds,r.inputs[i].diag,
                 hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
                 opts.progressive&&paths.size()==1));
             rates.push_back(r.inputs[i].diag.fps);
@@ -268,6 +278,20 @@ struct NativeEngine::Impl {
             require(std::isfinite(first.duration_s)&&first.duration_s>0&&first.duration_s<=600,"FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN");
             require(count>0&&count<=18000,"FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN");
             expected=static_cast<size_t>(count);r.container_sets=expected;
+        }else if(aligned){
+            std::vector<double> durations;
+            for(const auto& decoder:dec){
+                const auto* stream=decoder->stream();
+                require(stream->duration!=AV_NOPTS_VALUE&&stream->duration>0,"ALIGNMENT_DURATION_UNKNOWN");
+                durations.push_back(stream->duration*av_q2d(stream->time_base));
+                const auto* par=stream->codecpar;
+                require(par->color_trc!=AVCOL_TRC_SMPTE2084&&par->color_trc!=AVCOL_TRC_ARIB_STD_B67,
+                        "ALIGNMENT_SDR_ONLY");
+            }
+            const auto plan=probe::alignment_plan(opts.frame_offsets,durations,first.fps,r.requested_seconds);
+            expected=plan.expected;
+            aligned_count=static_cast<unsigned>(plan.starts.size());
+            for(size_t i=0;i<plan.starts.size();++i)aligned_start[i]=plan.starts[i];
         }else expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
         const auto prediction=full_clip&&dec.front()->stream()->duration>0
@@ -275,7 +299,8 @@ struct NativeEngine::Impl {
         fast_full_clip=prediction.has_value();
         total_sets=prediction.value_or(expected);
         if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
-            full_clip?first.duration_s:opts.index_seconds,full_clip,prediction.value_or(0));
+            full_clip?first.duration_s:aligned?static_cast<double>(expected)/first.fps:opts.index_seconds,
+            full_clip,prediction.value_or(0));
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
@@ -284,7 +309,19 @@ struct NativeEngine::Impl {
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
-                auto* frame=dec[i]->next();auto& in=r.inputs[i];
+                auto& in=r.inputs[i];
+                std::optional<probe::Timeline> skipped;
+                if(aligned&&r.indexed==0){
+                    skipped.emplace(in.diag.fps);
+                    for(size_t k=0;k<aligned_start[i];++k){
+                        open_checkpoint(opts.open_cancel);
+                        auto* before=dec[i]->next();
+                        const auto pts=checked_pts(before,in.diag);
+                        validate_progressive_frame(before);
+                        skipped->accept(pts*av_q2d(dec[i]->stream()->time_base));
+                    }
+                }
+                auto* frame=dec[i]->next();
                 if(full_clip&&!fast_full_clip){
                     if(!frame){
                         if(r.indexed!=expected)require(dec[i]->stream()->duration>0,"FULL_CLIP_EDIT_DURATION_MISMATCH");
@@ -297,6 +334,10 @@ struct NativeEngine::Impl {
                 if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 const auto pts=checked_pts(frame,in.diag);
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
+                if(aligned&&r.indexed==0){
+                    skipped->accept(normalized[i]);
+                    aligned_seed_seconds[i]=normalized[i];
+                }
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
                 if(progressive){
@@ -703,6 +744,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
+    s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
     return s;
 }
