@@ -684,3 +684,95 @@ legacy and full-clip contracts unchanged. Portable quantized-PTS and gap
 regression, Windows candidate build with 1000-unit MP4 timescale, and
 independent re-review passed. Exact corrected DLL pin is recorded above;
 intermediate V03b1 candidate must not be separately released.
+
+
+### V03b3 — Viewer first-frame acceptance and responsiveness follow-up
+
+Owner confirmed V03b2 on Windows. Keep #296–#298 stacked/unmerged.
+This host-only candidate retains the exact V03b2 runtime pin and source ABI.
+For Viewer OPEN, wait for successful native completion and geometry setup,
+submit one exact SEEK(0), and enable controls only when a fresh generation
+reports PAUSED at ordinal zero. No Python pixel path or second clock.
+The initial frame is an unpaced Present (not counted as paced playback);
+normal first Play starts at the next frame, so a complete first run
+typically reports N-1 paced sets, plus the initial frame. A one-frame
+clip replays that frame. No change to standalone/probe performance gates.
+Cancel during either OPEN or first SEEK must drain admitted requests
+before destroying the HWND. A prime failure is explicit, not a gray
+interactive surface.
+
+The progress bar shows runtime verification, source/decoder and seed-index
+preparation (stream count), and first presentation; OPEN is indeterminate
+because ABI v1 has no per-source intermediate completion counter.
+During unverified SEEK show actual committed common rows versus requested
+ordinal + 1; revert to indeterminate while awaiting accepted presentation.
+No estimated percentage is presented as actual progress. Report runtime
+verification/load separately from native OPEN and initial accepted frame,
+including OPEN, in milliseconds (host-observed, includes poll overhead).
+The same Viewer reuses its runtime; a new Viewer invokes load_runtime,
+which checks archive hash, reads and hashes each archived dependency,
+hashes staged DLLs and checks PE/module identity even when the process
+already has a pinned runtime. The native decoder/driver startup and OS
+cache also contribute; measure separately before changing the loader.
+No new download/extraction occurs in ordinary OPEN. Production solution:
+independently pinned per-DLL manifest and one process-lifetime preparation
+of a trusted immutable install directory; preserve collision checks and
+fail-closed integrity, with separate packaging qualification.
+
+Qt 6.4.2 Windows warning investigation: the pinned Qt's
+[qwindowswindow.cpp](https://github.com/qt/qtbase/blob/v6.4.2/src/plugins/platforms/windows/qwindowswindow.cpp)
+unconditionally calls setDarkBorderToWindow on created HWNDs, even if
+shouldApplyDarkFrame is false. It tries DwmSetWindowAttribute attributes
+20 and 19; only if both fail does it warn. The Viewer creates native
+child HWNDs for DXGI, making this a plausible repeated window-creation
+warning, not evidence of a decode/render failure. Exact affected HWND,
+OS build and HRESULT need Windows confirmation. darkmode=0 does not
+avoid the unconditional call in this version. Do not globally silence
+Qt warnings, remove the native HWND, or upgrade pinned PySide6/PyInstaller
+without separate qualification. A native Qt fix or qualified upgrade
+remains open; keep this cosmetic issue separate from playback.
+
+Next priority: fast exact random seek before HDR multi-stream.
+The current progressive index requires a contiguous actual decoder-output
+frontier for unverified ordinals and uses exact PTS/keyframe seek (with
+bounded verification and origin fallback) for already-verified ordinals.
+This protects B-frame reorder, edit lists, VFR, actual EOF and per-source
+identity, but a distant first seek costs O(distance) decoded frames per
+source. Do not simply assume ordinal=fps*PTS. Candidate slices:
+1. Instrument indexed/unverified seek p50/p95, decoded work, GOP length,
+   storage and cancel; separate origin replay from keyframe and cache hit.
+2. Build a fast metadata-backed presentation map for eligible MP4
+   (sample timing, composition order, sync samples and edit-list mapping),
+   with explicit eligibility and per-target exact decoded-PTS/ordinal
+   validation after keyframe seek. Unsupported/ambiguous media falls back
+   to verified progressive indexing; never accept guessed PTS as ordinal.
+   Validate against actual EOF and original output ground truth.
+3. Bounded, cancellable background indexing for unsupported media and
+   optional reusable verified index keyed by source content identity and
+   timeline policy. Prioritize playback, avoid unbounded GPU/CPU use,
+   invalidate on source change. Measure 4K SDR/HDR with B-frames/VFR/edit
+   lists and distinct multi-stream clips, near and far jumps; target
+   common indexed/keyframe seeks under 200 ms p95 as an engineering goal,
+   not a guarantee for long GOP or slow storage. Preserve 4×4K30 baseline.
+
+Manual alignment current limitation: offsets are OPEN-time inputs to
+seed ordinals, overlap extent, progressive row mapping, generation and
+cache. Live mutation would invalidate accepted row identity. Next slice
+after seek: expose an Align command while paused, display existing signed
+offsets, apply a new generation/session asynchronously, invalidate old
+cache, preserve Source 1 absolute ordinal where overlap permits (clamp
+explicitly otherwise), show progress and validate the new common range
+before enabling controls; allow cancel or rollback safely. Keep old
+picture on cancellation only if underlying validated session is retained.
+A tile right-click context action (Align this source to reference) and
+per-stream stepping are future interaction work, not implemented here.
+No HDR multi-stream, IQA, Handoff or package changes.
+
+Owner check with already staged V03b2 runtime: open one SDR, phone HDR
+and 2–4 distinct SDR sources without pressing Play; check correct first
+frame/set, responsive progress and cancellation while opening/priming,
+first Play and replay, no stale surfaces; compare first and second runtime
+verification/open/first-frame timings. For distant seek, observe measured
+verified rows and report latency. Run focused playback/UI tests and full
+owner suite before merging. Actual Windows visual rendering and timings
+are not claimed by portable tests.

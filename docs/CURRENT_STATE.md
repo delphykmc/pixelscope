@@ -1,6 +1,6 @@
 # PixelScope current state
 
-### 2026-12-30 Issue #265 native Video Viewer (merged) / V03a and V03b candidates
+### 2026-12-30 Issue #265 native Video Viewer (merged) / V03a/V03b and Viewer follow-up candidates
 
 V02g12 and still-image Active ordering fix merged via #295 (`5802730f`),
 with Owner Windows full pytest and seven aggregate CI workflows PASS. Runtime
@@ -10,10 +10,12 @@ keeps the engine frozen and exposes distinct-source tile order and normalized
 first-frame alignment; actual pinned SW and Owner tests passed on #296.
 V03b native candidate adds an additive signed-frame alignment OPEN with
 bounded common overlap; Viewer candidate binds the exact new DLL and exposes
-manual OPEN-time offsets and current per-source ordinal. Native SW CI passed;
-Windows Owner GPU and integration validation are pending. Multi-source Full
-clip, HDR multi-stream, live offset changes, analysis and runtime installation
-remain follow-ups.
+manual OPEN-time offsets and current per-source ordinal. Native SW CI and V03b2 Owner behavior passed. V03b3 host-only candidate
+presents the initial frame set, shows actual/indeterminate progress and separates
+runtime/open/first-frame timings. The exact V03b2 DLL pin is unchanged.
+Windows V03b3 validation remains pending. Prioritize fast exact random seek
+and paused alignment changes before HDR multi-stream. Multi-source Full clip,
+analysis and runtime installation remain follow-ups.
 See the [Viewer integration plan](exec-plans/active/native-video-viewer-integration.md).
 
 ### 2026-12-29 Issue #265 native video engine PoC (merged)

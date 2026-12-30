@@ -75,6 +75,68 @@ class PlaybackTests(unittest.TestCase):
         self.playback.tick()
         self.assertIsNotNone(self.playback.first_present_ms)
 
+    def enable_primed_viewer(self):
+        self.playback = Playback(self.session, prime_first_frame=True)
+        self.playback.open(("C:\\a.mp4",), 60, 123)
+        seek = Request(1, 1, 2, Command.SEEK)
+        self.session.submit.return_value = seek
+        self.complete_open()
+        self.assertTrue(self.playback.priming)
+        self.assertFalse(self.playback.interactive)
+        self.session.submit.assert_not_called()
+        self.playback.tick()  # Viewer has now had a tick to fit native surface geometry.
+        return seek
+
+    def test_viewer_primes_first_frame_and_waits_for_actual_acceptance(self):
+        seek = self.enable_primed_viewer()
+        self.session.submit.assert_called_once_with(Command.SEEK, 0)
+        self.assertTrue(self.playback.priming)
+        self.assertFalse(self.playback.interactive)
+        self.playback.submit(Command.PLAY)
+        self.session.poll.return_value = (Completion(seek, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(State.SEEKING, target=0, generation=1)
+        self.playback.tick()
+        self.assertFalse(self.playback.interactive)
+        self.assertIsNone(self.playback.first_frame_ms)
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(State.PAUSED, position=0, generation=0)
+        self.playback.tick()
+        self.assertTrue(self.playback.priming)  # stale generation
+        self.session.snapshot.return_value = snapshot(State.PAUSED, position=0, generation=1)
+        self.playback.tick()
+        self.assertTrue(self.playback.interactive)
+        self.assertFalse(self.playback.priming)
+        self.assertIsNotNone(self.playback.first_frame_ms)
+        self.assertIsNone(self.playback.last_seek_ms)
+        self.session.submit.assert_called_once_with(Command.SEEK, 0)
+        play = Request(1, 1, 3, Command.PLAY)
+        self.session.submit.return_value = play
+        self.playback.submit(Command.PLAY)
+        self.session.poll.return_value = (Completion(play, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(State.PLAYING, position=1, play_presented=1)
+        self.playback.tick()
+        self.assertIsNotNone(self.playback.first_present_ms)
+
+    def test_close_during_prime_drains_and_never_presents_again(self):
+        seek = self.enable_primed_viewer()
+        self.playback.close()
+        self.assertFalse(self.playback.priming)
+        self.session.poll.return_value = (Completion(seek, Outcome.CANCELLED, None),)
+        self.session.try_destroy.return_value = True
+        self.playback.tick()
+        self.assertTrue(self.playback.destroyed)
+        self.assertIsNone(self.playback.first_frame_ms)
+        self.session.submit.assert_called_once_with(Command.SEEK, 0)
+
+    def test_failed_prime_drains_without_enabling_controls(self):
+        seek = self.enable_primed_viewer()
+        self.session.poll.return_value = (Completion(seek, Outcome.FAILED, "PRIME_FAILURE"),)
+        self.playback.tick()
+        self.assertTrue(self.playback.closing)
+        self.assertFalse(self.playback.interactive)
+        self.assertEqual(self.playback.error, "PRIME_FAILURE")
+        self.session.request_shutdown.assert_called_once()
+
     def test_seek_completion_not_position_and_play_gate(self):
         self.complete_open()
         seek = Request(1, 1, 2, Command.SEEK)
