@@ -1,4 +1,5 @@
 """Owner-local Qt lifecycle tests; no D3D11 or native DLL required."""
+
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -86,6 +87,182 @@ def test_runtime_hash_detail_is_visible(qtbot, monkeypatch):
     assert not viewer.progress.isVisible()
     assert viewer._playback is None
     viewer.close()
+
+
+@pytest.mark.parametrize("completed_before_selection", [False, True])
+def test_dialog_prefetch_reused_after_cancel(qtbot, monkeypatch, completed_before_selection):
+    from concurrent.futures import Future
+
+    from pixelscope.ui import video_viewer
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    pending = Future()
+    submit = Mock(return_value=pending)
+    monkeypatch.setattr(viewer._executor, "submit", submit)
+    runtime = Mock(spec=Runtime)
+    start = Mock()
+    monkeypatch.setattr(viewer, "_start_session", start)
+
+    def cancel_chooser(*_args):
+        submit.assert_called_once()
+        assert viewer._prefetch is pending
+        assert viewer._future is None
+        assert not viewer._timer.isActive()
+        assert not viewer.progress.isVisible()
+        runtime.create_session.assert_not_called()
+        return [], ""
+
+    monkeypatch.setattr(video_viewer.QFileDialog, "getOpenFileNames", cancel_chooser)
+    try:
+        viewer.choose_videos()
+        assert viewer.open_button.isEnabled()
+        assert not pending.cancelled()
+        assert viewer._prefetch is pending
+        if completed_before_selection:
+            pending.set_result((runtime, 321.0))
+        # An alignment dialog cancellation must preserve the same future too.
+        viewer.prefix.setValue(10)
+        viewer.manual_alignment.setChecked(True)
+        monkeypatch.setattr(
+            video_viewer.QFileDialog, "getOpenFileNames", lambda *_: (["a.mp4", "b.mp4"], "")
+        )
+        monkeypatch.setattr(viewer, "_choose_offsets", lambda _: None)
+        viewer.choose_videos()
+        assert viewer._prefetch is pending
+        assert viewer._future is None
+        start.assert_not_called()
+        viewer.manual_alignment.setChecked(False)
+        monkeypatch.setattr(
+            video_viewer.QFileDialog, "getOpenFileNames", lambda *_: (["a.mp4"], "")
+        )
+        viewer.choose_videos()
+        assert viewer._prefetch is None
+        assert viewer._future is pending
+        submit.assert_called_once()
+        if not completed_before_selection:
+            pending.set_result((runtime, 321.0))
+        viewer._tick()
+        start.assert_called_once()
+        assert viewer._runtime is runtime
+        assert viewer._runtime_ms == 321.0
+        assert viewer._runtime_wait_ms is not None
+        if completed_before_selection:
+            assert viewer._runtime_wait_ms == 0
+    finally:
+        pending.cancel()
+        viewer.close()
+
+
+def test_dialog_prefetch_close_drains_without_starting_session(qtbot, monkeypatch):
+    from concurrent.futures import Future
+
+    from pixelscope.ui import video_viewer
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    pending = Future()
+    assert pending.set_running_or_notify_cancel()
+    monkeypatch.setattr(viewer._executor, "submit", Mock(return_value=pending))
+    monkeypatch.setattr(video_viewer.QFileDialog, "getOpenFileNames", lambda *_: ([], ""))
+    runtime = Mock(spec=Runtime)
+    try:
+        viewer.choose_videos()
+        assert not viewer.close()
+        assert viewer._prefetch is None and viewer._future is pending
+        pending.set_result((runtime, 50.0))
+        viewer._tick()
+        assert not viewer.isVisible()
+        runtime.create_session.assert_not_called()
+    finally:
+        if not pending.done():
+            pending.set_result((runtime, 50.0))
+        viewer.close()
+
+
+def test_dialog_prefetch_close_inside_chooser_defers_destruction(qtbot, monkeypatch):
+    from concurrent.futures import Future
+
+    from pixelscope.ui import video_viewer
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    pending = Future()
+    assert pending.set_running_or_notify_cancel()
+    runtime = Mock(spec=Runtime)
+    monkeypatch.setattr(viewer._executor, "submit", Mock(return_value=pending))
+
+    def chooser(*_args):
+        assert not viewer.close()
+        assert viewer.isVisible()
+        assert viewer._dialog_active
+        assert viewer._prefetch is pending
+        return ["a.mp4"], ""
+
+    monkeypatch.setattr(video_viewer.QFileDialog, "getOpenFileNames", chooser)
+    try:
+        viewer.choose_videos()
+        assert not viewer._dialog_active
+        assert viewer._future is pending
+        pending.set_result((runtime, 50.0))
+        viewer._tick()
+        assert not viewer.isVisible()
+        runtime.create_session.assert_not_called()
+    finally:
+        if not pending.done():
+            pending.set_result((runtime, 50.0))
+        viewer.close()
+
+
+def test_dialog_prefetch_error_is_deferred_until_accepted_open(qtbot, monkeypatch):
+    from concurrent.futures import Future
+
+    from pixelscope.ui import video_viewer
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    pending = Future()
+    pending.set_exception(VideoError("RUNTIME_DLL_HASH_MISMATCH", "expected=abc, actual=def"))
+    submit = Mock(return_value=pending)
+    monkeypatch.setattr(viewer._executor, "submit", submit)
+    monkeypatch.setattr(video_viewer.QFileDialog, "getOpenFileNames", lambda *_: ([], ""))
+    try:
+        viewer.choose_videos()
+        assert "RUNTIME_DLL_HASH_MISMATCH" not in viewer.status.text()
+        # An environment change must not adopt the original prefetch under another path.
+        monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "D:\\other")
+        viewer.open_paths(("a.mp4",), 1)
+        assert "RUNTIME_IDENTITY_CONFLICT" in viewer.status.text()
+        assert viewer._prefetch is pending
+        monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+        viewer.open_paths(("a.mp4",), 1)
+        viewer._tick()
+        assert "RUNTIME_DLL_HASH_MISMATCH" in viewer.status.text()
+        assert "expected=abc, actual=def" in viewer.status.text()
+        assert viewer._runtime is None and viewer._runtime_key is None
+        assert viewer.open_button.isEnabled()
+        submit.assert_called_once()
+    finally:
+        viewer.close()
 
 
 def test_main_close_during_runtime_preparation_never_creates_session(qtbot, monkeypatch):

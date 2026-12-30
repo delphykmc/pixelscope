@@ -1,4 +1,5 @@
 """Independent native-rendered video window, not an image workspace."""
+
 from __future__ import annotations
 
 import os
@@ -42,6 +43,14 @@ _SOURCE_HINT = (
     "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
     "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
 )
+
+
+def _timed_runtime_load(
+    loader: Callable[[str, str], Runtime], directory: str, archive: str
+) -> tuple[Runtime, float]:
+    started = perf_counter()
+    runtime = loader(directory, archive)
+    return runtime, (perf_counter() - started) * 1000
 
 
 class _Surface(QWidget):
@@ -112,7 +121,10 @@ class VideoViewer(QMainWindow):
         self.resize(1200, 750)
         self._loader = runtime_loader
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-runtime")
-        self._future: Future[Runtime] | None = None
+        self._future: Future[tuple[Runtime, float]] | None = None
+        self._prefetch: Future[tuple[Runtime, float]] | None = None
+        self._runtime_key: tuple[str, str] | None = None
+        self._dialog_active = False
         self._diagnostic_future: Future[str] | None = None
         self._diagnostic_detail = ""
         self._diagnostic_cancel = Event()
@@ -120,6 +132,8 @@ class VideoViewer(QMainWindow):
         self._runtime: Runtime | None = None
         self._runtime_started = 0.0
         self._runtime_ms: float | None = None
+        self._runtime_wait_started = 0.0
+        self._runtime_wait_ms: float | None = None
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
@@ -211,24 +225,49 @@ class VideoViewer(QMainWindow):
         self._timer.timeout.connect(self._tick)  # type: ignore[attr-defined]
         self._refresh()
 
+    def _begin_runtime_load(self, directory: str, archive: str) -> Future[tuple[Runtime, float]]:
+        self._runtime_key = (directory, archive)
+        self._runtime_started = perf_counter()
+        # The worker captures only a plain callable and immutable paths, no QWidget.
+        return self._executor.submit(_timed_runtime_load, self._loader, directory, archive)
+
     def choose_videos(self) -> None:
         if (
             self._window_close
+            or self._dialog_active
             or self._fatal_runtime
             or self._playback is not None
             or self._future is not None
             or self._diagnostic_future is not None
         ):
             return
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
-        )
-        if paths:
-            offsets = None
-            if self.manual_alignment.isChecked() and len(paths) > 1 and self.prefix.value() > 0:
+        directory, archive = os.environ.get(_RUNTIME_ENV), os.environ.get(_ARCHIVE_ENV)
+        self._dialog_active = True
+        paths: list[str] = []
+        offsets = None
+        try:
+            if self._runtime is None and self._prefetch is None and directory and archive:
+                # Start before the chooser. No session, HWND, timer or visible busy state.
+                # Cancellation of either dialog leaves this future available for reuse.
+                self._prefetch = self._begin_runtime_load(directory, archive)
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
+            )
+            if (
+                paths
+                and not self._window_close
+                and self.manual_alignment.isChecked()
+                and len(paths) > 1
+                and self.prefix.value() > 0
+            ):
                 offsets = self._choose_offsets(tuple(paths))
                 if offsets is None:
-                    return
+                    paths = []
+        finally:
+            self._dialog_active = False
+            if self._window_close:
+                self.close()
+        if paths and not self._window_close:
             self.open_paths(tuple(paths), self.prefix.value(), offsets)
 
     def _choose_offsets(self, paths: tuple[str, ...]) -> tuple[int, ...] | None:
@@ -285,6 +324,7 @@ class VideoViewer(QMainWindow):
     ) -> None:
         if (
             self._window_close
+            or self._dialog_active
             or self._fatal_runtime
             or self._future is not None
             or self._playback is not None
@@ -311,6 +351,10 @@ class VideoViewer(QMainWindow):
         directory, archive = os.environ.get(_RUNTIME_ENV), os.environ.get(_ARCHIVE_ENV)
         if not directory or not archive:
             self._error = f"Configure {_RUNTIME_ENV} and {_ARCHIVE_ENV} before starting PixelScope."
+            self._refresh()
+            return
+        if self._runtime_key is not None and self._runtime_key != (directory, archive):
+            self._error = "RUNTIME_IDENTITY_CONFLICT: restart PixelScope to change runtime paths."
             self._refresh()
             return
         self._error = None
@@ -346,10 +390,15 @@ class VideoViewer(QMainWindow):
         self.sources.setToolTip("<qt>" + "<br>".join(escape(path) for path in paths) + "</qt>")
         self._cancel_load = False
         self._runtime_ms = None
+        self._runtime_wait_ms = 0.0
         if self._runtime is None:
-            self._runtime_started = perf_counter()
-            # No QObject captured by the work itself; results consumed by timer.
-            self._future = self._executor.submit(self._loader, directory, archive)
+            self._runtime_wait_started = perf_counter()
+            if self._prefetch is not None:
+                self._future, self._prefetch = self._prefetch, None
+            else:
+                self._future = self._begin_runtime_load(directory, archive)
+            if not self._future.done():
+                self._runtime_wait_ms = None
         else:
             self._start_session()
         if not (self._playback and self._playback.faulted) and not self._fatal_runtime:
@@ -402,14 +451,17 @@ class VideoViewer(QMainWindow):
             self._future = None
             if not future.cancelled():
                 try:
-                    self._runtime = future.result()
-                    self._runtime_ms = (perf_counter() - self._runtime_started) * 1000
+                    self._runtime, self._runtime_ms = future.result()
+                    if self._runtime_wait_ms is None:
+                        self._runtime_wait_ms = (perf_counter() - self._runtime_wait_started) * 1000
                 except VideoError as exc:
                     if not self._cancel_load:
                         self._error = str(exc)
                 except Exception:
                     if not self._cancel_load:
                         self._error = "RUNTIME_PREPARATION_FAILED"
+            if self._runtime is None:
+                self._runtime_key = None
             if not self._cancel_load and not self._window_close:
                 self._start_session()
         diagnostic = self._diagnostic_future
@@ -625,7 +677,7 @@ class VideoViewer(QMainWindow):
                 self.status,
                 "Cancelling…"
                 if self._cancel_load
-                else f"Verifying native runtime and FFmpeg archive ({elapsed:.1f} s)…",
+                else f"Verifying pinned native runtime DLLs ({elapsed:.1f} s)…",
             )
         elif playback and playback.priming:
             self._set_information(
@@ -649,6 +701,8 @@ class VideoViewer(QMainWindow):
             )
             if self._runtime_ms is not None:
                 metrics += f" · runtime verification/load {self._runtime_ms:.0f} ms"
+            if self._runtime_wait_ms is not None:
+                metrics += f" · runtime wait after selection {self._runtime_wait_ms:.0f} ms"
             if playback is not None and playback.open_ms is not None:
                 metrics += f" · open {playback.open_ms:.0f} ms"
             if playback is not None and playback.first_frame_ms is not None:
@@ -702,6 +756,14 @@ class VideoViewer(QMainWindow):
             event.ignore()
             return
         self._window_close = True
+        if self._dialog_active:
+            # Do not destroy the dialog owner inside its nested event loop.
+            event.ignore()
+            return
+        if self._prefetch is not None:
+            # Drain or cancel the unused worker using the normal close path.
+            self._future, self._prefetch = self._prefetch, None
+            self._timer.start()
         if (
             self._future is not None
             or self._playback is not None

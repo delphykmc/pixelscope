@@ -24,7 +24,7 @@ not accepted by V03c2. Do not relax verification.
 | Application branch | Native source (8) | Bridge SHA256 (8) |
 | --- | --- | --- |
 | `video/v03b4-runtime-reuse` (also V03b2/V03b3) | `fccdf572` | `ece410ff` |
-| `video/v03c2-viewer-idle-index` | `285e4464` | `c2e01708` |
+| `video/v03c2-viewer-idle-index`, `video/v03c3-runtime-startup` | `285e4464` | `c2e01708` |
 
 A bridge hash mismatch is a pin/contents mismatch, not an absolute-path error.
 V03c2 reports expected and actual SHA256 prefixes and known compatible
@@ -60,6 +60,27 @@ Use `$bridge` in the existing `video_native_runtime_smoke.py --bridge` staging
 command. Use a fresh runtime directory for a changed pin. The locked FFmpeg
 archive may be reused. These coordinates, not the newest artifact branch tip,
 are authoritative for the tested application branch.
+
+### V03c3 — first-use runtime preparation
+
+The V03c3 host keeps the V03c2 bridge pin and the same locked SDK. No
+re-staging is required. The exact seven FFmpeg DLL names and full SHA256
+values are source-pinned in runtime.py. The native runtime adapter CI
+compares that complete map against the independently SHA256-verified ZIP.
+Normal first-use loading checks each staged DLL's full hash, inventory,
+AMD64 PE and module collisions directly; it never reads ZIP contents.
+Archive path and metadata identity are still checked, and the same archive
+remains required by staging and rejected-source diagnostics. A bad ZIP
+cannot authorize another DLL; it is rejected when needed for those tasks.
+
+Open videos begins runtime-only verification/loading before the file
+chooser. Cancelling either file selection or manual alignment retains the
+same worker/result without creating a native video session. Accepted opens
+reuse that result; a different runtime path requires restarting PixelScope.
+Closing the Viewer drains any running worker before destruction. A failed
+prefetch is reported only when a valid open is accepted, not on dialog cancel.
+The status shows worker verification/load time separately from remaining
+runtime wait after selection (zero if preparation already completed).
 
 ## Normal playback versus cancellation
 

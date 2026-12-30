@@ -947,3 +947,32 @@ error details. It checks exact window, viewport, child surface, timeline and
 status geometry across transitions. Windows GUI verification remains
 required: after index warmup, step next/previous repeatedly, seek far, and
 check that the video and timeline do not shift. No new artifact staging.
+
+
+### V03c3 — runtime startup overlap and source-pinned SDK DLL hashes
+
+Owner proposed eliminating repeated first-use ZIP hash/decompression and
+overlapping runtime-only preparation with the file/alignment chooser.
+The exact SDK archive SHA256 (3e47bda1...) was independently verified and
+its seven DLL names and complete hashes extracted into runtime.py. CI
+must match the whole inventory and every hash against the same pinned
+ZIP, including the ZIP's own full SHA256. Normal load verifies every
+staged DLL's full SHA256, inventory, AMD64 PE and module paths directly.
+The ZIP is still required for staging and rejection diagnostics; the
+archive path/metadata identity checks remain, but ordinary load does not
+read ZIP contents. Staging and rejection diagnostics retain strict archive
+validation. No runtime trust is derived from mutable staging manifests.
+
+Start a single worker before showing the file chooser (or alignment
+dialog), only when configured and not already loaded/preparing. Explicit
+file or alignment cancellation retains the worker/result outside active
+OPEN, with no native session or pending timer. Adopt it only after valid
+source selection; a different runtime path is rejected. Failure is
+deferred to an accepted open. Viewer close cancels queued or drains
+running preparation safely; never create a session on cancel/close.
+Record actual worker verification/load ms and residual wait after
+selection separately. The UI geometry correction from V03c2 is preserved.
+No native, DLL/SDK pin, packaging or IQA/Handoff change. Owner checks
+first use on a fresh app process, cancel file/alignment then reopen, and
+close Viewer while preparation runs. Retain existing runtime smoke and
+physical GPU merge gates.

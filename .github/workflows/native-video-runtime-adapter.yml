@@ -8,6 +8,8 @@ on:
       - 'tests/ui/test_video_viewer.py'
       - 'src/pixelscope/ui/video_viewer.py'
       - 'scripts/video_native_runtime_smoke.py'
+      - 'native/video_probe/ffmpeg-lock.json'
+      - 'native/video_probe/prepare-ffmpeg.ps1'
       - '.github/workflows/native-video-runtime-adapter.yml'
   workflow_dispatch:
 
@@ -72,6 +74,9 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02e-sdk"
           $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
           $archive = Join-Path "$env:RUNNER_TEMP/v02e-sdk" $lock.archive
+          $env:PYTHONPATH = "$PWD/src"
+          python -c "import sys; from pixelscope.video.runtime import verify_sdk_manifest; verify_sdk_manifest(sys.argv[1])" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned SDK DLL manifest mismatch' }
           $clip = Join-Path $env:RUNNER_TEMP 'v02e-smoke-30.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
