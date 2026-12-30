@@ -125,7 +125,7 @@ def run(dll, ffprobe, videos):
                 assert abs(pts.value - timestamps[i][start]) < 0.00001
             for target in (57, 0, 20, 3, 57):
                 command(4, target)
-                wait(lambda: status().state == 4 and status().position == target)
+                wait(lambda target=target: status().state == 4 and status().position == target)
             command(2)
             wait(lambda: status().state == 5)
             final = status()
