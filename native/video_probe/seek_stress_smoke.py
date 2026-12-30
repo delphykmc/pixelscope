@@ -37,7 +37,7 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
             step = -1
             target = None
 
-            def status():
+            def status(handle=handle):
                 s = abi(Status)
                 assert lib.pv_get_status(handle, c.byref(s)) == 0
                 return s
@@ -52,7 +52,7 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
                     time.sleep(0.002)
                 raise RuntimeError("seek stress timeout")
 
-            def complete(request):
+            def complete(request, handle=handle):
                 def poll(_):
                     done = abi(Completion)
                     code = lib.pv_poll_completion(handle, c.byref(done))
@@ -65,7 +65,7 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
 
                 return wait(poll)
 
-            def command(kind, ordinal=0):
+            def command(kind, ordinal=0, handle=handle):
                 request = U64()
                 assert lib.pv_submit(handle, kind, ordinal, c.byref(request)) == 0
                 complete(request)
@@ -83,8 +83,11 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
                 count, original = U64(), U64()
                 assert lib.pv_get_expected_sets(handle, c.byref(count)) == 0
                 assert lib.pv_get_container_sets(handle, c.byref(original)) == 0
-                report.update(container=original.value, expected=count.value,
-                              ready_indexed=status().indexed_sets)
+                report.update(
+                    container=original.value,
+                    expected=count.value,
+                    ready_indexed=status().indexed_sets,
+                )
                 assert count.value > 1
                 if fixture:
                     assert (original.value, count.value, status().indexed_sets) == (96, 95, 1)
@@ -95,7 +98,9 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
                     if choice == 0:
                         target = rng.randrange(count.value)
                     elif choice == 1:
-                        target = max(0, min(count.value - 1, before.position + rng.randint(-30, 30)))
+                        target = max(
+                            0, min(count.value - 1, before.position + rng.randint(-30, 30))
+                        )
                     elif choice == 2:
                         target = count.value - 1
                     elif choice == 3:
@@ -103,8 +108,12 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
                     else:
                         target = rng.randrange(count.value)
                     command(4, target)
-                    wait(lambda s: s.state == 4 and s.has_position and s.position == target
-                         and s.accepted > before.accepted)
+                    wait(
+                        lambda s, target=target, accepted=before.accepted: s.state == 4
+                        and s.has_position
+                        and s.position == target
+                        and s.accepted > accepted
+                    )
                     if rng.random() < 0.25:
                         command(2)
                         # Actual GPU owner can increase stress duration independently.
@@ -113,18 +122,26 @@ def run(dll, video, sdk_bin, mode, seeds, iterations, fixture, play_max):
                         paused = wait(lambda s: s.state in (4, 5))
                         if target < count.value - 1:
                             assert paused.has_position and paused.position >= target, (
-                                "position rewound after play/pause", target, paused.position
+                                "position rewound after play/pause",
+                                target,
+                                paused.position,
                             )
                 command(4, count.value - 1)
-                final = wait(lambda s: s.state == 4 and s.position == count.value - 1)
+                final = wait(lambda s, last=count.value - 1: s.state == 4 and s.position == last)
                 assert final.indexed_sets == count.value
                 report.update(pass_=True, steps=iterations, final_position=final.position)
                 report["pass"] = report.pop("pass_")
             except Exception as error:
                 s = status()
-                report.update(step=step, target=target, position=s.position,
-                              indexed=s.indexed_sets, state=s.state,
-                              error=str(error), native_error=s.error.decode(errors="replace"))
+                report.update(
+                    step=step,
+                    target=target,
+                    position=s.position,
+                    indexed=s.indexed_sets,
+                    state=s.state,
+                    error=str(error),
+                    native_error=s.error.decode(errors="replace"),
+                )
                 raise
             finally:
                 print(json.dumps(report), flush=True)
@@ -148,5 +165,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not 0.05 <= args.play_max_seconds <= 1.2 or not 1 <= args.iterations <= 1000:
         parser.error("play maximum must be 0.05–1.2 s; iterations 1–1000")
-    run(args.dll.resolve(), args.video.resolve(), args.sdk_bin.resolve(),
-        int(args.mode == "hw"), args.seeds, args.iterations, args.fixture, args.play_max_seconds)
+    run(
+        args.dll.resolve(),
+        args.video.resolve(),
+        args.sdk_bin.resolve(),
+        int(args.mode == "hw"),
+        args.seeds,
+        args.iterations,
+        args.fixture,
+        args.play_max_seconds,
+    )

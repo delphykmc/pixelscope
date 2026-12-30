@@ -374,7 +374,10 @@ class VideoViewer(QMainWindow):
             label = f"Frame {position} / {count} · verified {s.indexed_sets}"
             if s.container_sets is not None:
                 if s.indexed_sets < count:
-                    label += f" · Container {s.container_sets}, estimated playable {count} (EOF pending)"
+                    label += (
+                        f" · Container {s.container_sets}, estimated playable {count}"
+                        " (EOF pending)"
+                    )
                 elif s.container_sets > count:
                     label += (
                         f" · Container {s.container_sets}, playable {count}"

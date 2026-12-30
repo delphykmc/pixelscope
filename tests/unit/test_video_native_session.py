@@ -217,7 +217,9 @@ class SessionTests(unittest.TestCase):
         self.lib.status.indexed_sets = 1
         self.session.poll()
         ready = self.session.snapshot()
-        self.assertEqual((ready.expected_sets, ready.container_sets, ready.indexed_sets), (30, 31, 1))
+        self.assertEqual(
+            (ready.expected_sets, ready.container_sets, ready.indexed_sets), (30, 31, 1)
+        )
         self.lib.status.indexed_sets = 29
         self.lib.status.state = State.ENDED
         with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):

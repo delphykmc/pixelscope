@@ -375,19 +375,24 @@ class Session:
         )
         # Full-clip bounds can be predicted from the edit-aware demux index.
         # Native publishes the last verified row only after decoder EOF.
-        if self._full_clip and expected is not None and state in (
-            a.State.READY,
-            a.State.SEEKING,
-            a.State.PLAYING,
-            a.State.PAUSED,
-            a.State.ENDED,
-        ):
-            if not (
+        if (
+            self._full_clip
+            and expected is not None
+            and state
+            in (
+                a.State.READY,
+                a.State.SEEKING,
+                a.State.PLAYING,
+                a.State.PAUSED,
+                a.State.ENDED,
+            )
+            and not (
                 1 <= s.indexed_sets <= expected
                 and (state != a.State.ENDED or s.indexed_sets == expected)
                 and (not s.has_position or s.position < s.indexed_sets)
-            ):
-                raise a.VideoError("ABI_FULL_CLIP_COUNT")
+            )
+        ):
+            raise a.VideoError("ABI_FULL_CLIP_COUNT")
         return Snapshot(
             self._session,
             self._epoch,
