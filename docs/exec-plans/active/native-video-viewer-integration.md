@@ -1282,3 +1282,25 @@ verified worker with a new generation; Present/device failures retain
 existing fault handling. SW/HW-without-HWND tests cannot qualify
 actual renderer/driver resource behavior, so render enablement remains
 explicit and unqualified.
+
+
+### V03c4g — additive provisional navigation bridge (candidate)
+
+Preserve C ABI v1 layouts, existing exports and default OPEN behavior.
+`pv_submit_open_fast_preview` explicitly opts a single progressive full
+clip into the C4f candidate path. `pv_get_status_with_preview` returns
+the verified `pv_status` and a separate optional ordinal under the same
+mutex; an inactive marker always carries ordinal zero. Close dispatch,
+shutdown and terminal destruction clear the marker. Legacy callers see
+only verified positions/counters. Python Session binds the two symbols
+as a pair, rejects explicit opt-in with an older runtime, and exposes
+`Snapshot.provisional_position` and `display_position`. A completed
+seek still requires a matching displayed ordinal, newer generation and
+PAUSED state before PLAY; native PLAY reconciles through the verified
+prefix. No Viewer default, DLL pin, artifact or packaging change.
+
+Validation: focused Python Session unittest, additive Windows SW ctypes
+smoke (separate preview and prefix, legacy status, verified play to EOF,
+close and legacy reopen), and independent bridge/session review.
+GPU/renderer qualification and real Windows owner performance remain
+outstanding; no claim of faster PLAY prefill.

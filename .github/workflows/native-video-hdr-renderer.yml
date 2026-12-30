@@ -64,6 +64,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $idleClips[0]" }
           & $previewProbe $idleClips[0]
           if ($LASTEXITCODE -ne 0) { throw "Native fast candidate preview failed: $idleClips[0]" }
+          python native/video_probe/fast_preview_bridge_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $idleClips[0] --sdk-bin "$sdk/bin"
+          if ($LASTEXITCODE -ne 0) { throw 'Fast preview bridge atomic snapshot smoke failed' }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'CFR packet-map oracle failed' }
           $interleaved = Join-Path $env:RUNNER_TEMP 'v03c4-interleaved.mp4'

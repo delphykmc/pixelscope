@@ -85,6 +85,13 @@ PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_option
  * index_seconds=0 is a bounded full clip (single source; verified decoded
  * EOF determines playable count, with bounded shortfall from container count). Positive seconds retain CFR. */
 PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Additive opt-in single-source full-clip provisional navigation.
+ * A candidate may be displayed before the contiguous index verifies it.
+ * Existing status.position remains the last verified accepted position.
+ * Call pv_get_status_with_preview for the displayed candidate atomically.
+ * Play revalidates from the candidate ordinal; fallback is normal decode.
+ * No existing ABI struct or default OPEN behavior changes. */
+PV_API pv_result PV_CALL pv_submit_open_fast_preview(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 /* Additive aligned progressive OPEN. offsets[i] is a signed frame offset
  * relative to source 0; source 0 must be zero. Copy count offsets during
  * admission, then verify the decoded seed and every common CFR row.
@@ -100,6 +107,11 @@ PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_
 PV_API pv_result PV_CALL pv_get_container_sets(pv_session* session,uint64_t* out_container_sets);
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
+/* Same atomic owner snapshot as pv_get_status, with a separate provisional
+ * position. All three outputs are required. When has_preview is zero,
+ * preview_ordinal is zero. Never treat preview_ordinal as verified. */
+PV_API pv_result PV_CALL pv_get_status_with_preview(pv_session* session,pv_status* out_status,
+    uint32_t* out_has_preview,uint64_t* out_preview_ordinal);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);
 /* Also requests cooperative cancellation of an active OPEN between safe
  * decode/index checkpoints. Blocking driver/demux calls may still finish first. */
