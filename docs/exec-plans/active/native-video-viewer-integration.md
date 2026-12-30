@@ -1337,3 +1337,40 @@ A safe verified fallback is not accepted as evidence of fast GPU presentation.
 Use only after source-qualified artifact and pin are staged together.
 No separate owner test request, artifact publish, runtime pin or main merge
 at this stage. No GPU/Qt execution claim on the Linux implementation host.
+
+### V03c4i — verified Play prefill and single integrated native candidate
+
+The provisional seek still shows only independently bounded candidate output;
+PLAY does not start speculative paced playback. In the opt-in paused lane,
+start idle verification immediately after candidate publication and stop at
+the exclusive displayed ordinal, leaving the origin decoder at its predecessor.
+The existing single decode worker can then verify the actual requested frame
+and prefill without replaying an already warmed prefix. The original idle
+delay/unbounded warmup remains for normal verified seeks and all legacy
+positive-Range paths. No extra decoder or frame cache is introduced.
+
+Foreground generation changes still cancel queue results. In the opt-in
+single-source full-clip idle lane only, a completely decoded, validated,
+non-final idle row can finish its authoritative append after preemption;
+this preserves the real decoder cursor. No logical position, accepted
+frame, cache, presentation or playback counter advances; no partial or
+unverified EOF row is committed. On failure existing cursor invalidation
+and ordinary replay remain. The prefix can still be costly if PLAY follows
+a cold long jump immediately; this change removes redundant work, not the
+requirement to verify every not-yet-decoded frame.
+
+Regression tests: portable idle exclusive frontier/foreground override,
+native SW CFR/VFR/edited HEVC warmed-preview playback through real EOF
+with exactly the remaining-frame decode work, and deterministic preemption
+after a completed idle row before append. Native CI still exercises normal
+legacy navigation and playback, unchanged ABI, existing renderer/CRT contracts.
+Owner diagnostic includes index progress immediately before PLAY. Actual
+4K/HDR GPU timings and full Qt owner suite remain mandatory.
+
+The dedicated candidate build branch `video/v03c4i-integrated-native` may
+publish its exact source-qualified binary into the existing immutable
+`phone-candidates/<source SHA>/` artifact directory after Windows candidate
+build passes. The manifest remains gpu_qualified=false. Only after verifying
+that manifest and binary hash may a final host checkout pin that exact
+artifact commit. No owner build request or merge until the final pin and
+docs agree; no supplementary artifact download for intermediate PRs.

@@ -63,7 +63,7 @@ struct NavReport {
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
-    uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0;
+    uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
     uint64_t cold_preview_attempts=0,cold_preview_accepted=0,cold_preview_fallbacks=0,cold_preview_packets=0,cold_preview_presented=0;
@@ -116,7 +116,7 @@ struct NavReport {
                  <<",\"cold_shadow_ms\":"<<shadow_ms<<",\"cold_shadow_reason\":";
         Diagnostics::string(shadow_reason,out);
         out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
-                 <<",\"idle_index_failures\":"<<idle_failures
+                 <<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
                  <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
                  <<",\"active_input_index\":"<<active_input<<",\"rejected_reasons\":[";
@@ -267,10 +267,11 @@ struct NativeEngine::Impl {
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
     std::vector<bool> from_origin;
-    std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0};
+    std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
-    std::atomic<uint64_t> held_generation{0};
+    std::atomic<uint64_t> held_generation{0},held_idle_generation{0};
+    std::atomic<bool> hold_idle_after_decode{false};
     std::atomic<size_t> idle_test_limit{0};
     std::thread worker;
     void check_owner()const{
@@ -282,7 +283,7 @@ struct NativeEngine::Impl {
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
-        r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();
+        r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
     }
@@ -355,7 +356,7 @@ struct NativeEngine::Impl {
             // A writer or replaceable source is ineligible, not a failed open.
             if(!source_lock.open(paths[0]))r.cold_preview_reason="COLD_SOURCE_LOCK_UNAVAILABLE";
         }
-        idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_test_limit.store(0);
+        idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_preempted_rows.store(0);idle_test_limit.store(0);hold_idle_after_decode.store(false);held_idle_generation.store(0);
         require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
         require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
         const bool aligned=!opts.frame_offsets.empty();
@@ -757,9 +758,22 @@ struct NativeEngine::Impl {
                     }
 
                 }
-                if(!mailbox->current(request.generation))return false;
                 const bool final=fast_full_clip&&n+1==total_sets;
+                // The idle request owns exactly one contiguous row. In the opt-in
+                // single-source full-clip lane, a complete non-final row remains
+                // authoritative even if a foreground command preempts publication.
+                // Preserve its physical decoder cursor; never publish a frame,
+                // advance a logical position, or waive actual EOF verification.
+                const bool preserve_idle=index_only&&fast_preview&&fast_full_clip&&!final;
+                if(preserve_idle&&hold_idle_after_decode.load()){
+                    held_idle_generation.store(request.generation);
+                    while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+                    hold_idle_after_decode.store(false);
+                }
+                const bool preempted=!mailbox->current(request.generation);
+                if(preempted&&!preserve_idle)return false;
                 progressive->append(n,row,final);
+                if(preempted)++idle_preempted_rows;
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
                 if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
@@ -791,8 +805,15 @@ struct NativeEngine::Impl {
         return n;
     }
     void enable_idle(){
-        if(idle_index&&progressive&&progressive->size()<total_sets&&!idle_failures.load())
-            mailbox->enable_idle(std::chrono::milliseconds(300));
+        if(idle_index&&progressive&&progressive->size()<total_sets&&!idle_failures.load()){
+            // A provisional seek leaves the origin decoder at the verified
+            // frontier. Warm immediately but park before the displayed target:
+            // PLAY can decode that real frame next rather than rewind a cursor
+            // which idle indexing has already advanced past the target.
+            if(fast_preview&&provisional_position)
+                mailbox->enable_idle(std::chrono::milliseconds(0),provisional_position);
+            else mailbox->enable_idle(std::chrono::milliseconds(300));
+        }
     }
     void worker_loop(){
         while(auto work=mailbox->take_work(idle_target())){
@@ -1052,7 +1073,8 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
-    s.idle_index_pending=i.idle_index&&s.state==EngineState::paused&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load();
+    s.idle_index_pending=i.idle_index&&s.state==EngineState::paused&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load()
+        &&(!i.fast_preview||!s.provisional_position||s.indexed_sets<*s.provisional_position);
     s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
     if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
     return s;
@@ -1070,6 +1092,12 @@ bool ProbeAccess::cancel_test_held(const NativeEngine& e){auto& i=*e.impl_;i.che
 void ProbeAccess::cancel_test_finish(NativeEngine& e){
     auto& i=*e.impl_;i.check_owner();require(i.held_generation.load()==i.generation,"NAV_CANCEL_TEST_NOT_HELD");
     e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
+}
+void ProbeAccess::arm_idle_preempt(NativeEngine& e){
+    auto& i=*e.impl_;i.check_owner();i.held_idle_generation.store(0);i.hold_idle_after_decode.store(true);
+}
+bool ProbeAccess::idle_preempt_held(const NativeEngine& e){
+    auto& i=*e.impl_;i.check_owner();return i.held_idle_generation.load()==i.generation;
 }
 void ProbeAccess::play_range(NativeEngine& e,size_t first,size_t last){auto& i=*e.impl_;i.check_owner();i.start_range(first,last,true);}
 void ProbeAccess::reset_play_metrics(NativeEngine& e){

@@ -16,6 +16,7 @@ template<class Result> class SessionQueue {
     uint64_t generation_=0;
     bool stopped_=false, active_=false, reserved_=false,failed_=false,idle_=false,paced_=false;
     std::chrono::steady_clock::time_point idle_at_{};
+    std::optional<size_t> idle_before_;
     size_t next_=0,last_=0,peak_=0;
     uint64_t full_waits_=0;
     std::deque<Result> results_;
@@ -33,10 +34,10 @@ public:
     uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();return generation_;}
     void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();}
     bool current(uint64_t g)const{std::lock_guard<std::mutex> lock(mutex_);return !stopped_&&g==generation_;}
-    void enable_idle(std::chrono::milliseconds delay){
+    void enable_idle(std::chrono::milliseconds delay,std::optional<size_t> before={}){
         std::lock_guard<std::mutex> lock(mutex_);
         if(stopped_||active_||failed_)return;
-        idle_=true;idle_at_=std::chrono::steady_clock::now()+delay;changed_.notify_all();
+        idle_=true;idle_before_=before;idle_at_=std::chrono::steady_clock::now()+delay;changed_.notify_all();
     }
     // Idle work has no reservation or result debt. A foreground start/cancel
     // changes generation and disables idle immediately, even mid-row.
@@ -51,7 +52,7 @@ public:
                 if(next_==last_)active_=false;else ++next_;
                 reserved_=true;return SessionWork{request,false};
             }
-            if(idle_&&idle_target&&!active_&&results_.empty()&&!failed_){
+            if(idle_&&idle_target&&(!idle_before_||*idle_target<*idle_before_)&&!active_&&results_.empty()&&!failed_){
                 if(std::chrono::steady_clock::now()>=idle_at_)
                     return SessionWork{NavRequest{generation_,*idle_target},true};
                 changed_.wait_until(lock,idle_at_);
