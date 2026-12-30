@@ -656,9 +656,9 @@ and provide per-source controls and actual owner GPU verification.
 
 ### V03b2 — Viewer alignment controls / exact runtime candidate
 
-Native V03b1 source `da1968fd145c100fb64efd7f5a99a5d119f31207`, immutable artifact
-`775c99ca7ff6d0abb6a2c04d70b04fb88a740f18`, DLL SHA256
-`51c465837f4d364ab3627e6e7fffe4ec8296fd1460a6148849a8a0c9bdf24567`. Native Windows CI passed actual seed PTS and 58-set
+Reviewed V03b2 native source `fccdf5723e03176cbe2c599ab624837502e0296b`, immutable artifact
+`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, DLL SHA256
+`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`. Native Windows CI passed actual seed PTS and 58-set
 common overlap proof, /MT PE dependency checks, Qt-first and existing
 HDR/Full clip regressions. Exact DLL bytes independently hash-verified.
 The Python adapter binds both additive symbols, validates immutable offset
@@ -676,3 +676,11 @@ Test matching SDR videos with offset `[0,+3,-2]` (starts `[2,5,0]` zero
 based), end/seek/replay, shorter common range and no overlap rejection;
 repeat zero-offset 1–4 stream, single phone HDR/VFR and full suite. No
 merge until Owner Windows acceptance. No IQA/Handoff or packaging change.
+
+Independent review P2: shifted 1 ms CFR timestamps may fail the legacy
+last-row duration coverage even though all rows are verified. Corrected
+in V03b2 by using count authority only in aligned positive CFR mode;
+legacy and full-clip contracts unchanged. Portable quantized-PTS and gap
+regression, Windows candidate build with 1000-unit MP4 timescale, and
+independent re-review passed. Exact corrected DLL pin is recorded above;
+intermediate V03b1 candidate must not be separately released.
