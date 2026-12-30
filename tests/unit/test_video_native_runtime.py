@@ -103,9 +103,7 @@ class RuntimeTests(unittest.TestCase):
         platform = patch.object(r, "_check_platform")
         loader = patch.object(r.c, "CDLL")
         binding = patch.object(r, "bind")
-        modules = patch.object(
-            r, "_loaded_modules", side_effect=[[], [directory / r.BRIDGE_NAME]]
-        )
+        modules = patch.object(r, "_loaded_modules", side_effect=[[], [directory / r.BRIDGE_NAME]])
         for item in (platform, loader, binding, modules):
             self.addCleanup(item.stop)
         platform.start()
