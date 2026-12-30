@@ -99,6 +99,82 @@ class Fake:
         return 0
 
 
+class PreviewFake(Fake):
+    def __init__(self):
+        super().__init__()
+        self.preview_marker = 0
+        self.preview_ordinal = 0
+        self.preview_opens = 0
+
+    def pv_submit_open_fast_preview(self, handle, options, output):
+        self.preview_opens += 1
+        return self.pv_submit_open_progressive(handle, options, output)
+
+    def pv_get_status_with_preview(self, handle, output, marker, ordinal):
+        marker._obj.value = self.preview_marker
+        ordinal._obj.value = self.preview_ordinal
+        return self.pv_get_status(handle, output)
+
+
+class FastPreviewTests(unittest.TestCase):
+    def test_legacy_opt_in_rejected_without_admission(self):
+        lib = Fake()
+        session = Session(lib)
+        with self.assertRaisesRegex(VideoError, "FAST_PREVIEW_RUNTIME_UNAVAILABLE"):
+            session.open([r"C:\a.mp4"], seconds=0, fast_preview=True)
+        self.assertFalse(lib.requests)
+        self.assertIsNotNone(session.open([r"C:\a.mp4"], seconds=0))
+
+    def test_partial_exports_reject_explicit_opt_in(self):
+        lib = PreviewFake()
+        lib.pv_get_status_with_preview = None
+        session = Session(lib)
+        with self.assertRaisesRegex(VideoError, "FAST_PREVIEW_RUNTIME_UNAVAILABLE"):
+            session.open([r"C:\a.mp4"], seconds=0, fast_preview=True)
+        self.assertEqual(lib.preview_opens, 0)
+
+    def test_provisional_position_and_play_gate(self):
+        lib = PreviewFake()
+        session = Session(lib)
+        with self.assertRaises(ValueError):
+            session.open([r"C:\a.mp4"], seconds=1, fast_preview=True)
+        req = session.open([r"C:\a.mp4"], seconds=0, fast_preview=True)
+        lib.complete(req.id)
+        session.poll()
+        self.assertEqual(lib.preview_opens, 1)
+        self.assertEqual(session.snapshot().indexed_sets, 1)
+        seek = session.submit(Command.SEEK, 20)
+        lib.complete(seek.id)
+        session.poll()
+        lib.status.state = State.PAUSED
+        lib.status.has_position = 1
+        lib.status.position = 0
+        lib.status.generation = 1
+        lib.preview_marker, lib.preview_ordinal = 1, 20
+        snap = session.snapshot()
+        self.assertEqual((snap.position, snap.display_position, snap.indexed_sets), (0, 20, 1))
+        for marker, ordinal in ((2, 20), (0, 20), (1, 30)):
+            lib.preview_marker, lib.preview_ordinal = marker, ordinal
+            with self.assertRaisesRegex(VideoError, "ABI_PROVISIONAL_POSITION"):
+                session.snapshot()
+        lib.preview_marker, lib.preview_ordinal = 1, 20
+        play = session.submit(Command.PLAY)
+        lib.complete(play.id)
+        session.poll()
+        lib.status.state = State.PLAYING
+        lib.status.position, lib.status.indexed_sets = 20, 21
+        lib.preview_marker, lib.preview_ordinal = 0, 0
+        snap = session.snapshot()
+        self.assertIsNone(snap.provisional_position)
+        self.assertEqual(snap.display_position, 20)
+        close = session.submit(Command.CLOSE)
+        lib.complete(close.id)
+        session.poll()
+        self.assertIsNone(session.snapshot().provisional_position)
+        session.open([r"C:\a.mp4"], seconds=0)
+        self.assertEqual(lib.preview_opens, 1)
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         self.lib = Fake()

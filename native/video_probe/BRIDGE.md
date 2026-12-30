@@ -111,3 +111,21 @@ overwrites a previously published source candidate; the Python host must
 separately pin the exact artifact commit and bridge SHA256 after verification.
 EOF may be unconfirmed until the last ordinal is indexed. No merge before
 owner Windows HW/Render checks and regression measurements.
+
+
+### V03c4g provisional seek opt-in (unqualified)
+
+`pv_submit_open_fast_preview(session, options, request_id)` is additive:
+single progressive full-clip OPEN only, without alignment offsets.
+All ordinary admission, lifecycle and fallback rules still apply.
+`pv_get_status_with_preview(session, status, has_preview, ordinal)`
+reports the ordinary verified v1 status and separate display ordinal
+atomically. The marker is zero or one; zero implies ordinal zero.
+The provisional frame is not counted as verified or indexed; its
+ordinal can lie beyond the contiguous decoded prefix. The existing
+`pv_get_status` never substitutes it for the verified position.
+Successful seek dispatch alone still does not imply presentation.
+PLAY at a displayed preview revalidates the prefix before verified
+playback; STOP, CLOSE and shutdown clear the preview. Consumers must
+probe both new symbols before explicit opt-in. Existing v1 callers
+need not change. SW smoke does not qualify HW/D3D11 presentation.

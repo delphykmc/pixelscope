@@ -173,6 +173,16 @@ def bind(lib: Any) -> Any:
             fn.argtypes, fn.restype = args, U32
     except AttributeError:
         raise VideoError("ABI_EXPORT_MISSING") from None
+    # Additive exports are optional until the new runtime is pinned. Bind
+    # only when both are present; legacy runtimes retain the v1 contract.
+    optional = {
+        "pv_submit_open_fast_preview": [PTR, c.POINTER(Open), c.POINTER(U64)],
+        "pv_get_status_with_preview": [PTR, c.POINTER(Status), c.POINTER(U32), c.POINTER(U64)],
+    }
+    if all(callable(getattr(lib, name, None)) for name in optional):
+        for name, args in optional.items():
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, U32
     if lib.pv_abi_version() != 1:
         raise VideoError("ABI_VERSION")
     return lib

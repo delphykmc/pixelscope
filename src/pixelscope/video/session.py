@@ -62,6 +62,12 @@ class Snapshot:
     container_sets: int | None = None
     alignment_starts: tuple[int, ...] = ()
     alignment_seed_pts: tuple[float, ...] = ()
+    provisional_position: int | None = None
+
+    @property
+    def display_position(self) -> int | None:
+        """Displayed ordinal; may be provisional, unlike position."""
+        return self.provisional_position if self.provisional_position is not None else self.position
 
 
 def _error(raw: bytes) -> str | None:
@@ -152,6 +158,7 @@ class Session:
         self._expected: int | None = None
         self._container: int | None = None
         self._full_clip = False
+        self._fast_preview = False
         self._aligned_offsets: tuple[int, ...] | None = None
         self._alignment_starts: tuple[int, ...] = ()
         self._alignment_seed_pts: tuple[float, ...] = ()
@@ -207,6 +214,7 @@ class Session:
         preview: bool = False,
         hwnd: int = 0,
         frame_offsets: tuple[int, ...] | None = None,
+        fast_preview: bool = False,
     ) -> Request | None:
         """Submit progressive OPEN. None means backpressure, not accepted."""
         self._guard()
@@ -233,9 +241,18 @@ class Session:
             and _integer(cache_mib, 0, 128)
             and _integer(hwnd, 0, 2**64 - 1)
             and isinstance(preview, bool)
+            and isinstance(fast_preview, bool)
             and (bool(hwnd) == (mode == a.Mode.RENDER))
         ):
             raise ValueError("invalid OPEN options")
+        if fast_preview:
+            if seconds != 0 or len(path_tuple) != 1 or frame_offsets is not None:
+                raise ValueError("Fast preview requires a single full clip")
+            if not all(
+                callable(getattr(self._lib, name, None))
+                for name in ("pv_submit_open_fast_preview", "pv_get_status_with_preview")
+            ):
+                raise a.VideoError("FAST_PREVIEW_RUNTIME_UNAVAILABLE")
         if frame_offsets is not None:
             frame_offsets = tuple(frame_offsets)
             if seconds == 0:
@@ -248,9 +265,12 @@ class Session:
         for index, path in enumerate(path_tuple):
             opts.paths[index] = path
         if frame_offsets is None:
-            request = self._admit(
-                a.Command.OPEN, self._epoch + 1, self._lib.pv_submit_open_progressive, c.byref(opts)
+            submit_open = (
+                self._lib.pv_submit_open_fast_preview
+                if fast_preview
+                else self._lib.pv_submit_open_progressive
             )
+            request = self._admit(a.Command.OPEN, self._epoch + 1, submit_open, c.byref(opts))
         else:
             offsets = (c.c_int32 * len(frame_offsets))(*frame_offsets)
             request = self._admit(
@@ -267,6 +287,7 @@ class Session:
             self._expected = None
             self._container = None
             self._full_clip = seconds == 0
+            self._fast_preview = fast_preview
             self._aligned_offsets = frame_offsets
             self._alignment_starts = ()
             self._alignment_seed_pts = ()
@@ -304,7 +325,7 @@ class Session:
                     self._seek_done
                     and not self._pending
                     and status.state == a.State.PAUSED
-                    and status.position == seek_ordinal
+                    and status.display_position == seek_ordinal
                     and status.generation > previous_generation
                 ):
                     raise a.VideoError("PLAY_REQUIRES_ACCEPTED_SEEK")
@@ -346,6 +367,7 @@ class Session:
                 self._opened, self._expected = False, None
                 self._container = None
                 self._full_clip = False
+                self._fast_preview = False
                 self._aligned_offsets = None
                 self._alignment_starts = ()
                 self._alignment_seed_pts = ()
@@ -365,7 +387,25 @@ class Session:
     def snapshot(self) -> Snapshot:
         self._guard()
         s = a.abi(a.Status)
-        a.check(self._call("STATUS", self._lib.pv_get_status, self._handle, c.byref(s)), "STATUS")
+        has_preview, preview_ordinal = a.U32(), a.U64()
+        if self._fast_preview:
+            a.check(
+                self._call(
+                    "STATUS_PREVIEW",
+                    self._lib.pv_get_status_with_preview,
+                    self._handle,
+                    c.byref(s),
+                    c.byref(has_preview),
+                    c.byref(preview_ordinal),
+                ),
+                "STATUS_PREVIEW",
+            )
+        else:
+            a.check(
+                self._call("STATUS", self._lib.pv_get_status, self._handle, c.byref(s)), "STATUS"
+            )
+        if has_preview.value not in (0, 1) or (not has_preview.value and preview_ordinal.value):
+            raise a.VideoError("ABI_PROVISIONAL_POSITION")
         if (s.struct_size, s.abi_version) != (288, 1):
             raise a.VideoError("ABI_STATUS_LAYOUT")
         try:
@@ -457,6 +497,13 @@ class Session:
             )
         ):
             raise a.VideoError("ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT")
+        if has_preview.value and (
+            not self._fast_preview
+            or expected is None
+            or preview_ordinal.value >= expected
+            or state not in (a.State.SEEKING, a.State.PAUSED, a.State.PLAYING, a.State.FAULTED)
+        ):
+            raise a.VideoError("ABI_PROVISIONAL_POSITION")
         return Snapshot(
             self._session,
             self._epoch,
@@ -486,6 +533,7 @@ class Session:
             self._container if expected is not None else None,
             self._alignment_starts if expected is not None else (),
             self._alignment_seed_pts if expected is not None else (),
+            preview_ordinal.value if has_preview.value else None,
         )
 
     def request_shutdown(self) -> None:
