@@ -54,13 +54,29 @@ class Playback:
             and s.renderer_attached
         )
 
-    def open(self, paths: tuple[str, ...], seconds: int, hwnd: int) -> None:
+    def open(
+        self,
+        paths: tuple[str, ...],
+        seconds: int,
+        hwnd: int,
+        frame_offsets: tuple[int, ...] | None = None,
+    ) -> None:
         self._open_started = perf_counter()
         self.open_failed = True
         try:
-            self.pending = self.session.open(
-                paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
-            )
+            if frame_offsets is None:
+                self.pending = self.session.open(
+                    paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
+                )
+            else:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    frame_offsets=frame_offsets,
+                )
             if self.pending is None:
                 self._fail("OPEN_BUSY")
         except NativeCallFault as exc:

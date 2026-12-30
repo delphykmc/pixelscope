@@ -300,7 +300,7 @@ struct NativeEngine::Impl {
         total_sets=prediction.value_or(expected);
         if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
             full_clip?first.duration_s:aligned?static_cast<double>(expected)/first.fps:opts.index_seconds,
-            full_clip,prediction.value_or(0));
+            full_clip,prediction.value_or(0),aligned);
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;

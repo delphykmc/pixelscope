@@ -652,3 +652,35 @@ frame timestamps, tests no overlap, seeks across the common index, and
 plays the shortened common range to EOF. This is not GPU qualification.
 V03b2 will bind the new API with an independently source-qualified DLL
 and provide per-source controls and actual owner GPU verification.
+
+
+### V03b2 — Viewer alignment controls / exact runtime candidate
+
+Reviewed V03b2 native source `fccdf5723e03176cbe2c599ab624837502e0296b`, immutable artifact
+`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, DLL SHA256
+`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`. Native Windows CI passed actual seed PTS and 58-set
+common overlap proof, /MT PE dependency checks, Qt-first and existing
+HDR/Full clip regressions. Exact DLL bytes independently hash-verified.
+The Python adapter binds both additive symbols, validates immutable offset
+input and checks the returned seed ordinals against the normalized mapping.
+It reads seeds once after settled OPEN, clears them at CLOSE and applies
+existing session/fault boundaries. The Viewer opt-in Manual frame alignment
+checkbox opens a dialog after selecting 2–4 sources; Source 1 fixed at zero.
+Positive offsets use later source frames. Timeline represents the common
+range, with one-based actual source frame numbers on accepted positions.
+Unaligned operation uses the original ABI symbol as before; no live
+reconfiguration during playback. Close and reopen to change offsets.
+Owner must stage this exact new DLL in a fresh runtime directory; use
+pin-derived instructions in QT_HOST.md and same FFmpeg archive.
+Test matching SDR videos with offset `[0,+3,-2]` (starts `[2,5,0]` zero
+based), end/seek/replay, shorter common range and no overlap rejection;
+repeat zero-offset 1–4 stream, single phone HDR/VFR and full suite. No
+merge until Owner Windows acceptance. No IQA/Handoff or packaging change.
+
+Independent review P2: shifted 1 ms CFR timestamps may fail the legacy
+last-row duration coverage even though all rows are verified. Corrected
+in V03b2 by using count authority only in aligned positive CFR mode;
+legacy and full-clip contracts unchanged. Portable quantized-PTS and gap
+regression, Windows candidate build with 1000-unit MP4 timescale, and
+independent re-review passed. Exact corrected DLL pin is recorded above;
+intermediate V03b1 candidate must not be separately released.

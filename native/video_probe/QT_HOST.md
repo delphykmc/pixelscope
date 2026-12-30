@@ -13,15 +13,13 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V02g12 / V02g11 native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending):
-source `5efaa066ffeb0ed9dcc438a021857c368e8c6b28`, artifact
-`91136cb5e8a8728c7e61c3120f720d8c76a3d4bb`, bridge SHA256
-`37cfefb32ae9926f51ff7a67922d45b063d868451e1eccbb26bae5bbf4f24908`.
-The binary is independently hashed from the exact Git artifact and matches its
-manifest. The prior V02g9 pin d85eb16c is owner-confirmed for /MT and M2(1)
-full-clip EOF only; neither it nor branch-tip 7e42f32e is accepted by this new
-application pin. Do not relax verification.
+Active **V03b2 / reviewed native** candidate (Windows CI SW passed; physical
+GPU and owner Windows pending): source `fccdf5723e03176cbe2c599ab624837502e0296b`, artifact
+`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, bridge SHA256
+`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`.
+The exact Git artifact binary was independently hashed and matches its
+manifest. The previous V02g12 pin (5efaa066 / 91136cb5) remains qualified
+for the merged application but is not accepted by V03b2. Do not relax verification.
 
 From the application checkout, derive the exact artifact coordinates from its
 runtime module (requires only the existing Python environment):

@@ -27,7 +27,7 @@ def require(condition, code):
         raise VideoError(code)
 
 
-def run(runtime, video, seconds, additional_videos=()):
+def run(runtime, video, seconds, additional_videos=(), frame_offsets=None):
     videos = (video, *additional_videos)
     require(1 <= len(videos) <= 4, "SMOKE_SOURCE_COUNT")
     require(seconds > 0 or len(videos) == 1, "SMOKE_MULTI_REQUIRES_PREFIX")
@@ -61,7 +61,7 @@ def run(runtime, video, seconds, additional_videos=()):
             initial.state == State.CLOSED and not initial.renderer_attached, "SMOKE_INITIAL_STATUS"
         )
         results["initial_state"] = initial.state.name
-        first = session.open(videos, seconds=seconds)
+        first = session.open(videos, seconds=seconds, frame_offsets=frame_offsets)
         command(first, timeout=660 if seconds == 0 else 60)
         ready = session.snapshot()
         require(
@@ -73,6 +73,9 @@ def run(runtime, video, seconds, additional_videos=()):
         )
         results["expected_sets"] = ready.expected_sets
         results["ready_indexed"] = ready.indexed_sets
+        if frame_offsets is not None:
+            results["alignment_starts"] = ready.alignment_starts
+            results["alignment_seed_pts"] = ready.alignment_seed_pts
         if seconds == 0:
             require(ready.container_sets is not None, "SMOKE_CONTAINER_COUNT")
             results["container_sets"] = ready.container_sets
@@ -129,7 +132,7 @@ def run(runtime, video, seconds, additional_videos=()):
             )
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
-        second = session.open(videos, seconds=seconds)
+        second = session.open(videos, seconds=seconds, frame_offsets=frame_offsets)
         command(second, timeout=660 if seconds == 0 else 60)
         require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
         command(session.submit(Command.CLOSE))
@@ -138,13 +141,13 @@ def run(runtime, video, seconds, additional_videos=()):
             Path(video).with_name("pixelscope-nonexistent-" + str(time.time_ns()) + ".mp4")
         )
         rejected = command(
-            session.open((*videos[:-1], missing), seconds=seconds),
+            session.open((*videos[:-1], missing), seconds=seconds, frame_offsets=frame_offsets),
             (Outcome.FAILED, Outcome.REJECTED),
         )
         results["invalid_open_outcome"] = rejected.outcome.name
         command(session.submit(Command.CLOSE))
         # Shutdown immediately after admission: OPEN may complete or cancel.
-        pending = session.open(videos, seconds=seconds)
+        pending = session.open(videos, seconds=seconds, frame_offsets=frame_offsets)
         require(pending is not None, "SMOKE_BUSY")
         session.request_shutdown()
         cancelled = command(pending, (Outcome.OK, Outcome.CANCELLED))
@@ -182,6 +185,9 @@ def main():
     )
     parser.add_argument("--seconds", type=int, default=1)
     parser.add_argument(
+        "--offset", type=int, action="append", help="One signed frame offset per source"
+    )
+    parser.add_argument(
         "--qt-first", action="store_true", help="Create QApplication before DLL load"
     )
     args = parser.parse_args()
@@ -201,7 +207,8 @@ def main():
         else:
             runtime = load_runtime(args.runtime_dir, args.archive)
         videos = tuple(str(path.absolute()) for path in args.video)
-        result = run(runtime, videos[0], args.seconds, videos[1:])
+        offsets = None if args.offset is None else tuple(args.offset)
+        result = run(runtime, videos[0], args.seconds, videos[1:], offsets)
         if app is not None:
             result["qt_first"] = True
     except (VideoError, OSError, ValueError) as exc:

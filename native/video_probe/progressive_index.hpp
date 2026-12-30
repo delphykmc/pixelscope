@@ -18,14 +18,14 @@ class ProgressiveIndex {
     mutable std::mutex mutex_;
     const size_t count_,total_,predicted_;
     const double duration_,nominal_period_;
-    const bool full_clip_;
+    const bool full_clip_,aligned_count_;
     NStreamTimeline timeline_;
     bool sealed_=false;
     std::vector<IndexedRow> rows_;
 public:
-    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0)
-        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),timeline_(rates,full_clip){
-        if(!total||total>18000||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
+    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0,bool aligned_count=false)
+        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),aligned_count_(aligned_count),timeline_(rates,full_clip){
+        if(!total||total>18000||(aligned_count&&(full_clip||count_<2))||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
         rows_.reserve(total);
     }
     size_t size()const{std::lock_guard<std::mutex> lock(mutex_);return rows_.size();}
@@ -45,7 +45,10 @@ public:
         if(final!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
         if(full_clip_){
             if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
-        }else if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
+                    // Aligned positive ranges are counted in verified CFR rows. A
+            // shifted millisecond PTS origin can round the final extent shorter
+            // than the old prefix coverage tolerance without losing any row.
+        }else if(!aligned_count_&&ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
         if(final){
             const auto first=rows_.empty()?row[0].seconds:rows_.front()[0].seconds;
             committed[0].duration_seconds=validated_tail(ordinal+1,row[0].seconds-first,row[0].duration_seconds);
