@@ -13,10 +13,10 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V03b2 / V03b1 native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending): source `da1968fd145c100fb64efd7f5a99a5d119f31207`, artifact
-`775c99ca7ff6d0abb6a2c04d70b04fb88a740f18`, bridge SHA256
-`51c465837f4d364ab3627e6e7fffe4ec8296fd1460a6148849a8a0c9bdf24567`.
+Active **V03b2 / reviewed native** candidate (Windows CI SW passed; physical
+GPU and owner Windows pending): source `fccdf5723e03176cbe2c599ab624837502e0296b`, artifact
+`ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4`, bridge SHA256
+`ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7`.
 The exact Git artifact binary was independently hashed and matches its
 manifest. The previous V02g12 pin (5efaa066 / 91136cb5) remains qualified
 for the merged application but is not accepted by V03b2. Do not relax verification.
