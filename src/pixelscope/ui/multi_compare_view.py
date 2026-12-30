@@ -422,7 +422,7 @@ class MultiCompareView(QWidget):
             )
             active = None
             if not anchor_pending:
-                active = viewer if viewer in ready else next(iter(ready), None)
+                active = viewer if viewer in ready else (ready[0] if ready else None)
             if active is not None:
                 self._activate_viewer(active)
             else:
