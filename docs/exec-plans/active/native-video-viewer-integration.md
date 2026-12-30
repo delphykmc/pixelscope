@@ -976,3 +976,44 @@ No native, DLL/SDK pin, packaging or IQA/Handoff change. Owner checks
 first use on a fresh app process, cancel file/alignment then reopen, and
 close Viewer while preparation runs. Retain existing runtime smoke and
 physical GPU merge gates.
+
+
+### V03c4a — cold seek packet-map eligibility / independent oracle (draft)
+
+Do not infer an ordinal from FPS or from FFmpeg's public MOV index DTS.
+Before adding an unverified-target fast lane, audit ordered demux packet
+PTS, DTS, file byte ranges, key candidates, durations and the presentation
+interval against full sequential decoded best-effort PTS. This is a
+diagnostic experiment using the pinned FFprobe, not an application or
+native runtime dependency. No production navigation, decoder, cache,
+rendering, ABI or DLL pin change.
+
+`native/video_probe/cold_seek_sample_map.py` preflights bounded single-video
+MOV/MP4 H.264/HEVC with progressive field order and known sample count,
+tracks presentation PTS independently of decode order, rejects ambiguous
+PTS/DTS, missing fields, invalid/overlapping packet ranges and unsupported
+edits, and allows at most two explicitly discarded trailing samples.
+For leading open-GOP B pictures, use the previous backwards key candidate.
+The key flag is not proof of independent decode or a closed GOP; report
+packet-distance estimates rather than measured decoded frame counts.
+Report metadata and packet scan times separately (packet scan reads
+encoded payload, not just the MP4 sample table). An optional sequential
+SW oracle compares all PTS through decoder EOF; disagreement is ineligible.
+Bound sample count, clip duration, process time and JSON bytes, including
+the oracle. A packet scan may conservatively fall back when its packet
+limit is reached. No FPS-derived timestamp or fabricated progress.
+
+Local FFprobe 7.1.6 synthetic proof: H.264 CFR 60/60, H.264 VFR 60/60,
+HEVC B-frame edit-list 96 container samples, 95 playable and 95 sequential
+decoder PTS exactly matching; one discarded tail, max key candidate
+distance 26 packets for the HEVC fixture. Windows CI uses locked FFprobe
+and CFR/VFR/HEVC fixtures with exact oracle checks. These are not 4K
+random-seek latency or luma identity measurements.
+
+Next: derive the presentation map without scanning compressed payload
+from a strictly eligible MOV sample table; test actual random-access
+keyframe decode against the sequential PTS and visible luma oracle,
+including reordering/edit lists and cancellation. Keep contiguous
+verified rows/EOF semantics independent; any mismatch falls back to the
+existing path. Do not use a provisional packet map to label a displayed
+frame as verified. Preserve the approved 1–4 SDR and phone HDR behavior.

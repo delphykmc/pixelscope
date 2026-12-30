@@ -48,6 +48,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Idle fixture generation failed' }
             $idleClips += $file
           }
+          python -m unittest discover -s native/video_probe -p 'test_cold_seek_sample_map.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'Cold-seek packet-map contracts failed' }
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'CFR packet-map oracle failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0]
           if ($LASTEXITCODE -ne 0) { throw 'Full clip idle-index/seek proof failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0] $idleClips[1]
@@ -60,6 +64,8 @@ jobs:
           $idleVfr = Join-Path $env:RUNNER_TEMP 'v03c-idle-vfr.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i $idleClips[0] -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $idleVfr
           if ($LASTEXITCODE -ne 0) { throw 'Idle VFR fixture failed' }
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'VFR packet-map oracle failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $idleVfr
           if ($LASTEXITCODE -ne 0) { throw 'VFR idle-index proof failed' }
           $single = Join-Path $env:RUNNER_TEMP 'v02g-full-single.mp4'
@@ -88,6 +94,8 @@ jobs:
           python native/video_probe/alignment_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') @aligned
           if ($LASTEXITCODE -ne 0) { throw 'Aligned seed/common prefix regression failed' }
           $fixture = "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4"
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $fixture --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list packet-map oracle failed' }
           python native/video_probe/seek_stress_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --video $fixture --fixture
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list seek/play/pause regression failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $fixture
