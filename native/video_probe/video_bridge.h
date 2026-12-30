@@ -85,6 +85,16 @@ PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_option
  * index_seconds=0 is a bounded full clip (single source; verified decoded
  * EOF determines playable count, with bounded shortfall from container count). Positive seconds retain CFR. */
 PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Additive aligned progressive OPEN. offsets[i] is a signed frame offset
+ * relative to source 0; source 0 must be zero. Copy count offsets during
+ * admission, then verify the decoded seed and every common CFR row.
+ * Positive Range is capped by the estimated common overlap. Existing ABI
+ * structs, old OPEN symbols and zero-offset legacy behavior are unchanged. */
+PV_API pv_result PV_CALL pv_submit_open_aligned(pv_session* session,const pv_open_options* options,
+    const int32_t* offsets,uint32_t count,uint64_t* out_request_id);
+/* Actual selected seed PTS (seconds in that source's stream time base) and
+ * zero-based source ordinal. Available only after successful aligned OPEN. */
+PV_API pv_result PV_CALL pv_get_alignment_seed(pv_session* session,uint32_t stream,uint64_t* out_source_ordinal,double* out_pts_seconds);
 PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_expected_sets);
 /* Full clip only: original container sample-table upper bound; zero otherwise. */
 PV_API pv_result PV_CALL pv_get_container_sets(pv_session* session,uint64_t* out_container_sets);
