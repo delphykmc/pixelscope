@@ -1059,3 +1059,59 @@ identity check added. CI builds the portable executable and audits the
 same locked FFprobe fixtures, including interleaved audio. Next step:
 bounded keyframe decode with exact PTS and visible-pixel equality against
 sequential decode before any opt-in native engine fast lane.
+
+### V03c4c — bounded cold-seek SW pixel identity (draft)
+
+Standalone FFmpeg C++17 diagnostic `probe_cold_seek_identity` only;
+no application, production engine, bridge ABI, renderer, or runtime pin
+change. Read the V03c4b candidate; establish a sequential SW oracle through
+actual packet and decoder EOF, requiring all packet PTS/DTS/position/size/
+key/discard flags and presentation PTS to match. Hash every active byte
+in all Y/U/V planes (8-bit planar or 10-bit little-endian) using SHA256;
+also compare visible size, pixel format and color/transfer/primaries/range/
+chroma location. Reject corrupt/interlaced/error-marked frames and bound
+decoder pixel allocations (coded padding allowance) plus visible dimensions.
+No lossy conversion or HDR tone mapping is performed in this diagnostic.
+
+For deterministic randomized, boundary, first/last and mixed-direction
+targets, actually seek backward using candidate DTS, flush decoder state,
+validate the actual packets and every returned frame against the oracle
+until the exact target. Allow a preceding landing only within a 256-video-
+packet ceiling (candidate distance plus bounded reorder margin); also
+bound demux packets and use cooperative deadlines with AVIO interrupt
+(15 s per attempt, 120 s sequential oracle/open; not a forced decoder
+preemption or cancellation contract). Report requested candidate, actual
+first packet/ordinal, packets submitted, frames decoded, elapsed time,
+match or reason. Any mismatch is fallback, never a verified result.
+`--require-all` fails CI if any fixture trial falls back; default succeeds
+only if at least one comparison verifies, and preserves fallback details.
+
+Local FFmpeg 7.1.6 C++17 warning-clean build and strict trial results:
+CFR 13/13, VFR 13/13 (single GOP; peak 60 submitted packets), edited HEVC
+20/20 (peak 52), interleaved AAC H.264 21/21 (peak 32), new Main10 HLG
+21/21 (peak 31, actual landing as late as sample 60). All 88 trials matched
+exactly; no fallback. Pinned FFmpeg 8 headers pass syntax check locally;
+Windows CI compiles and runs the same diagnostic on the locked SDK.
+Independent review found no diagnostic blocker; actual landing, dynamic
+coded-pixel bound and decode-error checks incorporated. Fixtures do not
+prove 4K cold-seek latency, GPU output equality, arbitrary phone media,
+decoder continuation after target, or cancellation. Some earlier landings
+can still replay more than one GOP; short single-GOP clips can replay
+the whole prefix. Future opt-in integration must protect the existing
+verified timeline, cancellation and state/generation fencing, support
+safe fallback and independently verify continued playback and GPU path.
+
+Synthetic 160x96 30fps 3 s HEVC Main10 HLG fixture is generated from
+FFmpeg testsrc2 (not user media); HLG transfer and BT.2020 non-constant
+matrix/primaries are encoded explicitly. Reproduction (FFmpeg with libx265):
+
+```sh
+ffmpeg -y -f lavfi -i 'testsrc2=size=160x96:rate=30:duration=3' \
+  -vf format=yuv420p10le -c:v libx265 -preset fast \
+  -x265-params 'pools=1:frame-threads=1:keyint=15:min-keyint=15:scenecut=0:bframes=3:open-gop=0:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited' \
+  -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc \
+  -color_range tv -tag:v hvc1 native/video_probe/fixtures/hevc_hlg_main10.mp4
+```
+
+Fixture SHA256: `8f552e72c648d2733185b6604a3b1d4a560fbfc6060ae67c1d7f489b809de434`.
+The LGPL locked CI SDK only needs to decode this synthetic fixture.
