@@ -1,4 +1,5 @@
 #include "nstream_timing.hpp"
+#include "alignment.hpp"
 #include <iostream>
 int main() {
     auto check=[](bool ok){if(!ok)throw std::runtime_error("test failed");};
@@ -22,5 +23,15 @@ int main() {
     rejects([]{probe::NStreamTimeline t({30,30000.0/1001});});
     rejects([]{probe::NStreamTimeline t({30,30,30});t.accept({0,0,0});t.accept({1./30,1./30,0.1});});
     rejects([]{probe::NStreamTimeline t({30,30,30});t.accept({0,0,0});t.accept({1./30-0.004,1./30,1./30+0.004});});
-    std::cout<<"N-stream timing/layout contract passed\n";
+    const auto plan=probe::alignment_plan({0,3,-2},{2,3,4},30,3);
+    check(plan.starts==std::vector<size_t>({2,5,0})&&plan.expected==58);
+    check(probe::alignment_plan({0,0},{2,4},30,1).expected==30);
+    check(probe::alignment_plan({0,-10},{1,2},30,2).expected==20);
+    check(probe::alignment_plan({0,1},{1000000000,1000000000},30000.0/1001,600).expected==17983);
+    rejects([]{probe::alignment_starts({1,0});});
+    rejects([]{probe::alignment_starts({0,-300,1});});
+    rejects([]{probe::alignment_starts({0,301});});
+    rejects([]{probe::alignment_plan({0,60},{2,2},30,3);});
+    rejects([]{probe::alignment_plan({0,0},{0,3},30,1);});
+    std::cout<<"N-stream timing/layout/alignment contract passed\n";
 }

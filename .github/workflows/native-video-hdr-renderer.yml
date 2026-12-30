@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'video/v02g11-seek-fast-open-native'
+      - 'video/v03b1-native-alignment'
     paths:
       - 'native/video_probe/**'
       - '.github/workflows/native-video-hdr-renderer.yml'
@@ -57,6 +58,16 @@ jobs:
             python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $edited --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --removed $removed
             if ($LASTEXITCODE -ne 0) { throw "Edit-list EOF regression failed: $removed" }
           }
+          $aligned = @()
+          for ($i=0; $i -lt 3; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03b-source-$i.mp4"
+            $duration=2+$i
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x240:rate=30:duration=$duration" -vf "hue=h=$($i*90)" -c:v libopenh264 -pix_fmt yuv420p -output_ts_offset $i $file
+            if ($LASTEXITCODE -ne 0) { throw "Aligned fixture generation failed: $i" }
+            $aligned += @('--video',$file)
+          }
+          python native/video_probe/alignment_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') @aligned
+          if ($LASTEXITCODE -ne 0) { throw 'Aligned seed/common prefix regression failed' }
           $fixture = "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4"
           python native/video_probe/seek_stress_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --video $fixture --fixture
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list seek/play/pause regression failed' }
@@ -83,7 +94,7 @@ jobs:
           python native/video_probe/qt_first_session_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin"
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first real DLL lifecycle failed' }
       - name: Stage unqualified candidate artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,18 +110,18 @@ jobs:
             sdk_sha256 = $lock.sha256
             sdk_archive = $lock.archive
             gpu_qualified = $false
-            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, portable contracts'
+            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, signed-frame alignment and common-prefix proof, portable contracts'
             crt = 'MSVC static /MT'
           }
           $manifest | ConvertTo-Json | Set-Content "$dest/phone-seek-candidate.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
         with:
           name: phone-seek-candidate
           path: temp/phone-seek-candidate/
           if-no-files-found: error
   publish-candidate:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
     needs: candidate-build
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -131,7 +142,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          current=$(git ls-remote origin refs/heads/video/v02g11-seek-fast-open-native | cut -f1)
+          current=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
           if [ "$current" != "$GITHUB_SHA" ]; then
             echo "A newer candidate exists; refusing stale publication."
             exit 0

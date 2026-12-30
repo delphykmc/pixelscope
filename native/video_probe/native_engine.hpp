@@ -1,6 +1,7 @@
 #pragma once
 #include "engine_state.hpp"
 #include "open_cancel.hpp"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -16,6 +17,7 @@ struct EngineOptions {
     bool preview=false;
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
+    std::vector<int32_t> frame_offsets; // empty: original open; aligned: 2–4 SDR CFR, reference 0
 };
 struct EngineSnapshot {
     EngineState state=EngineState::closed;
@@ -28,6 +30,9 @@ struct EngineSnapshot {
     double play_wall_s=0;
     std::string error;
     bool renderer_attached=false;
+    unsigned aligned_count=0;
+    std::array<uint64_t,4> aligned_start{};
+    std::array<double,4> aligned_seed_seconds{};
 };
 struct ProbeAccess;
 // C++17 source-level API, Windows only. Construct, call and destroy on one
