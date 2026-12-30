@@ -21,14 +21,17 @@ from ._abi import VideoError, bind
 from .session import NativeFaultLatch, Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# V03c1 /MT idle-index candidate; SW CI passed, owner GPU pending.
-BRIDGE_SOURCE_COMMIT = "285e446444034fd0554ae01c01140708aa819537"
-BRIDGE_ARTIFACT_COMMIT = "d9dab2274a8f9a5d585d0a09aefc91421ee6a551"
+# V03c4i integrated /MT candidate; SW CI passed, owner GPU pending.
+BRIDGE_SOURCE_COMMIT = "4373db3363d09a835d2fba42b9a777cb74d55e20"
+BRIDGE_ARTIFACT_COMMIT = "f074f17324996c723e1ee860c120921013af5a76"
 BRIDGE_ARTIFACT_PATH = f"phone-candidates/{BRIDGE_SOURCE_COMMIT}/{BRIDGE_NAME}"
-BRIDGE_SHA256 = "c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c"
+BRIDGE_SHA256 = "579e7bf87d58e2581ca36fee2eded1703816bdf4ae224cade62dd85d78bd2a03"
 # Diagnostic hints only: never use this table to accept an unpinned DLL.
 # Full hashes identify known candidates; prefixes are for display only.
 _BRIDGE_CHECKOUT_HINTS = {
+    "579e7bf87d58e2581ca36fee2eded1703816bdf4ae224cade62dd85d78bd2a03": (
+        "video/v03c4j-integrated-owner (V03c4i native pin)"
+    ),
     "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7": (
         "video/v03b2-viewer-alignment, video/v03b3-viewer-open-ux, "
         "video/v03b4-runtime-reuse (V03b2 pin)"
