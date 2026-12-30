@@ -8,8 +8,10 @@ on:
     branches:
       - 'video/v02g11-seek-fast-open-native'
       - 'video/v03b1-native-alignment'
+      - 'video/v03b2-viewer-alignment'
     paths:
       - 'native/video_probe/**'
+      - '!native/video_probe/**/*.md'
       - '.github/workflows/native-video-hdr-renderer.yml'
   workflow_dispatch:
 permissions:
@@ -62,7 +64,7 @@ jobs:
           for ($i=0; $i -lt 3; $i++) {
             $file = Join-Path $env:RUNNER_TEMP "v03b-source-$i.mp4"
             $duration=2+$i
-            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x240:rate=30:duration=$duration" -vf "hue=h=$($i*90)" -c:v libopenh264 -pix_fmt yuv420p -output_ts_offset $i $file
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x240:rate=30:duration=$duration" -vf "hue=h=$($i*90)" -c:v libopenh264 -pix_fmt yuv420p -video_track_timescale 1000 -output_ts_offset $i $file
             if ($LASTEXITCODE -ne 0) { throw "Aligned fixture generation failed: $i" }
             $aligned += @('--video',$file)
           }
@@ -94,7 +96,7 @@ jobs:
           python native/video_probe/qt_first_session_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin"
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first real DLL lifecycle failed' }
       - name: Stage unqualified candidate artifact
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -115,13 +117,13 @@ jobs:
           }
           $manifest | ConvertTo-Json | Set-Content "$dest/phone-seek-candidate.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
         with:
           name: phone-seek-candidate
           path: temp/phone-seek-candidate/
           if-no-files-found: error
   publish-candidate:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment')
     needs: candidate-build
     runs-on: ubuntu-latest
     timeout-minutes: 5
