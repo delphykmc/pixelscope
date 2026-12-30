@@ -20,11 +20,11 @@ from ._abi import VideoError, bind
 from .session import NativeFaultLatch, Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# V03b1 /MT alignment candidate; SW CI passed, owner GPU pending.
-BRIDGE_SOURCE_COMMIT = "da1968fd145c100fb64efd7f5a99a5d119f31207"
-BRIDGE_ARTIFACT_COMMIT = "775c99ca7ff6d0abb6a2c04d70b04fb88a740f18"
+# V03b2 /MT aligned-count review candidate; SW CI passed, owner GPU pending.
+BRIDGE_SOURCE_COMMIT = "fccdf5723e03176cbe2c599ab624837502e0296b"
+BRIDGE_ARTIFACT_COMMIT = "ab7f0ab116919d3a969a7c1d8257ddac28e9e6c4"
 BRIDGE_ARTIFACT_PATH = f"phone-candidates/{BRIDGE_SOURCE_COMMIT}/{BRIDGE_NAME}"
-BRIDGE_SHA256 = "51c465837f4d364ab3627e6e7fffe4ec8296fd1460a6148849a8a0c9bdf24567"
+BRIDGE_SHA256 = "ece410ffcfd7b15d13f77cff6d1b0750bdbdb0547710141ed440d04a88f958d7"
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
