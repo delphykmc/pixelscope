@@ -17,6 +17,14 @@ from pixelscope.video.session import Session
 pytestmark = pytest.mark.usefixtures("isolated_qsettings")
 
 
+class _DisplaySnapshot(SimpleNamespace):
+    provisional_position = None
+
+    @property
+    def display_position(self):
+        return self.provisional_position if self.provisional_position is not None else self.position
+
+
 def test_video_action_opt_in_and_missing_runtime(qtbot, monkeypatch):
     monkeypatch.delenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("PIXELSCOPE_FFMPEG_ARCHIVE", raising=False)
@@ -313,7 +321,7 @@ def test_closing_active_open_preserves_surface_until_destroy(qtbot, monkeypatch)
     session.open.return_value = request
     session.poll.return_value = ()
     session.try_destroy.return_value = False
-    session.snapshot.return_value = SimpleNamespace(
+    session.snapshot.return_value = _DisplaySnapshot(
         state=State.OPENING,
         width=0,
         height=0,
@@ -463,7 +471,7 @@ def test_full_clip_reports_trimmed_count_and_slider_extent(qtbot):
     viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     qtbot.addWidget(viewer)
     playback = Playback(Mock(spec=Session))
-    playback.snapshot = SimpleNamespace(
+    playback.snapshot = _DisplaySnapshot(
         state=State.READY,
         expected_sets=488,
         container_sets=489,
@@ -549,7 +557,7 @@ def test_manual_alignment_open_and_common_frame_label(qtbot, monkeypatch):
         viewer.close_videos()
         viewer._tick()
         playback = Playback(Mock(spec=Session))
-        playback.snapshot = SimpleNamespace(
+        playback.snapshot = _DisplaySnapshot(
             state=State.PAUSED,
             expected_sets=58,
             indexed_sets=58,
@@ -611,7 +619,7 @@ def test_viewer_open_phases_and_measured_seek_progress(qtbot, monkeypatch):
         assert geometry() == baseline
         assert "Opening 2 streams" in viewer.status.text()
         assert not viewer.play_button.isEnabled()
-        playback.snapshot = SimpleNamespace(
+        playback.snapshot = _DisplaySnapshot(
             state=State.READY,
             expected_sets=300,
             indexed_sets=1,
@@ -718,4 +726,133 @@ def test_viewer_open_phases_and_measured_seek_progress(qtbot, monkeypatch):
         assert geometry() == baseline
     finally:
         viewer._playback = None
+        viewer.close()
+
+
+def test_fast_preview_viewer_display_step_and_reconciliation(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from pixelscope.ui import video_viewer
+    from pixelscope.ui.video_viewer import VideoViewer
+    from pixelscope.video.playback import Playback
+
+    now = [10.0]
+    monkeypatch.setattr(video_viewer, "perf_counter", lambda: now[0])
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    assert not viewer.fast_seek.isChecked()
+    viewer.prefix.setValue(10)
+    assert not viewer.fast_seek.isEnabled()
+    viewer.prefix.setValue(0)
+    assert viewer.fast_seek.isEnabled()
+    viewer.fast_seek.setChecked(True)
+    playback = Playback(Mock(spec=Session))
+    playback.fast_preview = True
+    playback.snapshot = _DisplaySnapshot(
+        state=State.PAUSED,
+        expected_sets=300,
+        indexed_sets=1,
+        position=0,
+        provisional_position=249,
+        container_sets=300,
+        renderer_attached=True,
+        fps=30.0,
+        play_sets=0,
+        play_presented=0,
+        play_dropped=0,
+        queue_peak_sets=0,
+        play_wall_s=0,
+    )
+    viewer._playback = playback
+    submit = Mock()
+    monkeypatch.setattr(playback, "submit", submit)
+
+    def geometry():
+        viewer.centralWidget().layout().activate()
+        QApplication.processEvents()
+        return viewer.size(), viewer.viewport.geometry(), viewer.timeline.geometry()
+
+    try:
+        viewer._refresh()
+        baseline = geometry()
+        assert not viewer.fast_seek.isEnabled()
+        assert viewer.timeline.value() == 249
+        assert "Frame 250 / 300 · Preview (unverified)" in viewer.position.text()
+        assert "verified 1" in viewer.position.text()
+        assert not viewer.progress.isVisible()
+        viewer._previous()
+        submit.assert_called_with(Command.SEEK, 248)
+        viewer._next()
+        submit.assert_called_with(Command.SEEK, 250)
+        viewer._play_or_pause()
+        submit.assert_called_with(Command.PLAY, 0)
+
+        playback.snapshot.state = State.PLAYING
+        viewer._refresh()
+        assert "Verifying preview before playback" in viewer.status.text()
+        assert not viewer.progress.isVisible()
+        now[0] += 0.3
+        playback.snapshot.indexed_sets = 100
+        viewer._refresh()
+        assert viewer.progress.isVisible()
+        assert viewer.progress.maximum() == 250 and viewer.progress.value() == 100
+        assert viewer.play_button.isEnabled() and viewer.stop_button.isEnabled()
+        assert viewer.timeline.value() == 249 and geometry() == baseline
+        viewer._play_or_pause()
+        submit.assert_called_with(Command.PAUSE, 0)
+        viewer._stop()
+        submit.assert_called_with(Command.STOP, 0)
+
+        playback.snapshot.state = State.PAUSED
+        viewer._refresh()
+        assert not viewer.progress.isVisible()
+        assert "Preview (unverified)" in viewer.position.text()
+        playback.snapshot.state = State.PLAYING
+        playback.snapshot.provisional_position = None
+        playback.snapshot.position = 250
+        playback.snapshot.indexed_sets = 251
+        viewer._refresh()
+        assert viewer.timeline.value() == 250
+        assert "Preview (unverified)" not in viewer.position.text()
+        assert not viewer.progress.isVisible()
+        assert geometry() == baseline
+    finally:
+        viewer._playback = None
+        viewer.close()
+
+
+@pytest.mark.parametrize(
+    "checked, seconds, expect_preview", [(False, 0, False), (True, 0, True), (True, 10, False)]
+)
+def test_fast_preview_open_is_explicit_and_full_clip_only(
+    qtbot, monkeypatch, checked, seconds, expect_preview
+):
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    runtime = Mock(spec=Runtime)
+    session = Mock(spec=Session)
+    session.open.return_value = Request(1, 1, 1, Command.OPEN)
+    runtime.create_session.return_value = session
+    viewer._runtime = runtime
+    viewer.fast_seek.setChecked(checked)
+    viewer.prefix.setValue(seconds)
+    assert viewer.fast_seek.isChecked() == expect_preview
+    try:
+        viewer.show()
+        viewer.open_paths(("C:\\a.mp4",), seconds)
+        assert viewer._playback.fast_preview == expect_preview
+        kwargs = session.open.call_args.kwargs
+        assert kwargs.get("fast_preview", False) == expect_preview
+        assert kwargs["seconds"] == seconds
+        assert not viewer.fast_seek.isEnabled()
+    finally:
+        viewer._timer.stop()
+        viewer._playback = None  # no real native session; mock has no handle
         viewer.close()

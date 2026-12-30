@@ -138,6 +138,7 @@ class VideoViewer(QMainWindow):
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
         self._frame_offsets: tuple[int, ...] | None = None
+        self._fast_preview = False
         self._hwnd = 0
         self._fatal_runtime = False
         self._cancel_load = False
@@ -161,6 +162,12 @@ class VideoViewer(QMainWindow):
         self.manual_alignment = QCheckBox("Manual frame alignment")
         self.manual_alignment.setToolTip("Set source offsets before opening 2–4 SDR videos")
         toolbar.addWidget(self.manual_alignment)
+        self.fast_seek = QCheckBox("Fast seek (preview)")
+        self.fast_seek.setToolTip(
+            "Experimental: single Full clip only. Unverified frames are marked; "
+            "Play verifies the target first. Requires matching candidate native runtime."
+        )
+        toolbar.addWidget(self.fast_seek)
         self.close_button = QPushButton("Close videos")
         self.close_button.clicked.connect(self.close_videos)  # type: ignore[attr-defined]
         toolbar.addWidget(self.close_button)
@@ -223,6 +230,7 @@ class VideoViewer(QMainWindow):
         self._timer = QTimer(self)
         self._timer.setInterval(15)
         self._timer.timeout.connect(self._tick)  # type: ignore[attr-defined]
+        self.prefix.valueChanged.connect(self._refresh)  # type: ignore[attr-defined]
         self._refresh()
 
     def _begin_runtime_load(self, directory: str, archive: str) -> Future[tuple[Runtime, float]]:
@@ -363,6 +371,7 @@ class VideoViewer(QMainWindow):
         self._archive = archive
         self._paths, self._seconds = paths, seconds
         self._frame_offsets = frame_offsets
+        self._fast_preview = self.fast_seek.isChecked() and seconds == 0 and len(paths) == 1
         if len(paths) == 1:
             scope = "Full clip" if seconds == 0 else f"First {seconds} s"
             self.sources.setText(
@@ -423,7 +432,13 @@ class VideoViewer(QMainWindow):
             self._hwnd = 0
             return
         self._playback = playback
-        playback.open(self._paths, self._seconds, self._hwnd, self._frame_offsets)
+        playback.open(
+            self._paths,
+            self._seconds,
+            self._hwnd,
+            self._frame_offsets,
+            fast_preview=self._fast_preview,
+        )
         if playback.closing or playback.faulted:
             self.viewport.surface.hide()
         if playback.faulted:
@@ -571,6 +586,14 @@ class VideoViewer(QMainWindow):
         self.manual_alignment.setEnabled(
             not busy and not self._window_close and not self._fatal_runtime
         )
+        if not busy and self.prefix.value() > 0:
+            self.fast_seek.setChecked(False)
+        self.fast_seek.setEnabled(
+            not busy
+            and not self._window_close
+            and not self._fatal_runtime
+            and self.prefix.value() == 0
+        )
         self.close_button.setEnabled(busy and not (playback and playback.faulted))
         self.play_button.setEnabled(interactive)
         self.play_button.setText("Pause" if playing else "Play")
@@ -581,12 +604,17 @@ class VideoViewer(QMainWindow):
         self.timeline.blockSignals(True)
         count = s.expected_sets if s else None
         self.timeline.setRange(0, (count or 1) - 1)
+        displayed = s.display_position if s else None
+        provisional = s.provisional_position if s else None
         if not self.timeline.isSliderDown():
-            self.timeline.setValue(s.position if s and s.position is not None else 0)
+            self.timeline.setValue(displayed if displayed is not None else 0)
         self.timeline.blockSignals(False)
         if s is not None and count is not None:
-            position = "—" if s.position is None else str(s.position + 1)
-            label = f"Frame {position} / {count} · verified {s.indexed_sets}"
+            position = "—" if displayed is None else str(displayed + 1)
+            label = f"Frame {position} / {count}"
+            if provisional is not None:
+                label += " · Preview (unverified)"
+            label += f" · verified {s.indexed_sets}"
             if s.container_sets is not None:
                 if s.indexed_sets < count:
                     label += (
@@ -624,10 +652,19 @@ class VideoViewer(QMainWindow):
             and not playback.faulted
             and playback.seek_target is not None
         )
-        target = playback.seek_target if seeking and playback is not None else None
+        # Until the first verified Present, the picture is still the provisional
+        # preview. Show the same reserved progress row while native prefill works.
+        reconciling = bool(playing and provisional is not None and playback)
+        target = (
+            playback.seek_target
+            if seeking and playback is not None
+            else provisional
+            if reconciling
+            else None
+        )
         slow_seek = self._refresh_progress(
             loading=loading,
-            seeking=seeking,
+            seeking=seeking or reconciling,
             target=target,
             indexed=s.indexed_sets if s is not None else None,
         )
@@ -663,6 +700,8 @@ class VideoViewer(QMainWindow):
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
+            if self._error == "FAST_PREVIEW_RUNTIME_UNAVAILABLE":
+                hint = "Disable Fast seek (preview), or use the matching candidate runtime. "
             detail = (
                 f"\nIndependent metadata check:\n{self._diagnostic_detail}"
                 if self._diagnostic_detail
@@ -686,6 +725,10 @@ class VideoViewer(QMainWindow):
         elif seeking:
             if slow_seek and target is not None:
                 self._set_information(self.status, f"Seeking to frame {target + 1}…")
+        elif reconciling:
+            self._set_information(
+                self.status, "Verifying preview before playback… Pause or Stop to cancel."
+            )
         elif loading:
             self._set_information(
                 self.status,
@@ -699,6 +742,10 @@ class VideoViewer(QMainWindow):
                 f"sets {s.play_sets} · presented {s.play_presented} · dropped {s.play_dropped}"
                 f" · queue peak {s.queue_peak_sets}"
             )
+            if provisional is not None:
+                metrics = "Unverified preview · " + metrics
+            elif playback and playback.fast_preview and s.state == State.READY:
+                metrics = "No active frame (last image may remain) · " + metrics
             if self._runtime_ms is not None:
                 metrics += f" · runtime verification/load {self._runtime_ms:.0f} ms"
             if self._runtime_wait_ms is not None:
@@ -748,7 +795,8 @@ class VideoViewer(QMainWindow):
         s = playback.snapshot if playback else None
         if s is None or not s.expected_sets:
             return
-        target = 0 if s.position is None else min(s.expected_sets - 1, max(0, s.position + delta))
+        displayed = s.display_position
+        target = 0 if displayed is None else min(s.expected_sets - 1, max(0, displayed + delta))
         self._submit(Command.SEEK, target)
 
     def closeEvent(self, event: QCloseEvent) -> None:

@@ -1304,3 +1304,36 @@ smoke (separate preview and prefix, legacy status, verified play to EOF,
 close and legacy reopen), and independent bridge/session review.
 GPU/renderer qualification and real Windows owner performance remain
 outstanding; no claim of faster PLAY prefill.
+
+### V03c4h — Viewer use of provisional position and owner render smoke
+
+Add an explicit default-off **Fast seek (preview)** Viewer option, restricted
+to a single Full clip with a matching opt-in bridge. Positive Range clears the
+option; ordinary opens never call the additive symbols. A legacy pinned runtime
+continues to work with the option off; if explicitly selected against a legacy
+runtime, the Viewer reports how to disable the option or use the matching
+candidate (no bypass of runtime identity verification).
+
+Priming still requires a verified first Present. A user seek settles only
+after its completion, matching displayed ordinal, PAUSED and a newer
+generation. The timeline and step direction follow that displayed ordinal;
+the separate verified prefix/count is never inferred from preview pixels.
+The frame label explicitly says Preview (unverified), including if idle
+index reaches that ordinal before a verified presentation supersedes it.
+The existing fixed progress row is reused after the normal delay while
+PLAY reconciles; Pause and Stop remain available. No duplicate UI clock,
+frame cache or hidden native work. Stop clears the active marker and reports
+that the last image may remain, rather than presenting it as a current frame.
+This is UI integration, not a claim of reduced verified PLAY prefill latency.
+
+Focused Playback tests cover explicit opt-in, verified priming, stale
+generation, provisional navigation and cancellation. Owner-local Qt tests
+cover displayed timeline/step, option scope, measured prefill progress and
+unchanged geometry. A standalone owner real-render smoke
+`scripts/video_fast_seek_owner_smoke.py --video <eligible-long-local-MP4>`
+uses the ordinary pinned runtime and actual Viewer; JSON reports first-frame,
+far seek, previous/next, verified first-play latency, counters and destruction.
+A safe verified fallback is not accepted as evidence of fast GPU presentation.
+Use only after source-qualified artifact and pin are staged together.
+No separate owner test request, artifact publish, runtime pin or main merge
+at this stage. No GPU/Qt execution claim on the Linux implementation host.

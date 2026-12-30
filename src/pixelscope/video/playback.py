@@ -19,6 +19,7 @@ class Playback:
     def __init__(self, session: Session, *, prime_first_frame: bool = False) -> None:
         self.session = session
         self._prime_first_frame = prime_first_frame
+        self.fast_preview = False
         self.priming = False
         self.first_frame_ms: float | None = None
         self.snapshot: Snapshot | None = None
@@ -64,11 +65,24 @@ class Playback:
         seconds: int,
         hwnd: int,
         frame_offsets: tuple[int, ...] | None = None,
+        *,
+        fast_preview: bool = False,
     ) -> None:
         self._open_started = perf_counter()
         self.open_failed = True
+        self.fast_preview = fast_preview
         try:
-            if frame_offsets is None:
+            if fast_preview:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    frame_offsets=frame_offsets,
+                    fast_preview=True,
+                )
+            elif frame_offsets is None:
                 self.pending = self.session.open(
                     paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
                 )
@@ -119,11 +133,12 @@ class Playback:
             self.seek_target = ordinal
             self._seek_generation = s.generation
             self._seek_started = perf_counter()
+            displayed = s.display_position
             direction = (
                 "previous"
-                if s.position is not None and ordinal == s.position - 1
+                if displayed is not None and ordinal == displayed - 1
                 else "next"
-                if s.position is not None and ordinal == s.position + 1
+                if displayed is not None and ordinal == displayed + 1
                 else "jump"
             )
             verified = "indexed" if ordinal < s.indexed_sets else "unverified"
@@ -218,7 +233,11 @@ class Playback:
             self.seek_target is not None
             and self.pending is None
             and s.state == State.PAUSED
-            and s.position == self.seek_target
+            and (
+                s.position == self.seek_target and s.provisional_position is None
+                if self.priming or not self.fast_preview
+                else s.display_position == self.seek_target
+            )
             and s.generation > self._seek_generation
         ):
             self.seek_target = None
@@ -228,6 +247,8 @@ class Playback:
             if self._seek_started is not None:
                 self.last_seek_ms = (perf_counter() - self._seek_started) * 1000
                 self.last_seek_kind = self._seek_kind
+                if s.provisional_position is not None:
+                    self.last_seek_kind += ", preview"
                 self._seek_started = None
 
         # OPEN only seeds the index and attaches the renderer. A single exact
