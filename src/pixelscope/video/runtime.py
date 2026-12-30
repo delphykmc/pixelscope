@@ -58,7 +58,8 @@ _FLAGS = 0x100 | 0x800  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32
 
 
 class _Readable(Protocol):
-    def read(self, size: int, /) -> bytes: ...
+    def read(self, size: int, /) -> bytes:
+        ...
 
 
 def _digest(stream: _Readable) -> str:
