@@ -1598,13 +1598,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Loaded {result.display_name}", 2500)
         self._notify_named_review_terminal()
 
+    def _pending_active_source_id(self) -> str | None:
+        """Keep the selected navigation anchor while its pixels are pending."""
+        document = self.current_document
+        if (
+            document is not None
+            and document.loading_state in ("pending", "loading")
+            and document.document_id not in self._raw_profile_prompt_suppressed
+        ):
+            return document.document_id
+        return None
+
     def _publish_pending_foreground_view(self, document: ImageDocument) -> None:
         """Publish only the matching visible placeholder; keep batch analysis fenced."""
         if self._channel_split_active:
             return
         if self.central_stack.currentWidget() is self.multi_compare_view:
             self.multi_compare_view.publish_pending_document(
-                document, self._shared_roi, self._shared_line
+                document,
+                self._shared_roi,
+                self._shared_line,
+                pending_active_id=self._pending_active_source_id(),
             )
         elif self.central_stack.currentWidget() is self.viewer:
             presented = self.viewer.presented_document
@@ -2525,6 +2539,7 @@ class MainWindow(QMainWindow):
                 local_slot_by_id,
                 fixed_geometry_count=(COMPARISON_PAGE_SIZE if large_selection else None),
                 local_slots=large_selection,
+                pending_active_id=self._pending_active_source_id(),
             )
             render_trace.checkpoint("multi_viewer_set_documents")
             self.central_stack.setCurrentWidget(self.multi_compare_view)
