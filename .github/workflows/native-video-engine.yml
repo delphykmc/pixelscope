@@ -50,6 +50,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
           cmake --build build/native-video-probe --config Release
           if ($LASTEXITCODE -ne 0) { throw 'C++ build failed' }
+          # HDR metadata contract links the locked shared FFmpeg SDK.
+          $env:PATH = "$(Join-Path $env:PROBE_FFMPEG_ROOT 'bin');$env:PATH"
           ctest --test-dir build/native-video-probe -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'CTest failed' }
       - name: Stage probe-only portable artifact
