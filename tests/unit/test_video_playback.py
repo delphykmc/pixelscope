@@ -159,6 +159,102 @@ class PlaybackTests(unittest.TestCase):
         self.playback.submit(Command.PLAY)
         self.assertEqual(self.session.submit.call_count, 2)
 
+    def test_preview_open_seek_generation_step_and_reconcile(self):
+        self.session.open.reset_mock()
+        self.playback = Playback(self.session, prime_first_frame=True)
+        self.playback.open(("C:\\a.mp4",), 0, 123, fast_preview=True)
+        self.session.open.assert_called_once_with(
+            ("C:\\a.mp4",),
+            seconds=0,
+            mode=Mode.RENDER,
+            cache_mib=128,
+            hwnd=123,
+            frame_offsets=None,
+            fast_preview=True,
+        )
+        seed = Request(1, 1, 2, Command.SEEK)
+        self.session.submit.return_value = seed
+        self.complete_open()
+        self.playback.tick()
+        self.session.poll.return_value = (Completion(seed, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=None, provisional_position=0, generation=1
+        )
+        self.playback.tick()
+        self.assertTrue(self.playback.priming)
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(State.PAUSED, position=0, generation=1)
+        self.playback.tick()
+        self.assertTrue(self.playback.interactive)
+
+        seek = Request(1, 1, 3, Command.SEEK)
+        self.session.submit.return_value = seek
+        self.playback.submit(Command.SEEK, 900)
+        self.session.poll.return_value = (Completion(seek, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=0, provisional_position=900, generation=1
+        )
+        self.playback.tick()
+        self.assertFalse(self.playback.interactive)  # stale generation
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=0, provisional_position=900, generation=2
+        )
+        self.playback.tick()
+        self.assertTrue(self.playback.interactive)
+        self.assertEqual(self.playback.snapshot.position, 0)
+        self.assertEqual(self.playback.snapshot.indexed_sets, 1)
+        self.assertEqual(self.playback.last_seek_kind, "jump, unverified, preview")
+
+        step = Request(1, 1, 4, Command.SEEK)
+        self.session.submit.return_value = step
+        self.playback.submit(Command.SEEK, 899)
+        self.session.poll.return_value = (Completion(step, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=0, provisional_position=899, generation=3
+        )
+        self.playback.tick()
+        self.assertEqual(self.playback.last_seek_kind, "previous, unverified, preview")
+        play = Request(1, 1, 5, Command.PLAY)
+        self.session.submit.return_value = play
+        self.playback.submit(Command.PLAY)
+        self.session.poll.return_value = (Completion(play, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PLAYING, position=0, provisional_position=899, generation=4
+        )
+        self.playback.tick()
+        self.assertTrue(self.playback.interactive)  # pause/stop during native prefill
+        self.assertIsNone(self.playback.first_present_ms)
+        pause = Request(1, 1, 6, Command.PAUSE)
+        self.session.submit.return_value = pause
+        self.playback.submit(Command.PAUSE)
+        self.session.poll.return_value = (Completion(pause, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=0, provisional_position=899, generation=5
+        )
+        self.playback.tick()
+        self.assertEqual(self.playback.snapshot.display_position, 899)
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=899, indexed_sets=900, generation=6
+        )
+        self.playback.tick()
+        self.assertIsNone(self.playback.snapshot.provisional_position)
+        self.assertEqual(self.playback.snapshot.display_position, 899)
+
+    def test_legacy_controller_does_not_accept_provisional_seek(self):
+        self.complete_open()
+        seek = Request(1, 1, 2, Command.SEEK)
+        self.session.submit.return_value = seek
+        self.playback.submit(Command.SEEK, 50)
+        self.session.poll.return_value = (Completion(seek, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(
+            State.PAUSED, position=0, provisional_position=50, generation=1
+        )
+        self.playback.tick()
+        self.assertFalse(self.playback.interactive)
+        self.assertEqual(self.playback.seek_target, 50)
+
     def test_close_opening_drains_before_destroy(self):
         self.playback.close()
         self.playback.close()
