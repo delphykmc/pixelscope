@@ -593,3 +593,33 @@ FULL_CLIP_EDIT_DURATION_MISMATCH with independent ffprobe metadata for
 further analysis; do not weaken guard blindly. Check HDR appearance
 and 1–4 positive-prefix SDR playback regression, then full owner pytest.
 No merge until owner verification.
+
+
+### V03a — distinct-source synchronization baseline (candidate)
+
+Owner confirmed the merged V02g12 Viewer launches with the exact pinned
+runtime. The engine uses a common ordinal and normalizes each source's first
+decoded PTS to zero; this is not content-based synchronization or wall-clock
+alignment. Positive Range remains required for 2–4 same-size SDR clips with
+matching supported nominal CFR. The existing skew/gap rejection and atomic
+set acceptance remain authoritative; no new DLL, native ABI or cache policy.
+
+- Label the actual native tile order (two side by side, three/four row-major),
+  filenames, and first-frame alignment; full paths in an escaped tooltip.
+- Exercise 2–4 individually generated, distinct-content SDR sources in the
+  actual pinned Qt-first SW runtime, with different durations and verified
+  nonzero source PTS origins. Seek, replay, end, close/reopen and failed OPEN
+  remain covered by the diagnostic. Assert complete 30-set common prefix,
+  zero SW drops, no GPU presents. This does not prove visual identity or
+  physical GPU performance; Owner tests actual different videos.
+- Continue with manual temporal offset / overlap contract only after this
+  baseline. Keep multi-source Full clip, arbitrary rates, HDR multi-stream,
+  pan/zoom, analysis, packaging and runtime auto-discovery separate.
+- No IQA/Handoff change. No merge before applicable Owner Windows tests.
+
+Owner: use the already staged V02g12 runtime, set a positive Range (e.g. 10 s)
+and open two to four different matching SDR clips. Check tile order, synchronized
+Play/Seek/Previous/Next, end and replay; the label must not imply content
+alignment. Repeat the existing single HDR and still-image regressions. The
+diagnostic accepts repeated `--video` arguments; use the existing archive and
+runtime path, without `--bridge`.

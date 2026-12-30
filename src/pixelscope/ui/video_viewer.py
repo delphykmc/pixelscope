@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from html import escape
+from pathlib import PureWindowsPath
 from threading import Event
 from time import perf_counter
 
@@ -29,6 +31,10 @@ from pixelscope.video.runtime import Runtime
 
 _RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
 _ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
+_SOURCE_HINT = (
+    "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
+    "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
+)
 
 
 class _Surface(QWidget):
@@ -133,10 +139,8 @@ class VideoViewer(QMainWindow):
         toolbar.addStretch()
         layout.addLayout(toolbar)
 
-        self.sources = QLabel(
-            "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
-            "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
-        )
+        self.sources = QLabel(_SOURCE_HINT)
+        self.sources.setTextFormat(Qt.TextFormat.PlainText)
         self.sources.setWordWrap(True)
         layout.addWidget(self.sources)
         self.viewport = _Viewport(central)
@@ -221,12 +225,26 @@ class VideoViewer(QMainWindow):
         self._diagnostic_cancel = Event()
         self._archive = archive
         self._paths, self._seconds = paths, seconds
-        if seconds == 0:
-            self.sources.setText("1 video • Full clip • HDR sources shown as SDR preview")
-        elif len(paths) == 1:
-            self.sources.setText(f"1 video • first {seconds} s • HDR sources shown as SDR preview")
+        if len(paths) == 1:
+            scope = "Full clip" if seconds == 0 else f"First {seconds} s"
+            self.sources.setText(
+                f"{PureWindowsPath(paths[0]).name} • {scope} • HDR shown as SDR preview"
+            )
         else:
-            self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
+            locations = (
+                ("Left", "Right")
+                if len(paths) == 2
+                else ("Top left", "Top right", "Bottom left", "Bottom right")
+            )
+            order = " | ".join(
+                f"{location}: {PureWindowsPath(path).name}"
+                for location, path in zip(locations[: len(paths)], paths, strict=True)
+            )
+            self.sources.setText(
+                f"First {seconds} s • Each source starts at its first frame "
+                f"(no content alignment)\n{order}"
+            )
+        self.sources.setToolTip("<qt>" + "<br>".join(escape(path) for path in paths) + "</qt>")
         self._cancel_load = False
         if self._runtime is None:
             # No QObject captured by the work itself; results consumed by timer.
@@ -352,6 +370,9 @@ class VideoViewer(QMainWindow):
         busy = (
             self._future is not None or playback is not None or self._diagnostic_future is not None
         )
+        if not busy:
+            self.sources.setText(_SOURCE_HINT)
+            self.sources.setToolTip("")
         interactive = bool(playback and playback.interactive and not self._window_close)
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)

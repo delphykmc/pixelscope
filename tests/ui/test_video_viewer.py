@@ -292,3 +292,36 @@ def test_full_clip_reports_trimmed_count_and_slider_extent(qtbot):
     finally:
         viewer._playback = None
         viewer.close()
+
+
+def test_distinct_video_source_order_and_alignment_label(qtbot, monkeypatch):
+    from concurrent.futures import Future
+
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    viewer.show()
+    pending = Future()
+    monkeypatch.setattr(viewer._executor, "submit", Mock(return_value=pending))
+    paths = ("C:\\a\\same.mp4", "D:\\b\\same.mp4", "D:\\c\\third.mp4")
+    try:
+        viewer.open_paths(paths, 10)
+        assert viewer._paths == paths
+        assert "Each source starts at its first frame" in viewer.sources.text()
+        assert "no content alignment" in viewer.sources.text()
+        assert "Top left: same.mp4 | Top right: same.mp4 | Bottom left: third.mp4" in (
+            viewer.sources.text()
+        )
+        for path in paths:
+            assert path in viewer.sources.toolTip()
+        viewer.close_videos()
+        viewer._tick()
+        assert not viewer.sources.toolTip()
+        assert viewer.open_button.isEnabled()
+    finally:
+        pending.cancel()
+        viewer.close()

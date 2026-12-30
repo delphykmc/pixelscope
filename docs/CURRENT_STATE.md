@@ -1,5 +1,17 @@
 # PixelScope current state
 
+### 2026-12-30 Issue #265 native Video Viewer (merged) / V03a candidate
+
+V02g12 and still-image Active ordering fix merged via #295 (`5802730f`),
+with Owner Windows full pytest and seven aggregate CI workflows PASS. Runtime
+pin remains native source `5efaa066`, artifact `91136cb5` and the exact
+verified DLL SHA256 in `src/pixelscope/video/runtime.py`. V03a candidate
+keeps the engine frozen and exposes distinct-source tile order and normalized
+first-frame alignment; real pinned SW adapter validation of 2–4 different
+sources is added. Manual temporal offset, common Full clip for multiple
+sources, HDR multi-stream, analysis and runtime installation remain follow-ups.
+See the [Viewer integration plan](exec-plans/active/native-video-viewer-integration.md).
+
 ### 2026-12-29 Issue #265 native video engine PoC (merged)
 
 Owner-reported progressive startup ~500 ms versus 20–30 s, with expected
