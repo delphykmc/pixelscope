@@ -1209,3 +1209,76 @@ The hardware test command is intentionally owner-only:
 `probe_cold_seek_shadow_test.exe --hw <eligible-video.mp4>`.
 No hardware results claimed. Existing app/DLL pin and staged owner
 artifact remain unchanged pending integrated candidate qualification.
+
+### V03c4f — actual fast provisional seek, separate from verified timeline (draft)
+
+Promote the C4e candidate path to an explicit, default-off C++ option
+`EngineOptions::cold_seek_fast_preview`, mutually exclusive with the shadow
+diagnostic. Single progressive full-clip eligible local MP4 only;
+no C ABI/Python change. A seek beyond the contiguous verified frontier
+now returns the guarded candidate itself (one cloned frame, no duplicate
+prefix decode, target readback or SHA hashing). It can present via the
+existing renderer, using the same shared D3D11 device. Candidate packet
+mapping, submitted-packet membership, target PTS, frame format/metadata
+and generation checks remain required, with the 256-packet ceiling.
+A separate codec is created for each request; no unbounded decoder or
+surface cache is added. Windows GPU memory and latency still need owner
+qualification.
+
+This is **provisional preview**, not an assertion about every previously
+skipped decoded sample. The displayed candidate is exposed separately as
+`EngineSnapshot::provisional_position`; verified `position`, accepted
+count, normal playback/decode metrics, cache and contiguous index remain
+unchanged. Preview attempts, accepted/presented counts, packet work,
+elapsed candidate time and fallback are separate diagnostics. A later
+verified presentation clears the provisional marker, as do stop/close.
+Cancel before publication preserves the preceding displayed/verified
+state. An ineligible/budget/mapping failure uses the original sequential
+path; a subsequently discovered authoritative PTS mismatch disables
+future candidates. A user may explicitly seek again to a verified row.
+
+Play after a preview starts at that ordinal, not its successor, and
+authoritatively decodes the contiguous prefix during ordinary prefill;
+the first verified presentation supersedes the preview. This can still
+incur delay for a distant target. No speculative rows or frame deadlines,
+no skipped EOF validation, no fast provisional paced playback yet.
+If no playable verified frame can be produced, existing fault policy
+applies. Idle warmup remains independent and does not silently promote
+a previously displayed provisional frame.
+
+Acquire a Windows read/share-read file handle before ordinary open in
+fast mode only (fixed/removable local disk rooted paths, nonzero file ID;
+network drive roots are ineligible); this denies normal concurrent write/delete access to
+the same disk file. Confirm volume/file identity and size/write time
+across opens and candidate attempts; unsupported file identity or lock
+failure means ordinary fallback. Not a claim against deliberately
+adversarial path/mapping races or malicious filesystem mutation. Release
+the handle after worker join and ordinary decoder destruction. Source
+modification policy remains unchanged when the opt-in is off.
+
+Native smoke target `probe_cold_seek_fast_preview_test`: CFR/VFR/HEVC
+edited clips in locked Windows SW CI. Require actual packet work below
+target ordinal, unchanged index/cache/verified work on preview,
+backward preview, cancel before publication with old preview preserved,
+verified playback from preview through actual EOF, and one-packet budget
+fallback. Optional owner HW invocation:
+`probe_cold_seek_fast_preview_test.exe --hw <eligible-video.mp4>`.
+Local C++17 candidate-guard contract and Windows smoke translation-unit
+syntax checks pass; full native build and CI pending. No app artifact,
+runtime DLL pin or owner test request yet.
+
+Before application exposure: additive atomic snapshot/submit bridge
+contract, UI provisional status and step/seek semantics, GPU qualification,
+and a strategy to remove the remaining Play prefill delay without
+confusing provisional timing with verified presentation. No default
+enablement or production 4K performance claim in this slice.
+
+Independent review: provisional rendering now requires a previously
+verified successful Present and compatible native surface storage
+geometry, format, device, slice, sample count and bind flags relative to
+the seed. If candidate Draw throws before Present, discard it, disable
+candidate rendering for this open and reissue the ordinal via the
+verified worker with a new generation; Present/device failures retain
+existing fault handling. SW/HW-without-HWND tests cannot qualify
+actual renderer/driver resource behavior, so render enablement remains
+explicit and unqualified.
