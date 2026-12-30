@@ -42,7 +42,7 @@ struct NavResult {
     int input=-1;
     uint64_t decoded=0;
     double service_ms=0;
-    bool shadow_attempted=false,shadow_matched=false;
+    bool shadow_attempted=false,shadow_matched=false,provisional=false;
     size_t shadow_packets=0;
     double shadow_ms=0;
     std::string shadow_reason;
@@ -66,6 +66,9 @@ struct NavReport {
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
+    uint64_t cold_preview_attempts=0,cold_preview_accepted=0,cold_preview_fallbacks=0,cold_preview_packets=0,cold_preview_presented=0;
+    double cold_preview_ms=0;
+    std::string cold_preview_reason;
     double shadow_ms=0;
     std::string shadow_reason;
     double index_ms=0;
@@ -103,7 +106,12 @@ struct NavReport {
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
-                 <<",\"cold_shadow_attempts\":"<<shadow_attempts<<",\"cold_shadow_matches\":"<<shadow_matches
+                 <<",\"cold_preview_attempts\":"<<cold_preview_attempts<<",\"cold_preview_accepted\":"<<cold_preview_accepted
+                 <<",\"cold_preview_fallbacks\":"<<cold_preview_fallbacks<<",\"cold_preview_packets\":"<<cold_preview_packets
+                 <<",\"cold_preview_presented\":"<<cold_preview_presented<<",\"cold_preview_ms\":"<<cold_preview_ms
+                 <<",\"cold_preview_reason\":";
+        Diagnostics::string(cold_preview_reason,out);
+        out<<",\"cold_shadow_attempts\":"<<shadow_attempts<<",\"cold_shadow_matches\":"<<shadow_matches
                  <<",\"cold_shadow_fallbacks\":"<<shadow_fallbacks<<",\"cold_shadow_packets\":"<<shadow_packets
                  <<",\"cold_shadow_ms\":"<<shadow_ms<<",\"cold_shadow_reason\":";
         Diagnostics::string(shadow_reason,out);
@@ -203,7 +211,40 @@ struct NativeEngine::Impl {
     bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false,idle_index=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
-    bool shadow_enabled=false;
+    bool shadow_enabled=false,fast_preview=false;
+    std::optional<size_t> provisional_position;
+    std::atomic<bool> verified_render_ready{false}, preview_render_disabled{false};
+    std::optional<D3D11_TEXTURE2D_DESC> preview_seed_texture;
+    struct FileGuard{
+        HANDLE handle=INVALID_HANDLE_VALUE;
+        ~FileGuard(){reset();}
+        void reset(){if(handle!=INVALID_HANDLE_VALUE){CloseHandle(handle);handle=INVALID_HANDLE_VALUE;}}
+        bool open(const std::wstring& path){
+            reset();
+            std::error_code ec;
+            const auto absolute=std::filesystem::absolute(std::filesystem::path(path),ec);
+            if(ec)return false;
+            const auto root=absolute.root_path();
+            const auto kind=GetDriveTypeW(root.c_str());
+            if(kind!=DRIVE_FIXED&&kind!=DRIVE_REMOVABLE)return false;
+            handle=CreateFileW(absolute.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(handle==INVALID_HANDLE_VALUE)return false;
+            if(GetFileType(handle)!=FILE_TYPE_DISK){reset();return false;}
+            return true;
+        }
+        bool same(const std::filesystem::path& path)const{
+            if(handle==INVALID_HANDLE_VALUE)return false;
+            FileGuard other;if(!other.open(path.wstring()))return false;
+            BY_HANDLE_FILE_INFORMATION a{},b{};
+            return GetFileInformationByHandle(handle,&a)&&GetFileInformationByHandle(other.handle,&b)&&
+                (a.nFileIndexHigh||a.nFileIndexLow)&&a.dwVolumeSerialNumber==b.dwVolumeSerialNumber&&a.nFileIndexHigh==b.nFileIndexHigh&&
+                a.nFileIndexLow==b.nFileIndexLow&&a.nFileSizeHigh==b.nFileSizeHigh&&a.nFileSizeLow==b.nFileSizeLow&&
+                CompareFileTime(&a.ftLastWriteTime,&b.ftLastWriteTime)==0;
+        }
+        FileGuard()=default;
+        FileGuard(const FileGuard&)=delete;
+        FileGuard& operator=(const FileGuard&)=delete;
+    } source_lock;
     unsigned shadow_cap=256;
     std::optional<probe::mp4::Map> shadow_map;
     std::filesystem::path shadow_path;
@@ -290,7 +331,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;hdr_color.reset();first_hdr.reset();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;fast_preview=false;source_lock.reset();provisional_position.reset();preview_seed_texture.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
         aligned_count=0;aligned_start={};aligned_seed_seconds={};
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
@@ -305,6 +346,15 @@ struct NativeEngine::Impl {
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
         full_clip=opts.index_seconds==0;
         idle_index=opts.idle_index&&opts.progressive;
+        fast_preview=opts.cold_seek_fast_preview;
+        provisional_position.reset();preview_seed_texture.reset();verified_render_ready.store(false);preview_render_disabled.store(false);
+        require(!fast_preview||!opts.cold_seek_shadow,"COLD_MODE_CONFLICT");
+        if(fast_preview){
+            require(full_clip&&opts.progressive&&paths.size()==1,"COLD_PREVIEW_SCOPE");
+            require(opts.cold_seek_packet_cap>0&&opts.cold_seek_packet_cap<=256,"COLD_PREVIEW_BUDGET");
+            // A writer or replaceable source is ineligible, not a failed open.
+            if(!source_lock.open(paths[0]))r.cold_preview_reason="COLD_SOURCE_LOCK_UNAVAILABLE";
+        }
         idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_test_limit.store(0);
         require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
         require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
@@ -365,11 +415,13 @@ struct NativeEngine::Impl {
         total_sets=prediction.value_or(expected);
         shadow_enabled=opts.cold_seek_shadow;
         shadow_cap=opts.cold_seek_packet_cap;
-        if(shadow_enabled){
+        if(shadow_enabled||fast_preview){
             require(full_clip&&opts.progressive&&paths.size()==1&&shadow_cap>0&&shadow_cap<=256,"COLD_SHADOW_SCOPE");
             // Candidate parser failures are diagnostic fallback, not open failures.
             try{
-                shadow_path=paths[0];shadow_size=std::filesystem::file_size(shadow_path);
+                shadow_path=paths[0];
+                require(!fast_preview||source_lock.same(shadow_path),"COLD_SOURCE_LOCK_UNAVAILABLE");
+                shadow_size=std::filesystem::file_size(shadow_path);
                 shadow_stamp=std::filesystem::last_write_time(shadow_path);
                 auto map=probe::mp4::read_map(shadow_path);
                 const auto* stream=dec[0]->stream();
@@ -378,7 +430,11 @@ struct NativeEngine::Impl {
                     stream->start_time==0&&stream->duration>0&&uint64_t(stream->duration)==map.duration&&
                     map.codec==r.inputs[0].diag.codec,"COLD_METADATA_MISMATCH");
                 shadow_map=std::move(map);
-            }catch(const std::exception&){shadow_map.reset();r.shadow_reason="COLD_METADATA_INELIGIBLE";}
+            }catch(const std::exception&){
+                shadow_map.reset();auto& reason=fast_preview?r.cold_preview_reason:r.shadow_reason;
+                if(reason.empty())reason="COLD_METADATA_INELIGIBLE";
+                source_lock.reset();
+            }
         }
         if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
             full_clip?first.duration_s:aligned?static_cast<double>(expected)/first.fps:opts.index_seconds,
@@ -415,6 +471,10 @@ struct NativeEngine::Impl {
                 }
                 if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 const auto pts=checked_pts(frame,in.diag);
+                if(fast_preview&&render&&r.indexed==0&&i==0){
+                    auto* tex=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+                    if(tex){D3D11_TEXTURE2D_DESC desc{};tex->GetDesc(&desc);preview_seed_texture=desc;}
+                }
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 if(aligned&&r.indexed==0){
                     skipped->accept(normalized[i]);
@@ -455,7 +515,7 @@ struct NativeEngine::Impl {
             }
             if(progressive)progressive->append(r.indexed,row,final);
             if(shadow_map&&r.indexed==0&&row[0].pts!=shadow_map->samples[shadow_map->presentation[0].sample].pts){
-                shadow_map.reset();r.shadow_reason="COLD_SEED_MISMATCH";
+                shadow_map.reset();(fast_preview?r.cold_preview_reason:r.shadow_reason)="COLD_SEED_MISMATCH";
             }
             ++r.indexed;
         }
@@ -560,10 +620,10 @@ struct NativeEngine::Impl {
         if(!bytes)cacheable=false;else set.bytes+=bytes;
         set.frames.push_back(std::move(ref));
     }
-    // Opt-in shadow lane: use the real native Decoder on this worker, with
-    // its own demuxer/codec and the existing shared GPU device if applicable.
-    // It never changes the authoritative decoder cursor, cache, index or queue.
-    std::optional<ShadowEvidence> cold_shadow(const probe::NavRequest& request,NavResult& result){
+    // Opt-in candidate lane uses an independent demuxer/codec on this worker.
+    // Shadow hashes for comparison; preview returns a separate provisional
+    // frame. Neither changes the authoritative decoder cursor/cache/index.
+    std::optional<ShadowEvidence> cold_candidate(const probe::NavRequest& request,NavResult& result){
         result.shadow_attempted=true;
         const auto start=Clock::now();
         std::optional<ShadowEvidence> proof;
@@ -571,7 +631,7 @@ struct NativeEngine::Impl {
         try{
             require(bool(shadow_map),"COLD_METADATA_INELIGIBLE");
             auto unchanged=[&]{
-                return shadow_size==std::filesystem::file_size(shadow_path)&&
+                return (!fast_preview||source_lock.same(shadow_path))&&shadow_size==std::filesystem::file_size(shadow_path)&&
                     shadow_stamp==std::filesystem::last_write_time(shadow_path);
             };
             require(unchanged(),"COLD_SOURCE_CHANGED");
@@ -596,17 +656,38 @@ struct NativeEngine::Impl {
                 validate_progressive_frame(f);
                 require(f->decode_error_flags==0,"COLD_DECODE_ERROR");
                 if(!guard->frame(pts))continue;
-                auto evidence=shadow_evidence(f,hw);
+                std::optional<ShadowEvidence> evidence;
+                std::shared_ptr<FrameSet> preview;
+                if(fast_preview){
+                    if(render){
+                        auto* texture=reinterpret_cast<ID3D11Texture2D*>(f->data[0]);
+                        require(texture&&preview_seed_texture,"COLD_PREVIEW_TEXTURE");
+                        D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
+                        const auto& seed=*preview_seed_texture;
+                        ComPtr<ID3D11Device> device;texture->GetDevice(&device);
+                        require(device.Get()==dec[0]->gpu()->device&&
+                            reinterpret_cast<uintptr_t>(f->data[1])<desc.ArraySize&&
+                            desc.Width==seed.Width&&desc.Height==seed.Height&&desc.Format==seed.Format&&
+                            desc.MipLevels==seed.MipLevels&&desc.SampleDesc.Count==seed.SampleDesc.Count&&
+                            desc.BindFlags==seed.BindFlags,"COLD_PREVIEW_TEXTURE_MISMATCH");
+                    }
+                    preview=std::make_shared<FrameSet>();
+                    bool cacheable=false;
+                    retain(*preview,f,cacheable);
+                    preview->bytes=0; // never enters authoritative cache
+                }else evidence=shadow_evidence(f,hw);
                 if(hold_after_decode.load()){
                     held_generation.store(request.generation);
                     while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
                 }
                 checkpoint();require(unchanged(),"COLD_SOURCE_CHANGED");
-                proof=std::move(evidence);break;
+                if(fast_preview){result.set=std::move(preview);result.provisional=true;}
+                else proof=std::move(evidence);
+                break;
             }
-            require(bool(proof),"COLD_TARGET_NOT_DECODED");
+            require(bool(proof)||result.provisional,"COLD_TARGET_NOT_DECODED");
         }catch(const std::exception& e){
-            proof.reset();
+            proof.reset();result.set.reset();result.provisional=false;
             const std::string reason=e.what();
             result.shadow_reason=reason.rfind("COLD_",0)==0?reason:"COLD_NATIVE_FAILURE";
         }
@@ -620,9 +701,12 @@ struct NativeEngine::Impl {
     bool progressive_resolve(const probe::NavRequest& request,NavResult& result,bool index_only=false){
         const auto target=request.ordinal;
         std::optional<ShadowEvidence> shadow;
-        if(shadow_enabled&&!index_only&&!request.paced&&target>=progressive->size()){
-            shadow=cold_shadow(request,result);
+        const bool preview_eligible=fast_preview&&(!render||
+            (verified_render_ready.load()&&!preview_render_disabled.load()));
+        if((shadow_enabled||preview_eligible)&&!index_only&&!request.paced&&target>=progressive->size()){
+            shadow=cold_candidate(request,result);
             if(!mailbox->current(request.generation))return false;
+            if(result.provisional)return true;
         }
         if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
         // A partially indexed full clip must re-establish its origin cursor
@@ -676,6 +760,11 @@ struct NativeEngine::Impl {
                 if(!mailbox->current(request.generation))return false;
                 const bool final=fast_full_clip&&n+1==total_sets;
                 progressive->append(n,row,final);
+                // A disagreement with the authoritative prefix permanently
+                // disables future provisional navigation for this open.
+                if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
+                    shadow_map.reset();
+                }
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
             }
         }
@@ -786,7 +875,38 @@ struct NativeEngine::Impl {
             if(!result->error.empty())throw std::runtime_error(result->error);
             require(result->set&&result->set->frames.size()==r.inputs.size(),"NAV_INCOMPLETE_SET");
             r.decode_work+=result->decoded;
-            if(result->shadow_attempted){
+            if(fast_preview&&result->shadow_attempted){
+                ++r.cold_preview_attempts;r.cold_preview_packets+=result->shadow_packets;
+                r.cold_preview_ms+=result->shadow_ms;
+                if(!result->provisional)++r.cold_preview_fallbacks;
+                r.cold_preview_reason=result->shadow_reason;
+            }
+            if(result->provisional){
+                require(fast_preview&&!paced&&!drop,"COLD_PREVIEW_PUBLICATION_SCOPE");
+                if(render){
+                    std::vector<AVFrame*> frames{result->set->frames.at(0).get()};
+                    try{
+                        if(hdr_renderer)hdr_renderer->draw(*frames[0]);
+                        else renderer->draw(frames,static_cast<UINT>(r.accepted+r.cold_preview_presented));
+                    }catch(const std::exception&){
+                        // No Present occurred. Retry with the authoritative
+                        // worker and disable provisional rendering for this open.
+                        preview_render_disabled.store(true);
+                        ++r.cold_preview_fallbacks;r.cold_preview_reason="COLD_PREVIEW_RENDER_FALLBACK";
+                        generation=mailbox->start(desired,desired,false);
+                        issued=progress_at=Clock::now();progress_count=progressive->size();
+                        observed_worker_progress=worker_progress.load();r.active_input=-1;
+                        return false;
+                    }
+                    // Present/device failure is not a candidate rejection.
+                    if(hdr_renderer)hdr_renderer->present(false);else renderer->present(false);
+                    ++r.cold_preview_presented;
+                }
+                provisional_position=desired;++r.cold_preview_accepted;
+                pending=false;r.active_input=-1;
+                return true;
+            }
+            if(result->shadow_attempted&&!fast_preview){
                 ++r.shadow_attempts;r.shadow_packets+=result->shadow_packets;r.shadow_ms+=result->shadow_ms;
                 if(result->shadow_matched)++r.shadow_matches;else ++r.shadow_fallbacks;
                 r.shadow_reason=result->shadow_reason;
@@ -797,8 +917,9 @@ struct NativeEngine::Impl {
                 if(render){
                     std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
                     if(hdr_renderer){hdr_renderer->draw(*frames.at(0));hdr_renderer->present(paced);}
-                    else{renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);}
+                    else{renderer->draw(frames,static_cast<UINT>(r.accepted+r.cold_preview_presented));renderer->present(paced);}
                     ++r.accepted_present;
+                    if(fast_preview)verified_render_ready.store(true);
                 }
                 if(paced){++r.play_accepted;if(render)++r.play_presented;}
                 if(!hw)r.sw_luma_checks+=r.inputs.size();
@@ -811,7 +932,7 @@ struct NativeEngine::Impl {
                     else if(state.position()&&*state.position()>0&&desired+1==*state.position())add(r.backward,ms);
                     else add(r.jump,ms);
                 }
-                state.commit(desired);++r.accepted;
+                state.commit(desired);provisional_position.reset();++r.accepted;
                 if(r.accepted_ordinals.size()<128)r.accepted_ordinals.push_back(desired);
             }
             if(desired==range_end)pending=false;else ++desired;
@@ -897,7 +1018,10 @@ void NativeEngine::seek(size_t ordinal){
 void NativeEngine::play(){
     auto& i=*impl_;i.check_owner();i.require_render_ready();
     if(i.state.state()==EngineState::playing)return;
-    const size_t first=i.state.next_play_ordinal(i.total_sets);
+    // Playback from a provisional preview starts by authoritatively
+    // decoding that ordinal again. Never skip the provisional target.
+    const auto verified_next=i.state.next_play_ordinal(i.total_sets);
+    const size_t first=i.provisional_position.value_or(verified_next);
     i.start_range(first,i.total_sets-1,true);
 }
 void NativeEngine::pause(){
@@ -906,7 +1030,7 @@ void NativeEngine::pause(){
 }
 void NativeEngine::stop(){
     auto& i=*impl_;i.check_owner();i.state.require_operational();
-    i.cancel_work();i.cache->clear();i.state.stop();
+    i.cancel_work();i.cache->clear();i.provisional_position.reset();i.state.stop();
 }
 void NativeEngine::close(){
     auto& i=*impl_;i.check_owner();
@@ -923,7 +1047,7 @@ EngineSnapshot NativeEngine::snapshot()const{
     auto& i=*impl_;i.check_owner();EngineSnapshot s;
     s.state=i.state.state();s.error=i.r.error;
     if(s.state==EngineState::closed)return s;
-    s.position=i.state.position();
+    s.position=i.state.position();s.provisional_position=i.provisional_position;
     if(i.pending)s.target=i.desired;
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;

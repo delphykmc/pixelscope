@@ -18,6 +18,7 @@ struct EngineOptions {
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
     bool idle_index=false; // opt-in paused-only contiguous decoder warmup
+    bool cold_seek_fast_preview=false; // C++ opt-in: provisional, never a verified ordinal
     bool cold_seek_shadow=false; // diagnostic C++ only: no provisional publication
     unsigned cold_seek_packet_cap=256; // diagnostic budget, 1..256
     std::vector<int32_t> frame_offsets; // empty: original open; aligned: 2–4 SDR CFR, reference 0
@@ -25,6 +26,7 @@ struct EngineOptions {
 struct EngineSnapshot {
     EngineState state=EngineState::closed;
     std::optional<std::size_t> position;
+    std::optional<std::size_t> provisional_position; // displayed candidate; position stays last verified
     std::optional<std::size_t> target;
     std::size_t indexed_sets=0, expected_sets=0, container_sets=0;
     unsigned width=0,height=0;
