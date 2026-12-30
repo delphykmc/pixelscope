@@ -17,7 +17,11 @@ if (-not $Python) {
     if (Test-Path -LiteralPath $localPython -PathType Leaf) { $Python = $localPython }
     else { $Python = 'python' }
 }
-$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+# Bare python can resolve multiple Applications on PATH; choose exactly the
+# first (the shell's usual resolution), not a stringified array of paths.
+$pythonCommand = Get-Command $Python -CommandType Application -ErrorAction Stop |
+    Select-Object -First 1
+$Python = $pythonCommand.Source
 $previousPythonPath = $env:PYTHONPATH
 Push-Location $root
 try {
