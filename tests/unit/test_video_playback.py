@@ -75,7 +75,6 @@ class PlaybackTests(unittest.TestCase):
         self.playback.tick()
         self.assertIsNotNone(self.playback.first_present_ms)
 
-
     def enable_primed_viewer(self):
         self.playback = Playback(self.session, prime_first_frame=True)
         self.playback.open(("C:\\a.mp4",), 60, 123)

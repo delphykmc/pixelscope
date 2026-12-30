@@ -527,9 +527,7 @@ class VideoViewer(QMainWindow):
         else:
             self.progress.setRange(0, 0)
             self.progress.setFormat("")
-        self.progress.setVisible(
-            (loading or seeking) and not self._error and not self._cancel_load
-        )
+        self.progress.setVisible((loading or seeking) and not self._error and not self._cancel_load)
         if (playback and playback.faulted) or self._fatal_runtime:
             self.status.setText(
                 f"Video error: {self._error}. Native session faulted; polling disabled. "

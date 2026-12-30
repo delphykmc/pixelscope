@@ -374,6 +374,7 @@ def test_manual_alignment_open_and_common_frame_label(qtbot, monkeypatch):
         viewer._playback = None
         viewer.close()
 
+
 def test_viewer_open_phases_and_measured_seek_progress(qtbot):
     from pixelscope.ui.video_viewer import VideoViewer
     from pixelscope.video.playback import Playback
