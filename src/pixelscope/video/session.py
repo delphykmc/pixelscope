@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes as c
 import itertools
+import math
 import ntpath
 import re
 import threading
@@ -59,6 +60,8 @@ class Snapshot:
     last_completed_id: int
     error: str | None
     container_sets: int | None = None
+    alignment_starts: tuple[int, ...] = ()
+    alignment_seed_pts: tuple[float, ...] = ()
 
 
 def _error(raw: bytes) -> str | None:
@@ -104,6 +107,18 @@ def _integer(value: object, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
+def alignment_starts(offsets: tuple[int, ...], count: int) -> tuple[int, ...]:
+    if not (
+        2 <= count <= 4
+        and len(offsets) == count
+        and all(_integer(x, -300, 300) for x in offsets)
+        and offsets[0] == 0
+        and max(offsets) - min(offsets) <= 300
+    ):
+        raise ValueError("Alignment requires reference 0 and a maximum span of 300 frames")
+    return tuple(x - min(offsets) for x in offsets)
+
+
 class NativeFaultLatch:
     """Shared by a runtime's sessions. Serialize short ABI calls across handles."""
 
@@ -137,6 +152,9 @@ class Session:
         self._expected: int | None = None
         self._container: int | None = None
         self._full_clip = False
+        self._aligned_offsets: tuple[int, ...] | None = None
+        self._alignment_starts: tuple[int, ...] = ()
+        self._alignment_seed_pts: tuple[float, ...] = ()
         self._seek: tuple[Request, int, int] | None = None
         self._seek_done = False
 
@@ -188,6 +206,7 @@ class Session:
         cache_mib: int = 0,
         preview: bool = False,
         hwnd: int = 0,
+        frame_offsets: tuple[int, ...] | None = None,
     ) -> Request | None:
         """Submit progressive OPEN. None means backpressure, not accepted."""
         self._guard()
@@ -217,21 +236,40 @@ class Session:
             and (bool(hwnd) == (mode == a.Mode.RENDER))
         ):
             raise ValueError("invalid OPEN options")
+        if frame_offsets is not None:
+            frame_offsets = tuple(frame_offsets)
+            if seconds == 0:
+                raise ValueError("Alignment requires a positive Range")
+            alignment_starts(frame_offsets, len(path_tuple))
         opts = a.abi(a.Open)
         opts.mode, opts.stream_count = mode, len(path_tuple)
         opts.index_seconds, opts.cache_mib = seconds, cache_mib
         opts.preview, opts.hwnd = preview, hwnd
         for index, path in enumerate(path_tuple):
             opts.paths[index] = path
-        request = self._admit(
-            a.Command.OPEN, self._epoch + 1, self._lib.pv_submit_open_progressive, c.byref(opts)
-        )
+        if frame_offsets is None:
+            request = self._admit(
+                a.Command.OPEN, self._epoch + 1, self._lib.pv_submit_open_progressive, c.byref(opts)
+            )
+        else:
+            offsets = (c.c_int32 * len(frame_offsets))(*frame_offsets)
+            request = self._admit(
+                a.Command.OPEN,
+                self._epoch + 1,
+                self._lib.pv_submit_open_aligned,
+                c.byref(opts),
+                offsets,
+                len(frame_offsets),
+            )
         if request:
             self._epoch += 1
             self._opened = False
             self._expected = None
             self._container = None
             self._full_clip = seconds == 0
+            self._aligned_offsets = frame_offsets
+            self._alignment_starts = ()
+            self._alignment_seed_pts = ()
             self._seek = None
         return request
 
@@ -308,6 +346,9 @@ class Session:
                 self._opened, self._expected = False, None
                 self._container = None
                 self._full_clip = False
+                self._aligned_offsets = None
+                self._alignment_starts = ()
+                self._alignment_seed_pts = ()
                 self._seek = None
             elif self._seek is not None:
                 if request == self._seek[0]:
@@ -361,6 +402,29 @@ class Session:
                 ):
                     raise a.VideoError("ABI_FULL_CLIP_COUNT")
                 self._container = bound.value
+            if self._aligned_offsets is not None:
+                starts, times = [], []
+                for i, want in enumerate(
+                    alignment_starts(self._aligned_offsets, len(self._aligned_offsets))
+                ):
+                    first, pts = a.U64(), c.c_double()
+                    a.check(
+                        self._call(
+                            "ALIGNMENT",
+                            self._lib.pv_get_alignment_seed,
+                            self._handle,
+                            i,
+                            c.byref(first),
+                            c.byref(pts),
+                        ),
+                        "ALIGNMENT",
+                    )
+                    if first.value != want or not math.isfinite(pts.value):
+                        raise a.VideoError("ABI_ALIGNMENT_SEED")
+                    starts.append(first.value)
+                    times.append(pts.value)
+                self._alignment_starts = tuple(starts)
+                self._alignment_seed_pts = tuple(times)
             self._expected = out.value
         expected = (
             self._expected
@@ -376,7 +440,7 @@ class Session:
         # Full-clip bounds can be predicted from the edit-aware demux index.
         # Native publishes the last verified row only after decoder EOF.
         if (
-            self._full_clip
+            (self._full_clip or self._aligned_offsets is not None)
             and expected is not None
             and state
             in (
@@ -392,7 +456,9 @@ class Session:
                 and (not s.has_position or s.position < s.indexed_sets)
             )
         ):
-            raise a.VideoError("ABI_FULL_CLIP_COUNT")
+            raise a.VideoError(
+                "ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT"
+            )
         return Snapshot(
             self._session,
             self._epoch,
@@ -420,6 +486,8 @@ class Session:
             s.last_completed_id,
             _error(s.error),
             self._container if expected is not None else None,
+            self._alignment_starts if expected is not None else (),
+            self._alignment_seed_pts if expected is not None else (),
         )
 
     def request_shutdown(self) -> None:
