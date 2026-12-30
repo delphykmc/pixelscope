@@ -22,6 +22,8 @@ extern "C" {
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -239,6 +241,36 @@ public:
         av(avcodec_open2(codec_.get(), decoder, nullptr), "open decoder");
     }
     AVStream* stream() const { return format_->streams[stream_]; }
+    // MOV's public index is edit-list adjusted. It is a count prediction,
+    // never a source of presentation timestamps or proof of decoder output.
+    std::optional<size_t> predicted_playable_count() const {
+        if(!format_->iformat||!format_->iformat->name||
+           std::string(format_->iformat->name).find("mov,")!=0||
+           !format_->pb||!(format_->pb->seekable&AVIO_SEEKABLE_NORMAL))return std::nullopt;
+        const auto count=stream()->nb_frames;
+        const int entries=avformat_index_get_entries_count(stream());
+        if(count<=0||count>18000||entries!=count)return std::nullopt;
+        std::set<int64_t> positions;
+        std::optional<int64_t> previous;
+        size_t playable=0;
+        for(int i=0;i<entries;++i){
+            const auto* entry=avformat_index_get_entry(stream(),i);
+            if(!entry||entry->pos<0||entry->size<=0||entry->timestamp==AV_NOPTS_VALUE||
+                (previous&&entry->timestamp<=*previous)||!positions.insert(entry->pos).second)return std::nullopt;
+            previous=entry->timestamp;
+            if(!(entry->flags&AVINDEX_DISCARD_FRAME))++playable;
+        }
+        if(!playable||static_cast<size_t>(count)-playable>2)return std::nullopt;
+        return playable;
+    }
+    int64_t earliest_seek_pts(int64_t first) const {
+        // MOV keyframe lookup uses decode timestamps; first displayed PTS may
+        // be after an edit-list preroll keyframe. Use the earliest indexed DTS.
+        const auto* entry=avformat_index_get_entry(stream(),0);
+        if(entry&&entry->timestamp!=AV_NOPTS_VALUE)first=std::min(first,entry->timestamp);
+        if(stream()->start_time!=AV_NOPTS_VALUE)first=std::min(first,stream()->start_time);
+        return first;
+    }
     double fps() const { return av_q2d(av_guess_frame_rate(format_.get(), stream(), nullptr)); }
     AVBufferRef* device_ref() const { return codec_->hw_device_ctx; }
     AVD3D11VADeviceContext* gpu() const {
@@ -247,10 +279,10 @@ public:
     }
     // Call only on the exclusive decoder owner, after releasing old queued
     // frames. Timestamp is in this stream's time base, not microseconds.
-    void seek_to_pts(int64_t pts) {
+    bool seek_to_pts(int64_t pts) {
         av_frame_unref(frame_.get());av_packet_unref(packet_.get());
-        av(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD),"seek keyframe");
-        avcodec_flush_buffers(codec_.get());flushing_=false;
+        if(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD)<0)return false;
+        avcodec_flush_buffers(codec_.get());flushing_=false;return true;
     }
     AVFrame* next() {
         av_frame_unref(frame_.get());

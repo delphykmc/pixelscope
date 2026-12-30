@@ -112,7 +112,8 @@ def run(dll: Path, video: Path, ffprobe: Path, single: bool = False, removed: in
             original = U64()
             assert lib.pv_get_container_sets(session, c.byref(original)) == 0
             assert original.value == container
-            assert expected.value == count and status().indexed_sets == count
+            assert expected.value == count
+            assert status().indexed_sets == 1, "complete MP4 index must seed only at OPEN"
             command(2)
             wait(lambda: status().state == 5, timeout=pts[-1] - pts[0] + 30)
             s = status()

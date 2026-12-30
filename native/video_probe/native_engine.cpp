@@ -144,7 +144,7 @@ struct NativeEngine::Impl {
     EngineStateMachine state;
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
-    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false;
+    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     uint64_t generation=0;
@@ -160,6 +160,9 @@ struct NativeEngine::Impl {
     std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
+    std::vector<bool> from_origin;
+    std::atomic<uint64_t> worker_progress{0};
+    uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
     std::atomic<uint64_t> held_generation{0};
     std::thread worker;
@@ -178,6 +181,7 @@ struct NativeEngine::Impl {
     void collect_progress(){
         if(!progressive)return;
         const auto count=progressive->size();
+        if(full_clip&&count==total_sets)r.playable_sets=count;
         for(;r.indexed<count;++r.indexed)
             for(size_t i=0;i<r.inputs.size();++i)
                 r.inputs[i].diag.observe(progressive->at(r.indexed,i).seconds);
@@ -185,7 +189,8 @@ struct NativeEngine::Impl {
     bool request_live(){
         if(!progressive)return seconds(issued)<30;
         const auto count=progressive->size();
-        if(count!=progress_count){progress_count=count;progress_at=Clock::now();}
+        const auto work=worker_progress.load();
+        if(count!=progress_count||work!=observed_worker_progress){progress_count=count;observed_worker_progress=work;progress_at=Clock::now();}
         return seconds(progress_at)<30;
     }
     void finish_clock(){
@@ -218,7 +223,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
     }
@@ -258,25 +263,29 @@ struct NativeEngine::Impl {
         size_t expected=0;
         if(full_clip){
             // MP4 sample-table count is only the bounded upper limit. Full clip
-            // publishes its playable count only after actual decoder EOF.
+            // predicts using an edit-aware index only when complete; EOF verifies it.
             const auto count=dec.front()->stream()->nb_frames;
             require(std::isfinite(first.duration_s)&&first.duration_s>0&&first.duration_s<=600,"FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN");
             require(count>0&&count<=18000,"FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN");
             expected=static_cast<size_t>(count);r.container_sets=expected;
         }else expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
-        total_sets=expected;
-        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,full_clip?first.duration_s:opts.index_seconds,full_clip);
+        const auto prediction=full_clip&&dec.front()->stream()->duration>0
+            ?dec.front()->predicted_playable_count():std::nullopt;
+        fast_full_clip=prediction.has_value();
+        total_sets=prediction.value_or(expected);
+        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
+            full_clip?first.duration_s:opts.index_seconds,full_clip,prediction.value_or(0));
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
-        while(full_clip||r.indexed<initial){
+        while((full_clip&&!fast_full_clip)||r.indexed<initial){
             probe::IndexedRow row{};
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
                 auto* frame=dec[i]->next();auto& in=r.inputs[i];
-                if(full_clip){
+                if(full_clip&&!fast_full_clip){
                     if(!frame){
                         if(r.indexed!=expected)require(dec[i]->stream()->duration>0,"FULL_CLIP_EDIT_DURATION_MISMATCH");
                         total_sets=progressive->seal_full_clip();
@@ -285,6 +294,7 @@ struct NativeEngine::Impl {
                     }
                     require(r.indexed<expected,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 }
+                if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 const auto pts=checked_pts(frame,in.diag);
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 in.diag.observe(normalized[i]);in.index.append(pts);
@@ -314,7 +324,13 @@ struct NativeEngine::Impl {
             }
             if(full_clip&&r.playable_sets)break;
             timeline.accept(normalized);
-            if(progressive)progressive->append(r.indexed,row);
+            const bool final=fast_full_clip&&total_sets==1;
+            if(final){
+                open_checkpoint(opts.open_cancel);
+                require(!dec.front()->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                open_checkpoint(opts.open_cancel);
+            }
+            if(progressive)progressive->append(r.indexed,row,final);
             ++r.indexed;
         }
         open_checkpoint(opts.open_cancel);
@@ -333,8 +349,11 @@ struct NativeEngine::Impl {
         period=1.0/r.inputs.front().diag.fps;
         mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
         cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
-        position.resize(paths.size());
-        if(progressive&&!full_clip)for(auto& p:position)p=0;
+        position.resize(paths.size());from_origin.resize(paths.size(),false);
+        if(progressive&&(!full_clip||(fast_full_clip&&total_sets>1))){
+            for(size_t i=0;i<paths.size();++i){position[i]=0;from_origin[i]=true;}
+        }
+        worker_progress.store(0);observed_worker_progress=0;
         worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
         state.opened();r.stage="ready";
     }
@@ -351,26 +370,63 @@ struct NativeEngine::Impl {
         const auto& d=r.inputs.front().diag;
         require(frame_rotation_matches(*f,d.rotation_quarters,d.phone_preview),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
     }
-    // Decode an already verified ordinal, never substitute a nearby frame.
-    AVFrame* progressive_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result){
-        const auto wanted=progressive->at(target,i);
-        std::optional<size_t> previous;
-        if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
-        else dec[i]->seek_to_pts(wanted.pts);
-        for(size_t work=0;work<total_sets+18000;++work){
+    // Exact target resolution shared by progressive and pre-indexed paths.
+    // A successful keyframe seek is not proof of an exact output ordinal:
+    // B-frame reorder/edit-list preroll can skip or return unindexed PTS.
+    AVFrame* resolve_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
+                              bool require_origin=false){
+        const auto& in=r.inputs[i];
+        const auto pts_at=[&](size_t n){return progressive?progressive->at(n,i).pts:in.index.at(n);};
+        const auto find=[&](int64_t pts){return progressive?progressive->find(i,pts):in.index.find(pts);};
+        const auto wanted=pts_at(target),first=pts_at(0);
+        const auto wanted_luma=hw?0:progressive?progressive->at(target,i).luma:in.luma.at(target);
+        const size_t limit=total_sets+18000;
+        const bool forward=position[i]&&*position[i]<target&&target-*position[i]<=30
+            &&(!require_origin||from_origin[i]);
+        const int begin=(require_origin&&!forward)||(fast_full_clip&&target==0)?2:forward?0:1;
+        const char* reason="NAV_SEEK_WORK_LIMIT";
+        // 0: trusted short forward continuation. 1: ordinary keyframe seek.
+        // 2: replay the verified prefix from the earliest seekable DTS.
+        for(int attempt=begin;attempt<=2;++attempt){
+            if(require_origin&&attempt==1)continue;
             if(!mailbox->current(request.generation))return nullptr;
-            auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
-            validate_progressive_frame(frame);
-            if(pts<progressive->at(0,i).pts){require(!previous,"NAV_SEEK_REWIND");continue;}
-            const auto ordinal=progressive->find(i,pts);
-            require(ordinal&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
-            require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
-            previous=ordinal;
-            if(*ordinal!=target)continue;
-            if(!hw)require(luma_hash(frame)==wanted.luma,"NAV_SW_LUMA_MISMATCH");
-            position[i]=target;return frame;
+            std::optional<size_t> previous=attempt==0?position[i]:std::nullopt;
+            bool origin=attempt==0&&from_origin[i];
+            position[i].reset();from_origin[i]=false;
+            if(attempt!=0&&!dec[i]->seek_to_pts(attempt==1?wanted:dec[i]->earliest_seek_pts(first))){
+                reason="NAV_SEEK_KEYFRAME_FAILED";continue;
+            }
+            reason="NAV_SEEK_WORK_LIMIT";
+            for(size_t work=0;work<limit;++work){
+                if(!mailbox->current(request.generation))return nullptr;
+                auto* frame=dec[i]->next();
+                if(!frame){reason="NAV_EARLY_EOF";break;}
+                const auto pts=checked_pts(frame,in.diag);++result.decoded;++worker_progress;
+                if(progressive)validate_progressive_frame(frame);
+                if(hold_after_decode.load()){
+                    held_generation.store(request.generation);
+                    while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+                }
+                if(!mailbox->current(request.generation))return nullptr;
+                if(pts<first){if(previous){reason="NAV_SEEK_REWIND";break;}continue;}
+                const auto ordinal=find(pts);
+                if(!ordinal||*ordinal>target){reason="NAV_SEEK_OVERSHOT_OR_UNINDEXED";break;}
+                if((previous&&*ordinal!=*previous+1)||(attempt==2&&!previous&&*ordinal!=0)){
+                    reason="NAV_SEEK_DISCONTINUITY";break;
+                }
+                if(!hw&&(*ordinal==target||(attempt==2&&!previous))){
+                    const auto hash=*ordinal==target?wanted_luma:
+                        progressive?progressive->at(*ordinal,i).luma:in.luma.at(*ordinal);
+                    if(luma_hash(frame)!=hash){reason="NAV_SW_LUMA_MISMATCH";break;}
+                }
+                if(attempt==2&&!previous&&*ordinal==0)origin=true;
+                previous=ordinal;
+                if(*ordinal!=target)continue;
+                position[i]=target;from_origin[i]=origin;return frame;
+            }
         }
-        throw std::runtime_error("NAV_SEEK_WORK_LIMIT");
+        if(!mailbox->current(request.generation))return nullptr;
+        throw std::runtime_error(reason);
     }
     void retain(FrameSet& set,AVFrame* frame,bool& cacheable){
         FrameRef ref(av_frame_clone(frame));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
@@ -395,7 +451,7 @@ struct NativeEngine::Impl {
             for(size_t i=0;i<dec.size();++i){
                 result.input=static_cast<int>(i);
                 if(!mailbox->current(request.generation))return false;
-                auto* frame=progressive_existing(i,target,request,result);
+                auto* frame=resolve_existing(i,target,request,result);
                 if(!frame)return false;
                 retain(*set,frame,cacheable);
             }
@@ -406,18 +462,31 @@ struct NativeEngine::Impl {
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
                     if(!mailbox->current(request.generation))return false;
-                    if(position[i]!=std::optional<size_t>{n-1}&&!progressive_existing(i,n-1,request,result))return false;
+                    // New rows must originate from a contiguous decode from the
+                    // seed, not a potentially incomplete open-GOP seek landing.
+                    if((position[i]!=std::optional<size_t>{n-1}||(fast_full_clip&&!from_origin[i]))&&
+                       !resolve_existing(i,n-1,request,result,fast_full_clip))return false;
                     if(!mailbox->current(request.generation))return false;
+                    const bool origin=from_origin[i];
+                    position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
-                    const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
+                    if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
                     validate_progressive_frame(frame);
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
-                    position[i]=n;
                     if(n==target)retain(*set,frame,cacheable);
+                    require(!fast_full_clip||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
+                    const bool final=fast_full_clip&&n+1==total_sets;
+                    if(final){
+                        if(!mailbox->current(request.generation))return false;
+                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    }
 
                 }
                 if(!mailbox->current(request.generation))return false;
-                progressive->append(n,row);
+                const bool final=fast_full_clip&&n+1==total_sets;
+                progressive->append(n,row,final);
+                if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
             }
         }
         if(!cacheable)set->bytes=0;
@@ -443,34 +512,9 @@ struct NativeEngine::Impl {
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
                     if(!mailbox->current(request->generation)){cancelled=true;break;}
-                    const auto& in=r.inputs[i];
-                    const auto wanted=in.index.at(target);
-                    std::optional<size_t> previous;
-                    if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
-                    else dec[i]->seek_to_pts(wanted);
-                    // At most the verified prefix plus bounded pre-roll. No
-                    // approximate substitution or "nearest" frame acceptance.
-                    for(size_t work=0;;++work){
-                        if(!mailbox->current(request->generation)){cancelled=true;break;}
-                        require(work<r.indexed+18000,"NAV_SEEK_WORK_LIMIT");
-                        auto* f=dec[i]->next();const auto pts=checked_pts(f,in.diag);++result.decoded;
-                        if(hold_after_decode.load()){
-                            held_generation.store(request->generation);
-                            while(hold_after_decode.load()&&mailbox->current(request->generation))Sleep(1);
-                            if(!mailbox->current(request->generation)){cancelled=true;break;}
-                        }
-                        if(pts<in.index.at(0)){require(!previous,"NAV_SEEK_REWIND");continue;}
-                        const auto ordinal=in.index.find(pts);
-                        require(ordinal.has_value()&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
-                        require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
-                        previous=ordinal;
-                        if(*ordinal!=target)continue;
-                        if(!hw)require(luma_hash(f)==in.luma.at(target),"NAV_SW_LUMA_MISMATCH");
-                        FrameRef ref(av_frame_clone(f));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
-                        const auto bytes=frame_bytes(f,hw);
-                        if(!bytes)cacheable=false;else set->bytes+=bytes;
-                        set->frames.push_back(std::move(ref));position[i]=target;break;
-                    }
+                    auto* frame=resolve_existing(i,target,*request,result);
+                    if(!frame){cancelled=true;break;}
+                    retain(*set,frame,cacheable);
                     if(cancelled)break;
                 }
                 if(!cacheable)set->bytes=0;
@@ -479,11 +523,14 @@ struct NativeEngine::Impl {
                 }
             }catch(const std::exception& e){result.error=e.what();}
             catch(...){result.error="NAV_UNKNOWN_WORKER_ERROR";}
-            if(cancelled||!result.error.empty())for(auto& p:position)p.reset();
+            // Cursor coordinates are worker-owned and invalidated BEFORE any
+            // unverified decode. A cancelled publication does not invalidate
+            // an already verified physical cursor or committed index row.
+            if(!result.error.empty()){for(auto& p:position)p.reset();std::fill(from_origin.begin(),from_origin.end(),false);}
             if(cancelled){mailbox->abandon();continue;}
             result.service_ms=seconds(started)*1000;
             const bool failed=!result.error.empty();
-            if(!mailbox->publish(request->generation,std::move(result),failed))for(auto& p:position)p.reset();
+            mailbox->publish(request->generation,std::move(result),failed);
         }
     }
     void attach(void* native){
@@ -507,7 +554,7 @@ struct NativeEngine::Impl {
         if(paced)state.play();else state.seek();
         finish_clock();
         desired=first;range_end=last;generation=mailbox->start(first,last);
-        issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;pending=true;clock_started=false;play_start=first;++r.requests;
+        issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;observed_worker_progress=worker_progress.load();pending=true;clock_started=false;play_start=first;++r.requests;
         r.stage=paced?"playback":"navigation";
     }
     bool accept(bool paced,bool drop){

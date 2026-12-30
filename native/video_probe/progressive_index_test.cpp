@@ -77,5 +77,25 @@ int main(){
     row[0]={1,0,0,.033};outside.append(0,row);
     rejected=false;try{outside.seal_full_clip();}catch(const std::runtime_error&){rejected=true;}
     check(rejected);
+    // Edit-aware prediction is not final until the last row and decoder EOF
+    // are committed together. An unverified or inconsistent tail is invisible.
+    probe::ProgressiveIndex fast({30},12,11.0/30,true,11);
+    for(size_t n=0;n<10;++n){
+        row[0]={static_cast<int64_t>(n),n/30.0,0,1/30.0};
+        fast.append(n,row);
+    }
+    row[0]={10,10.0/30,0,1/30.0};
+    rejected=false;try{fast.append(10,row);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&fast.size()==10&&!fast.relative(10,0));
+    auto wrong=row;wrong[0].duration_seconds=.1;
+    rejected=false;try{fast.append(10,wrong,true);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&fast.size()==10);
+    fast.append(10,row,true);
+    check(fast.size()==11&&fast.find(0,10)==10);
+    rejected=false;try{fast.append(11,row,true);}catch(const std::logic_error&){rejected=true;}
+    check(rejected);
+    probe::ProgressiveIndex fast_one({30},2,1.0/30,true,1);
+    row[0]={1,0,0,1/30.0};fast_one.append(0,row,true);
+    check(fast_one.size()==1);
     std::cout<<"progressive verified prefix/transaction/PTS contract PASS\n";
 }
