@@ -1115,3 +1115,49 @@ ffmpeg -y -f lavfi -i 'testsrc2=size=160x96:rate=30:duration=3' \
 
 Fixture SHA256: `8f552e72c648d2733185b6604a3b1d4a560fbfc6060ae67c1d7f489b809de434`.
 The LGPL locked CI SDK only needs to decode this synthetic fixture.
+
+### V03c4d — seek continuation, cancellation and codec reset (draft)
+
+Extend the standalone C4c diagnostic; no engine, UI, ABI, or runtime pin
+change. Verify up to 12 subsequent presentation frames without reseeking,
+with all active plane bytes and color metadata matched to the sequential
+oracle. For trials reaching the final playable frame, require actual
+decoder and mapped-packet EOF. A failure anywhere in the trial is a
+fallback, even if the target frame itself was correct.
+
+Observed on local FFmpeg 7.1.6: the reused HEVC Main10 HLG decoder
+occasionally returned a prior frame before submitting any new video
+packet after avcodec_flush_buffers (4/21 HLG reuse-control trials).
+This is observed behavior on that version and fixture, not a diagnosis
+of every HW or FFmpeg 8 seek fault. The strict cold-seek path instead
+recreates the SW codec context while keeping the opened demuxer.
+Reject output before the first new packet after a seek. Retain the
+flush-only control in diagnostics; its mismatch count is informative,
+not a required failure on other FFmpeg versions.
+
+A caller thread requests cancellation at deterministic packet-submission
+and exact-target checkpoints; no FFmpeg resources are accessed by that
+thread. No cancelled trial is accepted; detach the scoped cancel callback
+and perform another cold seek on the same reader to the last frame and
+EOF. The packet-budget test forces a one-packet limit and requires
+recovery. These are cooperative cancellation tests, not physical
+preemption or measured cancellation latency. Default mode requires at
+least one matched trial plus cancellation and budget/tail recovery;
+long GOP input may fail qualification even if some trials match.
+Strict fixture mode additionally requires all targets to match.
+Report target_ms separately from total_trial_ms (includes continuation
+and possible EOF drain); both are diagnostic SW timings.
+
+Local FFmpeg 7.1.6 C++17 strict build: 88/88 target+continuation trials,
+961 matched subsequent frames, 12 trial EOF checks, 10/10 cancellation
+and recovery proofs, 5/5 forced budget fallback and recovery tests.
+FFmpeg 8 pinned headers syntax-check passed locally. Independent review:
+no diagnostic blocker; scoped cancellation detach and separate target
+timing included. Existing locked Windows CI invokes strict mode for
+all five fixtures. No actual Windows GPU or app validation claimed.
+
+Next: introduce an opt-in native worker path without treating the
+metadata candidate as a verified contiguous index. Preserve the
+current decoder selection, indexed timeline, queue generation, and
+EOF check on fallback. Separately qualify decoder lifecycle and GPU
+memory behavior before enabling the fast path in the app.
