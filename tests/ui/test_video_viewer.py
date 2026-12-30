@@ -325,3 +325,51 @@ def test_distinct_video_source_order_and_alignment_label(qtbot, monkeypatch):
     finally:
         pending.cancel()
         viewer.close()
+
+
+def test_manual_alignment_open_and_common_frame_label(qtbot, monkeypatch):
+    from concurrent.futures import Future
+
+    from pixelscope.ui.video_viewer import VideoViewer
+    from pixelscope.video.playback import Playback
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    pending = Future()
+    monkeypatch.setattr(viewer._executor, "submit", Mock(return_value=pending))
+    paths = ("C:\\a.mp4", "C:\\b.mp4", "C:\\c.mp4")
+    try:
+        viewer.open_paths(paths, 3, (0, 301, 0))
+        assert viewer._future is None
+        viewer.open_paths(paths, 3, (0, 3, -2))
+        assert viewer._frame_offsets == (0, 3, -2)
+        assert "Manual alignment" in viewer.sources.text()
+        viewer.close_videos()
+        viewer._tick()
+        playback = Playback(Mock(spec=Session))
+        playback.snapshot = SimpleNamespace(
+            state=State.PAUSED,
+            expected_sets=58,
+            indexed_sets=58,
+            position=7,
+            container_sets=None,
+            alignment_starts=(2, 5, 0),
+            renderer_attached=True,
+            fps=30.0,
+            play_sets=0,
+            play_presented=0,
+            play_dropped=0,
+            queue_peak_sets=0,
+            play_wall_s=0,
+        )
+        viewer._playback = playback
+        viewer._refresh()
+        assert viewer.timeline.maximum() == 57
+        assert "source frames 10/13/8" in viewer.position.text()
+    finally:
+        pending.cancel()
+        viewer._playback = None
+        viewer.close()
