@@ -42,3 +42,72 @@ options/admission rules, but OPEN completes after one verified synchronized set.
 Unverified seek targets extend the index sequentially; late invalid timing or
 format faults before accepting an invalid set. No estimated frame substitution.
 The caller should continue polling as usual. See QT_HOST.md for startup scope.
+
+
+### Full clip decoded EOF count (V02g8 candidate)
+
+Full clip (index_seconds=0, single progressive source) now performs a
+cancel-checkpointed decode/index pass to actual EOF before publishing READY.
+Container AVStream.nb_frames is a positive <=18,000 upper bound; the
+actual nonzero decoded count sets the immutable expected ordinal count.
+An overrun or shortfall greater than two is a fault. A shortfall of one or
+two is accepted only with a known stream duration and last presentation
+inside the declared duration (5 ms endpoint rounding allowance in both
+directions, not a nominal-frame-sized gap); no fabricated frames or silent truncation. The final hold is
+clamped to the edited duration for a tolerated shortfall. A shortfall is
+not by itself proof of an MP4 edit list, so report both counts, not a
+definitive diagnosis. No frame pixels retained during counting; the first
+play/seek decodes again from the verified PTS. Full-clip OPEN may take
+longer; positive prefix OPEN still seeds one row, and SDR 1–4 stream
+performance contracts are unchanged. Additive pv_get_container_sets()
+returns the original bound for full clip, zero otherwise; ABI v1 layouts
+unchanged. Existing pv_get_expected_sets() returns the playable count.
+
+### V02g11 — owner seek continuity and fast full-clip candidate (unqualified)
+
+Owner V02g9 evidence (branch 780a1837, artifact 49ee58fb, bridge d85eb16c):
+static CRT and Galaxy M2(1) full-clip EOF passed; randomized HW seeks with
+play/pause can fault at NAV_SEEK_DISCONTINUITY / NAV_SEEK_OVERSHOT_OR_UNINDEXED.
+Full OPEN measured 8.8–9.0 s for 65 s SDR and 2.6 s for M2(1).
+
+This candidate shares exact ordinal resolution for both native index paths.
+A bounded short forward continuation is attempted only with a known physical
+decoder cursor; a navigation mismatch invalidates it and retries a keyframe
+seek, then earliest indexed DTS replay. No approximate frame substitution;
+SW luma identity remains required, HW verifies exact indexed PTS but performs
+no GPU readback. A stale generation cannot publish a frame. If bounded recovery
+cannot hit the exact target, the error remains fatal. Last-frame play restarting
+at zero remains intentional; all other accepted PLAY positions must advance.
+
+For seekable MOV/MP4 with a complete, unique-position, strictly increasing
+DTS public index, estimate playable frames by excluding AVINDEX_DISCARD_FRAME.
+Require known container bound, positive edited stream duration and <=2 excluded
+samples. This is an edit-aware *prediction*, not decoded PTS or confirmed
+frame count. OPEN verifies one seed; the existing bounded worker extends
+the actual PTS index on demand. A newly indexed final row becomes visible only
+after actual decoder EOF and the existing edit-duration checks. When the
+decoder diverges from the predicted count, fail clearly instead of inventing
+or silently dropping frames. Incomplete/ambiguous indexes fall back to V02g8
+eager actual EOF. No change to the positive-prefix multi-stream count contract.
+No independent background decoder, GPU readback or persistent index is added.
+Far unindexed seeks may still index sequentially; recovery from an open-GOP
+landing may decode from the beginning. No performance improvement is claimed
+until the owner measures real clips.
+
+Synthetic seek regression: `fixtures/hevc_b_edit.mp4` generated from FFmpeg
+`testsrc2=size=128x72:rate=30`, 96 frames, libx265, 3 B-frames, open GOP,
+24-frame GOP, yuv420p BT.709; the single edit-list duration and movie/track
+duration are shortened to 3166 ms (original 3200 ms), preserving all 96
+sample-table entries and the original nonzero edit media time. Local ffprobe
+7.1.6 reports 95 decoded frames, two reordered frames and HEVC. The checked-in
+synthetic fixture avoids requiring an HEVC encoder in the LGPL Windows SDK.
+Windows SW smoke validates 3 fixed seeds × 100 seeks across local, far and
+last frames with randomized play/pause; HW owner can run the same script on
+the actual Galaxy clip with `--mode hw` and without `--fixture`.
+
+Candidate publication is source-qualified under
+`phone-candidates/<source_commit>/` on the dedicated artifact branch. It never
+overwrites a previously published source candidate; the Python host must
+separately pin the exact artifact commit and bridge SHA256 after verification.
+EOF may be unconfirmed until the last ordinal is indexed. No merge before
+owner Windows HW/Render checks and regression measurements.

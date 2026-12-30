@@ -4,6 +4,9 @@ on:
     paths:
       - 'src/pixelscope/video/**'
       - 'tests/unit/test_video_native_*.py'
+      - 'tests/unit/test_video_playback.py'
+      - 'tests/ui/test_video_viewer.py'
+      - 'src/pixelscope/ui/video_viewer.py'
       - 'scripts/video_native_runtime_smoke.py'
       - '.github/workflows/native-video-runtime-adapter.yml'
   workflow_dispatch:
@@ -26,6 +29,8 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD/src"
           python -m unittest discover -s tests/unit -p 'test_video_native_*.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'Adapter contracts failed' }
+          python -m unittest discover -s tests/unit -p 'test_video_playback.py' -v
 
   real-sw:
     runs-on: windows-2022
@@ -34,18 +39,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 5afe53f962a74612bd268eb5793b864371849902
-          path: temp/native-video-artifacts
-          persist-credentials: false
-          sparse-checkout: pixelscope_video_bridge.dll
-          sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
           architecture: x64
-      - name: Verify locked SDK and exercise qualified DLL (SW only)
+      - name: Read immutable application runtime pin
+        id: pin
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD/src"
+          $pin = (& python -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $pin.commit -or -not $pin.path -or -not $pin.sha) { throw 'Application pin unavailable' }
+          "commit=$($pin.commit)" >> $env:GITHUB_OUTPUT
+          "path=$($pin.path)" >> $env:GITHUB_OUTPUT
+          "sha=$($pin.sha)" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: temp/native-video-artifacts
+          persist-credentials: false
+          sparse-checkout: ${{ steps.pin.outputs.path }}
+          sparse-checkout-cone-mode: false
+      - name: Install the actual pinned Qt host
+        shell: pwsh
+        run: |
+          python -m pip install PySide6==6.4.2
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Qt install failed' }
+      - name: Verify locked SDK and exercise pinned static CRT candidate DLL (SW only)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -56,5 +76,27 @@ jobs:
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
           $env:PYTHONPATH = "$PWD/src"
-          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge "$PWD/temp/native-video-artifacts/pixelscope_video_bridge.dll" --video $clip
+          $bridge = Join-Path "$PWD/temp/native-video-artifacts" '${{ steps.pin.outputs.path }}'
+          if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ steps.pin.outputs.sha }}') { throw 'App pin hash mismatch' }
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge $bridge --video $clip
           if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --seconds 0
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate full-clip adapter smoke failed' }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --qt-first
+          if ($LASTEXITCODE -ne 0) { throw 'Qt-first pinned runtime SW smoke failed' }
+          $base = Join-Path $env:RUNNER_TEMP 'v02g-host-edit-base.mp4'
+          $edited = Join-Path $env:RUNNER_TEMP 'v02g-host-edit.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30' -frames:v 12 -c:v libopenh264 -pix_fmt yuv420p -use_editlist 1 $base
+          if ($LASTEXITCODE -ne 0) { throw 'Edited host fixture source failed' }
+          python native/video_probe/make_edit_list_fixture.py $base $edited --removed 1
+          if ($LASTEXITCODE -ne 0) { throw 'Edited host fixture patch failed' }
+          $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $edited --seconds 0 --qt-first
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned edited full-clip Qt-first smoke failed' }
+          $result | Write-Host
+          $report = $result | ConvertFrom-Json
+          if (-not $report.pass -or $report.container_sets -ne 12 -or $report.expected_sets -ne 11 -or $report.ready_indexed -ne 1 -or $report.sw_end_position -ne 10) {
+            throw 'Wrong edited-clip count in Python adapter'
+          }
+          python -c "import sys; from pixelscope.video.diagnostics import inspect_rejected_sources; result = inspect_rejected_sources((sys.argv[1],), 600, sys.argv[2]); print(result); assert 'INSUFFICIENT_CLIP_DURATION' in result" $clip $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned ffprobe rejection diagnostics failed' }

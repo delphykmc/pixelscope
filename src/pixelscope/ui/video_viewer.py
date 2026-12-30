@@ -1,0 +1,518 @@
+"""Independent native-rendered video window, not an image workspace."""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
+from time import perf_counter
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent, QColor, QPaintEvent, QPalette, QResizeEvent
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pixelscope.video import Command, State, VideoError, load_runtime
+from pixelscope.video.diagnostics import inspect_rejected_sources
+from pixelscope.video.playback import Playback
+from pixelscope.video.runtime import Runtime
+
+_RUNTIME_ENV = "PIXELSCOPE_VIDEO_RUNTIME_DIR"
+_ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
+
+
+class _Surface(QWidget):
+    """One native child HWND per session; only DXGI draws its content."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        pass
+
+
+class _Viewport(QWidget):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor("#151515"))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
+        self.surface = _Surface(self)
+        self.surface.hide()
+        self._aspect = 16 / 9
+
+    def retire_surface(self) -> None:
+        # Only after native destroy, or before any session was created.
+        self.surface.hide()
+        self.surface.deleteLater()
+        self.surface = _Surface(self)
+        self.surface.hide()
+        self._aspect = 16 / 9
+        self.fit()
+
+    def set_aspect(self, aspect: float) -> None:
+        if aspect != self._aspect:
+            self._aspect = aspect
+            self.fit()
+
+    def fit(self) -> None:
+        width, height = self.width(), self.height()
+        if width < 1 or height < 1:
+            return
+        w = min(width, max(1, round(height * self._aspect)))
+        h = min(height, max(1, round(w / self._aspect)))
+        self.surface.setGeometry((width - w) // 2, (height - h) // 2, w, h)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.fit()
+
+
+class VideoViewer(QMainWindow):
+    """One window, one live Playback; runtime preparation is a plain worker."""
+
+    closed = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        runtime_loader: Callable[[str, str], Runtime] = load_runtime,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("PixelScope — Video Viewer")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(1200, 750)
+        self._loader = runtime_loader
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-runtime")
+        self._future: Future[Runtime] | None = None
+        self._diagnostic_future: Future[str] | None = None
+        self._diagnostic_detail = ""
+        self._diagnostic_cancel = Event()
+        self._archive = ""
+        self._runtime: Runtime | None = None
+        self._playback: Playback | None = None
+        self._paths: tuple[str, ...] = ()
+        self._seconds = 0
+        self._hwnd = 0
+        self._fatal_runtime = False
+        self._cancel_load = False
+        self._window_close = False
+        self._closed = False
+        self._error: str | None = None
+
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        toolbar = QHBoxLayout()
+        self.open_button = QPushButton("Open videos…")
+        self.open_button.clicked.connect(self.choose_videos)  # type: ignore[attr-defined]
+        toolbar.addWidget(self.open_button)
+        toolbar.addWidget(QLabel("Range (s)"))
+        self.prefix = QSpinBox()
+        self.prefix.setRange(0, 600)
+        self.prefix.setSpecialValueText("Full clip")
+        self.prefix.setValue(0)
+        toolbar.addWidget(self.prefix)
+        self.close_button = QPushButton("Close videos")
+        self.close_button.clicked.connect(self.close_videos)  # type: ignore[attr-defined]
+        toolbar.addWidget(self.close_button)
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+
+        self.sources = QLabel(
+            "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
+            "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
+        )
+        self.sources.setWordWrap(True)
+        layout.addWidget(self.sources)
+        self.viewport = _Viewport(central)
+        layout.addWidget(self.viewport, 1)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        self.timeline = QSlider(Qt.Orientation.Horizontal)
+        self.timeline.setRange(0, 0)
+        self.timeline.setTracking(False)
+        self.timeline.valueChanged.connect(self._seek_from_slider)  # type: ignore[attr-defined]
+        layout.addWidget(self.timeline)
+
+        controls = QHBoxLayout()
+        self.play_button = QPushButton("Play")
+        self.play_button.clicked.connect(self._play_or_pause)  # type: ignore[attr-defined]
+        controls.addWidget(self.play_button)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.clicked.connect(self._stop)  # type: ignore[attr-defined]
+        controls.addWidget(self.stop_button)
+        self.previous_button = QPushButton("Previous frame")
+        self.previous_button.clicked.connect(self._previous)  # type: ignore[attr-defined]
+        controls.addWidget(self.previous_button)
+        self.next_button = QPushButton("Next frame")
+        self.next_button.clicked.connect(self._next)  # type: ignore[attr-defined]
+        controls.addWidget(self.next_button)
+        controls.addStretch()
+        self.position = QLabel("Frame —")
+        controls.addWidget(self.position)
+        layout.addLayout(controls)
+        self.status = QLabel("Ready to open videos (native GPU rendering).")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.setCentralWidget(central)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(15)
+        self._timer.timeout.connect(self._tick)  # type: ignore[attr-defined]
+        self._refresh()
+
+    def choose_videos(self) -> None:
+        if (
+            self._window_close
+            or self._fatal_runtime
+            or self._playback is not None
+            or self._future is not None
+            or self._diagnostic_future is not None
+        ):
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Open videos (1–4)", "", "Video files (*.mp4 *.mov *.mkv);;All files (*)"
+        )
+        if paths:
+            self.open_paths(tuple(paths), self.prefix.value())
+
+    def open_paths(self, paths: tuple[str, ...], seconds: int) -> None:
+        if (
+            self._window_close
+            or self._fatal_runtime
+            or self._future is not None
+            or self._playback is not None
+            or self._diagnostic_future is not None
+        ):
+            return
+        if (
+            not 1 <= len(paths) <= 4
+            or not 0 <= seconds <= 600
+            or (seconds == 0 and len(paths) != 1)
+        ):
+            self._error = "Full clip is single-source only; set a 1–600 s Range for 2–4 videos."
+            self._refresh()
+            return
+        directory, archive = os.environ.get(_RUNTIME_ENV), os.environ.get(_ARCHIVE_ENV)
+        if not directory or not archive:
+            self._error = f"Configure {_RUNTIME_ENV} and {_ARCHIVE_ENV} before starting PixelScope."
+            self._refresh()
+            return
+        self._error = None
+        self._diagnostic_detail = ""
+        self._diagnostic_cancel = Event()
+        self._archive = archive
+        self._paths, self._seconds = paths, seconds
+        if seconds == 0:
+            self.sources.setText("1 video • Full clip • HDR sources shown as SDR preview")
+        elif len(paths) == 1:
+            self.sources.setText(f"1 video • first {seconds} s • HDR sources shown as SDR preview")
+        else:
+            self.sources.setText(f"{len(paths)} video(s) • first {seconds} s of every source")
+        self._cancel_load = False
+        if self._runtime is None:
+            # No QObject captured by the work itself; results consumed by timer.
+            self._future = self._executor.submit(self._loader, directory, archive)
+        else:
+            self._start_session()
+        if not (self._playback and self._playback.faulted) and not self._fatal_runtime:
+            self._timer.start()
+        self._refresh()
+
+    def _start_session(self) -> None:
+        runtime = self._runtime
+        if runtime is None or self._window_close or self._cancel_load:
+            return
+        # Establish the native child after the top-level is visible.
+        self.viewport.surface.show()
+        self.viewport.fit()
+        self._hwnd = int(self.viewport.surface.winId())
+        try:
+            playback = Playback(runtime.create_session())
+        except VideoError as exc:
+            self._error = exc.code
+            if exc.code.startswith("NATIVE_CALL_"):
+                self._fatal_runtime = True
+            self.viewport.retire_surface()
+            self._hwnd = 0
+            return
+        self._playback = playback
+        playback.open(self._paths, self._seconds, self._hwnd)
+        if playback.closing or playback.faulted:
+            self.viewport.surface.hide()
+        if playback.faulted:
+            self._error = playback.error
+            self._timer.stop()
+
+    def close_videos(self) -> None:
+        self._cancel_load = True
+        if self._future is not None:
+            self._future.cancel()
+        if self._diagnostic_future is not None:
+            self._diagnostic_cancel.set()
+            self._diagnostic_future.cancel()
+        if self._playback is not None:
+            self._playback.close()
+            self.viewport.surface.hide()
+            if self._playback.faulted:
+                self._error = self._playback.error
+                self._timer.stop()
+        self._refresh()
+
+    def _tick(self) -> None:
+        future = self._future
+        if future is not None and future.done():
+            self._future = None
+            if not future.cancelled():
+                try:
+                    self._runtime = future.result()
+                except VideoError as exc:
+                    if not self._cancel_load:
+                        self._error = exc.code
+                except Exception:
+                    if not self._cancel_load:
+                        self._error = "RUNTIME_PREPARATION_FAILED"
+            if not self._cancel_load and not self._window_close:
+                self._start_session()
+        diagnostic = self._diagnostic_future
+        if diagnostic is not None and diagnostic.done():
+            self._diagnostic_future = None
+            if not self._cancel_load and not diagnostic.cancelled():
+                try:
+                    self._diagnostic_detail = diagnostic.result()
+                except Exception:
+                    self._diagnostic_detail = "Metadata inspection unavailable."
+        playback = self._playback
+        if playback is not None:
+            try:
+                playback.tick()
+            except VideoError as exc:
+                playback.quarantine(exc.code)
+            except OSError:
+                playback.quarantine("NATIVE_CALL_TICK_FAULT")
+            if playback.error is not None:
+                self._error = playback.error
+            if playback.closing or playback.faulted:
+                self.viewport.surface.hide()
+            if playback.faulted:
+                self._timer.stop()
+            if playback.destroyed:
+                self._playback = None
+                self.viewport.retire_surface()
+                self._hwnd = 0
+                if (
+                    playback.open_failed
+                    and self._error is not None
+                    and (
+                        self._error in ("METADATA_PREFLIGHT_REJECTED", "NATIVE_ERROR")
+                        or self._error.startswith(("FULL_CLIP_", "HDR_", "NAV_DISPLAY_MATRIX"))
+                    )
+                    and not self._cancel_load
+                    and not self._window_close
+                ):
+                    self._diagnostic_future = self._executor.submit(
+                        inspect_rejected_sources,
+                        self._paths,
+                        self._seconds,
+                        self._archive,
+                        self._diagnostic_cancel,
+                    )
+            else:
+                snap = playback.snapshot
+                if snap is not None and snap.width and snap.height:
+                    aspect = snap.width / snap.height * (2 if len(self._paths) == 2 else 1)
+                    self.viewport.set_aspect(aspect)
+        self._refresh()
+        if self._future is None and self._playback is None and self._diagnostic_future is None:
+            self._timer.stop()
+            if self._window_close:
+                self.close()
+
+    def _refresh(self) -> None:
+        playback = self._playback
+        s = playback.snapshot if playback else None
+        busy = (
+            self._future is not None or playback is not None or self._diagnostic_future is not None
+        )
+        interactive = bool(playback and playback.interactive and not self._window_close)
+        playing = bool(s and s.state == State.PLAYING)
+        self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.prefix.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.close_button.setEnabled(busy and not (playback and playback.faulted))
+        self.play_button.setEnabled(interactive)
+        self.play_button.setText("Pause" if playing else "Play")
+        self.stop_button.setEnabled(interactive)
+        self.previous_button.setEnabled(interactive and not playing)
+        self.next_button.setEnabled(interactive and not playing)
+        self.timeline.setEnabled(interactive)
+        self.timeline.blockSignals(True)
+        count = s.expected_sets if s else None
+        self.timeline.setRange(0, (count or 1) - 1)
+        if not self.timeline.isSliderDown():
+            self.timeline.setValue(s.position if s and s.position is not None else 0)
+        self.timeline.blockSignals(False)
+        if s is not None and count is not None:
+            position = "—" if s.position is None else str(s.position + 1)
+            label = f"Frame {position} / {count} · verified {s.indexed_sets}"
+            if s.container_sets is not None:
+                if s.indexed_sets < count:
+                    label += (
+                        f" · Container {s.container_sets}, estimated playable {count}"
+                        " (EOF pending)"
+                    )
+                elif s.container_sets > count:
+                    label += (
+                        f" · Container {s.container_sets}, playable {count}"
+                        f" ({s.container_sets - count} excluded by presentation timeline)"
+                    )
+            self.position.setText(label)
+        else:
+            self.position.setText("Frame —")
+        loading = self._future is not None or bool(
+            playback
+            and not playback.closing
+            and not playback.faulted
+            and (
+                s is None
+                or s.state == State.OPENING
+                or (playback.pending is not None and playback.pending.command == Command.OPEN)
+            )
+        )
+        self.progress.setVisible(loading and not self._error and not self._cancel_load)
+        if (playback and playback.faulted) or self._fatal_runtime:
+            self.status.setText(
+                f"Video error: {self._error}. Native session faulted; polling disabled. "
+                "Save your work and restart PixelScope. "
+                "If a native surface is retained, close requires process termination."
+            )
+        elif playback and playback.closing:
+            elapsed = perf_counter() - (playback.closing_started or perf_counter())
+            prefix = f"Video error: {self._error}. " if self._error else ""
+            cleanup = f"Releasing native session ({elapsed:.1f} s)."
+            if playback.shutdown_error:
+                cleanup = f"Shutdown request failed: {playback.shutdown_error}. Retry Close videos."
+            elif elapsed >= 10:
+                cleanup += " Waiting for decoder/driver cleanup; do not reopen yet."
+            self.status.setText(prefix + cleanup)
+        elif self._diagnostic_future is not None:
+            diagnostic_status = (
+                "Cancelling metadata inspection…"
+                if self._cancel_load
+                else "Inspecting rejected source metadata (up to 5 s per source)…"
+            )
+            self.status.setText(
+                f"Video error: {self._error}. Native session released. " + diagnostic_status
+            )
+        elif self._error:
+            hint = (
+                "Check range, HDR format, frame rate, codec and rotation. "
+                if self._error == "METADATA_PREFLIGHT_REJECTED"
+                else ""
+            )
+            detail = (
+                f"\nIndependent metadata check:\n{self._diagnostic_detail}"
+                if self._diagnostic_detail
+                else ""
+            )
+            self.status.setText(f"Video error: {self._error}. {hint}{detail}".rstrip())
+        elif self._future is not None:
+            self.status.setText("Cancelling…" if self._cancel_load else "Verifying native runtime…")
+        elif playback and playback.seek_target is not None:
+            self.status.setText(f"Seeking to frame {playback.seek_target + 1}…")
+        elif loading:
+            self.status.setText(
+                "Opening and checking full clip metadata…"
+                if self._seconds == 0
+                else "Opening and indexing…"
+            )
+        elif s is not None:
+            metrics = (
+                f"{s.state.name.title()} · source {s.fps:.3f} fps · "
+                f"sets {s.play_sets} · presented {s.play_presented} · dropped {s.play_dropped}"
+                f" · queue peak {s.queue_peak_sets}"
+            )
+            if playback is not None and playback.open_ms is not None:
+                metrics += f" · open {playback.open_ms:.0f} ms"
+            if playback is not None and playback.first_present_ms is not None:
+                metrics += f" · first play present {playback.first_present_ms:.0f} ms"
+            if playback is not None and playback.last_seek_ms is not None:
+                metrics += f" · seek {playback.last_seek_ms:.0f} ms ({playback.last_seek_kind})"
+            if not playing and s.play_wall_s > 0:
+                metrics += f" · measured {s.play_presented / s.play_wall_s:.3f} present fps"
+            self.status.setText(metrics)
+        else:
+            self.status.setText("Ready to open videos (native GPU rendering).")
+
+    def _submit(self, command: Command, ordinal: int = 0) -> None:
+        if self._playback is not None and not self._window_close:
+            self._playback.submit(command, ordinal)
+            if self._playback.faulted:
+                self._error = self._playback.error
+                self.viewport.surface.hide()
+                self._timer.stop()
+            self._refresh()
+
+    def _play_or_pause(self) -> None:
+        playback = self._playback
+        s = playback.snapshot if playback else None
+        self._submit(Command.PAUSE if s and s.state == State.PLAYING else Command.PLAY)
+
+    def _stop(self) -> None:
+        self._submit(Command.STOP)
+
+    def _seek_from_slider(self, ordinal: int) -> None:
+        self._submit(Command.SEEK, ordinal)
+
+    def _previous(self) -> None:
+        self._step(-1)
+
+    def _next(self) -> None:
+        self._step(1)
+
+    def _step(self, delta: int) -> None:
+        playback = self._playback
+        s = playback.snapshot if playback else None
+        if s is None or not s.expected_sets:
+            return
+        target = 0 if s.position is None else min(s.expected_sets - 1, max(0, s.position + delta))
+        self._submit(Command.SEEK, target)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._playback is not None and self._playback.faulted:
+            event.ignore()
+            return
+        self._window_close = True
+        if (
+            self._future is not None
+            or self._playback is not None
+            or self._diagnostic_future is not None
+        ):
+            self.close_videos()
+            if self._playback is not None and self._playback.faulted:
+                self._window_close = False
+            event.ignore()
+            return
+        self._timer.stop()
+        if not self._closed:
+            self._closed = True
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self.closed.emit()
+        event.accept()

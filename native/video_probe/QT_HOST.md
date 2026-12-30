@@ -5,6 +5,46 @@ PySide6 6.4.2 host loads the same native C ABI DLL with ctypes. Existing
 Pixelscope Python environments can be reused; the artifact does not contain
 Python or Qt binaries. FFmpeg remains the locked external SDK.
 
+## Active application runtime — read before staging
+
+The production Viewer accepts **only** the exact candidate pinned by its checked-out
+application source (`src/pixelscope/video/runtime.py`). The artifact branch tip
+is a build-publication channel, not an application release channel. Do not use
+its latest DLL or mix an SDK/runtime staged for another application revision.
+Native-only probe instructions below may refer to historical moving artifacts.
+
+Active **V02g12 / V02g11 native** candidate (Windows CI SW passed; physical
+GPU and owner Windows pending):
+source `5efaa066ffeb0ed9dcc438a021857c368e8c6b28`, artifact
+`91136cb5e8a8728c7e61c3120f720d8c76a3d4bb`, bridge SHA256
+`37cfefb32ae9926f51ff7a67922d45b063d868451e1eccbb26bae5bbf4f24908`.
+The binary is independently hashed from the exact Git artifact and matches its
+manifest. The prior V02g9 pin d85eb16c is owner-confirmed for /MT and M2(1)
+full-clip EOF only; neither it nor branch-tip 7e42f32e is accepted by this new
+application pin. Do not relax verification.
+
+From the application checkout, derive the exact artifact coordinates from its
+runtime module (requires only the existing Python environment):
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or -not $pin.commit) { throw 'Cannot read app runtime pin' }
+git fetch origin artifacts/native-video-phone-candidate
+if ($LASTEXITCODE -ne 0) { throw 'Artifact fetch failed' }
+$artifact = "$PWD/temp/phone-artifact-$($pin.commit.Substring(0,12))"
+if (-not (Test-Path $artifact)) { git worktree add --detach $artifact $pin.commit; if ($LASTEXITCODE -ne 0) { throw 'Artifact checkout failed' } }
+if ((git -C $artifact rev-parse HEAD).Trim() -ne $pin.commit) { throw 'Wrong artifact commit' }
+$bridge = Join-Path $artifact $pin.path
+if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha) { throw 'Wrong bridge hash' }
+```
+
+Use `$bridge` in the existing `video_native_runtime_smoke.py --bridge` staging
+command. Use a fresh runtime directory for a changed pin. The locked FFmpeg
+archive may be reused. These coordinates, not the newest artifact branch tip,
+are authoritative for the tested application branch.
+
 ## Normal playback versus cancellation
 
 The Qt probe performs **one** open/index, one timed playback, one close and one
@@ -105,3 +145,50 @@ Share the five console summary lines or qt-host-benchmark-*.json. The owner
 Windows GPU check is required before integration. Hosted CI uses a small SW
 diagnostic (no real-time or widget-geometry gate); no production pytest/UI
 suite is added to CI.
+
+
+### V02g11/V02g12 — owner seek recovery and fast Full clip
+
+Native Windows CI (source 5efaa066) passed static CRT PE inspection, Qt-first
+real DLL lifecycle, WARP and six contracts, SW VFR/single/edited 12→11 and
+12→10, 12→9 rejection, and 300 actual DLL random seek/play/pause operations
+on HEVC B-frame edited 96→95 (three seeds 17/41/83, open 16.0 ms on the tiny
+hosted SW fixture, ready_indexed=1 and final position=94). Not a 4K/HW latency
+or performance claim.
+
+When the complete MOV/MP4 index predicts a valid playable count, full-clip
+OPEN verifies one actual decoded seed. The Viewer shows estimated playable
+count and EOF pending until the final indexed row is verified atomically with
+actual decoder EOF; then the excluded sample count is confirmed. Ambiguous
+index remains on the slower eager EOF path. See BRIDGE.md. No change to
+multi-stream positive-prefix SDR or single HDR restriction.
+
+Owner test from the new stacked application branch:
+
+```powershell
+git fetch origin
+git switch video/v02g12-fast-open-viewer
+git pull --ff-only
+# Run the pin-derived artifact checkout commands in the first section.
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g12-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge $bridge --video $v --qt-first
+if ($LASTEXITCODE -ne 0) { throw 'Runtime smoke failed' }
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = $rt
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = $archive
+# Change to the actual M2(1) clip, not the SDR staging fixture.
+$phone = 'E:\git\pixelscope_debug\M2(1).mp4'
+& $py native/video_probe/seek_stress_smoke.py --dll "$rt\pixelscope_video_bridge.dll" --sdk-bin $rt --video $phone --mode hw --play-max-seconds 1.2
+& $py -m pytest -q tests/ui/test_video_viewer.py tests/unit/test_video_playback.py tests/unit/test_video_native_session.py
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+On repeated runs with the same verified runtime directory omit the smoke
+`--bridge` argument (runtime staging refuses to overwrite any directory).
+Measure GUI Full clip OPEN on SDR 65 s and M2(1), verify estimated/confirmed
+count, random seek / play / pause including the last actual frame, HDR visual
+output, and 1–4 stream positive-prefix SDR performance. If ready_indexed is
+greater than one in full clip, report it with open_ms; eager fallback is
+intentional for an ambiguous index. No merge before physical GPU owner
+verification and full pytest.

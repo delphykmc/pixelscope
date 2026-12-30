@@ -11,17 +11,17 @@ enum class DecodeMode { software, hardware, render };
 struct EngineOptions {
     std::vector<std::wstring> inputs;
     DecodeMode mode=DecodeMode::render;
-    int index_seconds=10;
+    int index_seconds=10; // zero: bounded full clip, single progressive source only
     unsigned cache_mib=128;
     bool preview=false;
-    bool progressive=false; // decode one proven set at open, then grow on demand
+    bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
 };
 struct EngineSnapshot {
     EngineState state=EngineState::closed;
     std::optional<std::size_t> position;
     std::optional<std::size_t> target;
-    std::size_t indexed_sets=0, expected_sets=0;
+    std::size_t indexed_sets=0, expected_sets=0, container_sets=0;
     unsigned width=0,height=0;
     double fps=0;
     std::uint64_t generation=0,accepted=0,play_sets=0,play_accepted=0,play_presented=0,play_dropped=0,queue_peak_sets=0;

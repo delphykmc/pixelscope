@@ -2,9 +2,12 @@ import ctypes as c
 import threading
 import unittest
 from collections import deque
+from pathlib import Path
+from unittest.mock import Mock
 
 from pixelscope.video import Command, Mode, Outcome, State, VideoError
 from pixelscope.video import _abi as a
+from pixelscope.video.runtime import Runtime
 from pixelscope.video.session import Session
 
 
@@ -17,6 +20,8 @@ class Fake:
         self.busy = False
         self.destroy_count = 0
         self.expected_queries = 0
+        self.container_queries = 0
+        self.container_count = 31
 
     def pv_create(self, output):
         output._obj.value = 42
@@ -69,6 +74,11 @@ class Fake:
         output._obj.value = 30
         return 0
 
+    def pv_get_container_sets(self, handle, output):
+        self.container_queries += 1
+        output._obj.value = self.container_count
+        return 0
+
     def pv_request_shutdown(self, handle):
         for rid in list(self.requests):
             self.complete(rid, Outcome.CANCELLED)
@@ -90,6 +100,50 @@ class SessionTests(unittest.TestCase):
         self.lib.complete(req.id)
         self.assertEqual(self.session.poll()[0].request, req)
         return req
+
+    def test_foreign_poll_fault_latched_no_more_native_calls(self):
+        self.lib.pv_poll_completion = Mock(side_effect=OSError("access violation 0x123"))
+        self.lib.pv_get_status = Mock(wraps=self.lib.pv_get_status)
+        self.lib.pv_request_shutdown = Mock(wraps=self.lib.pv_request_shutdown)
+        for method in (
+            self.session.poll,
+            self.session.poll,
+            self.session.snapshot,
+            self.session.request_shutdown,
+            self.session.try_destroy,
+        ):
+            with self.assertRaisesRegex(a.NativeCallFault, "^NATIVE_CALL_POLL_FAULT$"):
+                method()
+        self.lib.pv_poll_completion.assert_called_once()
+        self.lib.pv_get_status.assert_not_called()
+        self.lib.pv_request_shutdown.assert_not_called()
+        self.assertEqual(self.lib.destroy_count, 0)
+
+    def test_foreign_status_fault_latched(self):
+        self.lib.pv_get_status = Mock(side_effect=OSError("access violation"))
+        self.lib.pv_poll_completion = Mock(wraps=self.lib.pv_poll_completion)
+        with self.assertRaisesRegex(a.NativeCallFault, "NATIVE_CALL_STATUS_FAULT"):
+            self.session.snapshot()
+        with self.assertRaisesRegex(a.NativeCallFault, "NATIVE_CALL_STATUS_FAULT"):
+            self.session.poll()
+        self.lib.pv_get_status.assert_called_once()
+        self.lib.pv_poll_completion.assert_not_called()
+
+    def test_runtime_latch_blocks_other_handles_and_new_sessions(self):
+        runtime = Runtime(self.lib, Path("."))
+        one, two = runtime.create_session(), runtime.create_session()
+        self.lib.pv_create = Mock(wraps=self.lib.pv_create)
+        self.lib.pv_get_status = Mock(side_effect=OSError("access violation"))
+        self.lib.pv_poll_completion = Mock(wraps=self.lib.pv_poll_completion)
+        with self.assertRaises(a.NativeCallFault):
+            one.snapshot()
+        with self.assertRaises(a.NativeCallFault):
+            two.poll()
+        with self.assertRaises(a.NativeCallFault):
+            runtime.create_session()
+        self.lib.pv_get_status.assert_called_once()
+        self.lib.pv_poll_completion.assert_not_called()
+        self.lib.pv_create.assert_not_called()
 
     def test_open_epoch_progressive_reopen(self):
         first = self.open()
@@ -118,6 +172,61 @@ class SessionTests(unittest.TestCase):
         self.session.snapshot()
         with self.assertRaises(ValueError):
             self.session.submit(Command.SEEK, 30)
+
+    def test_full_clip_only_single_progressive_source(self):
+        with self.assertRaises(ValueError):
+            self.session.open([r"C:\a", r"C:\b"], seconds=0)
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.assertIsNotNone(request)
+        self.assertEqual(self.lib.opts.index_seconds, 0)
+
+    def test_full_clip_actual_and_container_counts_are_immutable(self):
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.lib.complete(request.id)
+        self.lib.status.indexed_sets = 30
+        self.session.poll()
+        snap = self.session.snapshot()
+        self.assertEqual((snap.expected_sets, snap.container_sets), (30, 31))
+        self.assertEqual(self.session.snapshot().container_sets, 31)
+        self.assertEqual(self.lib.container_queries, 1)
+        with self.assertRaises(ValueError):
+            self.session.submit(Command.SEEK, 30)
+        close = self.session.submit(Command.CLOSE)
+        self.lib.complete(close.id)
+        self.session.poll()
+        self.assertIsNone(self.session.snapshot().container_sets)
+        self.open()
+        self.assertIsNone(self.session.snapshot().container_sets)
+
+    def test_full_clip_rejects_invalid_count_or_large_shortfall(self):
+        for indexed, container in ((0, 31), (31, 31), (30, 33), (30, 29)):
+            with self.subTest(indexed=indexed, container=container):
+                lib = Fake()
+                lib.container_count = container
+                session = Session(lib)
+                request = session.open([r"C:\phone.mp4"], seconds=0)
+                lib.complete(request.id)
+                lib.status.indexed_sets = indexed
+                session.poll()
+                with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):
+                    session.snapshot()
+
+    def test_full_clip_provisional_count_until_final_verified_row(self):
+        request = self.session.open([r"C:\phone.mp4"], seconds=0)
+        self.lib.complete(request.id)
+        self.lib.status.indexed_sets = 1
+        self.session.poll()
+        ready = self.session.snapshot()
+        self.assertEqual(
+            (ready.expected_sets, ready.container_sets, ready.indexed_sets), (30, 31, 1)
+        )
+        self.lib.status.indexed_sets = 29
+        self.lib.status.state = State.ENDED
+        with self.assertRaisesRegex(VideoError, "ABI_FULL_CLIP_COUNT"):
+            self.session.snapshot()
+        self.lib.status.indexed_sets = 30
+        self.assertEqual(self.session.snapshot().indexed_sets, 30)
+        self.assertEqual(self.lib.container_queries, 1)
 
     def test_capacity_completion_order_and_shutdown(self):
         self.open()
@@ -160,6 +269,11 @@ class SessionTests(unittest.TestCase):
         self.lib.complete(req.id, Outcome.FAILED, b"cannot open C:\\secret.mp4")
         self.assertEqual(self.session.poll()[0].error, "NATIVE_ERROR")
         self.assertIsNone(self.session.snapshot().expected_sets)
+
+    def test_fixed_native_operation_label_is_preserved(self):
+        req = self.session.open([r"C:\a"], seconds=1)
+        self.lib.complete(req.id, Outcome.FAILED, b"metadata preflight rejected")
+        self.assertEqual(self.session.poll()[0].error, "METADATA_PREFLIGHT_REJECTED")
 
     def test_play_requires_observed_seek_position(self):
         self.open()

@@ -1,8 +1,8 @@
 # Execution plan: Native Video Viewer integration (V02e–V04)
 
-Status: V02e implemented candidate — Windows owner and CI validation pending
+Status: V02e merged; V02f independent Viewer candidate — owner validation pending
 Owner: Core / public upstream
-Branch/PR: `video/v02e-native-runtime`, refs #265
+Branch: `video/v02f-native-viewer`, refs #265; V02e PR #280 merged
 Last updated: 2026-12-29
 
 ## Goal
@@ -253,5 +253,343 @@ successful or cancelled shutdown OPEN, and `destroyed=true`. Repeat with
 a valid different FHD/4K source if convenient. An incompatible clip is not
 a pass; report the JSON error code rather than a private file path.
 
-V02f remains deferred until V02e passes the owner gate; no new Viewer
-capabilities are claimed.
+### V02e closeout (2026-12-29)
+
+PR #280 merged as `c8e8e3252957da6ef08ed9b95c22e7b493e045d7`
+after owner Windows DLL and full pytest PASS, four CI workflow successes
+and independent re-review. The frozen engine/ABI/qualified artifact remain
+unchanged.
+
+### V02f candidate implementation
+
+The Core File > Open Videos action raises one independent top-level Viewer
+(parent-owned by MainWindow). Its own Open videos action selects 1–4 sources;
+explicit prefix (1–600 s, default 60) requests the same length for all.
+The runtime is opt-in through two explicit absolute trusted path variables;
+no runtime verification or DLL load occurs on application startup. Verification
+runs on a plain single-worker executor; the GUI polls its result and creates
+the Session on the GUI thread. No auto-play or implicit seek-0: click Play
+from READY for the comparable 60 s benchmark. Only metadata is polled;
+the native fixed-grid renderer owns the child HWND. No source registration,
+analysis, IQA, packaging or native engine changes.
+
+A bounded Playback policy permits one accepted GUI command at a time.
+Enable play/seek only after successful OPEN; following SEEK, wait for
+completion plus matching accepted PAUSED position/new generation. Slider
+submits on release or discrete keyboard change. Initial READY has no
+accepted frame. Close videos requests terminal cooperative shutdown and
+drains all admitted completions before destroy; reopening creates a new
+handle. Failed native OPEN, late fault and missing/incompatible runtime
+are errors rather than automatic software fallback. Progress and actual
+position/verified-prefix/timed-play counts, queue peak, observed OPEN dispatch
+latency and first PLAY-present polling latency are shown. These host timings
+exclude the separate runtime integrity check and include GUI polling delay; they
+are observational only and never pace playback. Main close checks
+the existing confirmation before deferral; registration/path prep filters
+remain authoritative. A cancelled Review prompt leaves the video alive.
+Main close continues after the child completes close. No global worker
+join was added by video.
+
+#### Windows owner verification
+
+Use the V02e staged runtime and the same locked archive, with the new
+branch checked out. If using a new checkout, point both environment
+variables at the existing absolute local paths. This opt-in integration
+is not yet bundled into the release.
+
+```powershell
+git fetch origin
+git switch video/v02f-native-viewer
+git pull --ff-only
+$env:PYTHONPATH = "$PWD/src"
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = "$PWD\temp\v02e-runtime"
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pytest -q tests/unit/test_video_playback.py tests/ui/test_video_viewer.py
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+File > Open Videos opens the separate window. Select Prefix (60 for the
+4K fixture, 1–600 otherwise), then Open videos. Use distinct files when
+available; the file picker selects distinct paths, not repeated copies.
+Run 1/2/3/4-stream 60 s 4K30 (30 fps exact: 1800 sets, no drops, near
+30 measured present fps) from READY without seeking first, then close/reopen
+and check seek/step, pause/resume/stop, resize/minimize/restore, close during
+open/seek/play, cancellation and main exit when video is alive. Test FHD
+and invalid/HDR/VFR/short source rejection, missing runtime and ordinary
+image interaction before/after video. Verify paused repaint explicitly:
+the frozen renderer does not draw in the Qt paint event. If repaint fails,
+record it as an engine correction candidate, not a Python rendering workaround.
+Report actual source count, frame counts, drops, observed performance and
+any incorrect display. Run full Windows pytest before merge.
+
+### V02f owner feedback follow-up
+
+A working test source but rejected real source exposed the frozen bridge's
+fixed operation labels being collapsed to `NATIVE_ERROR`. Preserve exact
+known labels (never arbitrary path-bearing native text). For metadata or
+unclassified OPEN failure only, independently inspect source metadata after
+native teardown, on the worker, using ffprobe and DLLs extracted from the
+same SHA256-pinned SDK into a fresh temporary directory. No PATH ffprobe or
+normal playback overhead. The report is best-effort, not authoritative native
+rejection detail; multi-video-stream selection, frame-level VFR and GPU errors
+may remain unresolved. Real SDK smoke exercises short-prefix rejection.
+
+Hide and retire the DXGI surface per session, keeping the old HWND alive
+until native destroy. Show shutdown progress as elapsed text instead of an
+opening animation on failure; Open stays disabled until completion drain and
+safe destroy. Do not force native thread termination. A failed shutdown
+request can be retried with Close videos. Add observational seek latency
+(direction and whether the target was already verified at submission); do not
+change cache budget, GOP seek policy or engine freeze in this candidate.
+Owner retest: open a known accepted clip, close, open the rejected real clip,
+confirm no prior frame and inspect the error/reason; reduce Prefix if reported
+short. Reopen accepted clip, seek backward/forward and to an unverified
+position, record displayed seek ms; repeat the normal-play regression.
+
+### V02g — staged smartphone video input (2026-12-30)
+
+Owner requests basic Galaxy Android 4K HDR MP4 playback before analysis.
+V02f remains a draft on hold for owner-local Windows retest. Stack candidate
+PRs without merging; independently review each slice and run deterministic
+checks. Keep the previously qualified SDR engine binary and artifact pinned
+until the combined Windows owner qualification. Do not change IQA or Handoff.
+
+1. HDR color contract: CPU reference and D3D11 pixel shader, synthetic-plane
+   Windows WARP parity; no decode/render wiring. BT.2020 NCL limited/full
+   10-bit P010, BT.2100 HLG (1000-nit reference, gamma 1.2) and PQ absolute
+   transfer. Fixed project preview curve maps 203 nit to 0.75 linear SDR,
+   compresses highlights, converts to BT.709 and encodes sRGB. Out-of-gamut
+   clipping is preview-only; not a BT.2446 compliance claim. No HDR10+
+   dynamic metadata, native HDR output, or quantitative analysis.
+2. Single-stream HDR GPU renderer: explicit source/frame color agreement,
+   GPU-local decoder slice copy into reusable SRV-capable texture, no CPU
+   readback, visible crop/chroma semantics and existing SDR path unchanged.
+3. Orthogonal display rotation and auto clip length, bounded full-clip mode;
+   explicit rejection of unsupported transforms, no implicit truncation.
+4. Single-stream VFR actual PTS scheduling and EOF, source gap vs engine
+   drop distinction, verified ordinal navigation; mixed-rate synchronization
+   and reverse cache optimization are separate.
+5. Integration/owner gates: actual Galaxy HLG/PQ sources (including short,
+   rotated and VFR), FHD/4K, correct preview color, reopen/cancel, seek and
+   60-second SDR 1–4 stream regression. HDR single-stream 4K30 target;
+   multiple HDR streams and native HDR monitor output are not yet qualified.
+
+HDR10+ is initially a PQ base-layer preview with dynamic metadata ignored.
+Keep original P010 and metadata separate from display conversion. The
+WARP test compares CPU and compiled HLSL using synthetic R16/R16G16 planes;
+not a decoder texture/view or hardware throughput qualification.
+
+V02g2 candidate: allow only explicit HEVC HLG/PQ BT.2020 NCL, one
+progressive render source; first D3D11 frame must provide P010. Freeze
+resolved stream/frame range and chroma siting (unspecified defaults to
+limited/left). Reject conflicting metadata, unsupported siting, nonzero
+cropping, rotation and changed texture dimensions for this slice. Scratch
+P010 GPU copy uses actual decoder array slice and padded texture dimensions;
+clamp sampling to visible luma/chroma bounds. Single native window swap chain
+and existing SDR NRenderer are retained; no CPU readback. Diagnostic JSON
+marks HDR preview. Windows candidate build and synthetic WARP parity are
+required; actual P010 array copy/SRV, renderer appearance and GPU throughput
+are owner gates. The old DLL pin remains unchanged. Prefix and CFR contracts
+remain unchanged until subsequent slices.
+
+V02g3 candidate: one progressive native video stream supports orthogonal
+0/90/180/270-degree MP4/first-frame display matrices, including normal
+translation fitted to the visible rectangle. Reject reflection, scale,
+shear, perspective, malformed/conflicting or changing orientation. Accept
+coded portrait up to the same 3840x2160 pixel envelope. Shader rotates in
+output-to-source sampling; SDR uses capability-gated Video Processor
+rotation. Existing multi-stream SDR remains unchanged. Snapshot width/height
+are presentation-oriented for new single phone input; coded dimensions
+remain in native source diagnostics and must be preserved for analysis.
+Portable matrix/sign tests and nonuniform WARP rotation parity; non-square
+actual P010/Video Processor hardware output and appearance remain owner gates.
+
+V02g4 candidate: progressive single source with index_seconds=0 selects
+bounded whole-clip playback (positive requested prefix retains strict CFR
+and existing 1–4 stream benchmark). Require declared positive source duration
+at most 600 s and provisional AVStream.nb_frames at most 18,000, then verify
+actual decoder EOF before committing the last indexed row. Never silently
+truncate known-count disagreements; unknown duration/count is an explicit
+initial scope exclusion. PTS must strictly increase, source gaps allowed;
+frame durations and last-frame hold are bounded (50 ms end tolerance).
+Actual next PTS determines late drop, not a fixed nominal frame interval.
+One verified seed at open, existing generation fencing and exact ordinal
+seeks remain. SW synthetic VFR and single-frame EOF candidate bridge smoke,
+portable strict CFR/VFR contracts, Windows build and WARP gates. On successful
+push build of this exact source branch, publish binary plus manifest only to
+`artifacts/native-video-phone-candidate/phone-candidate/`; no change to
+qualified artifact or runtime hash pin until host integration and owner gate.
+
+
+### V02g5 — Phone Viewer candidate activation
+
+Default Range is Full clip (0) for a single source; 2–4 sources require a
+positive Range. The native engine is unchanged in this slice. The candidate
+SHA pin is deliberately distinct from the previously qualified artifact.
+The exact build source is `96488365a93b39ead90e357673844d89635f3c47`;
+the artifact commit is `47dd24670c0b2520996c8976ae120454cfb5465a`.
+Its manifest marks GPU qualification false. Windows build, WARP and six
+native contract tests passed, along with SW VFR (48 frames, 41.7–141.7 ms
+PTS gaps) and single-frame EOF. No claim about physical GPU rendering or
+throughput is made. Full clip uses strictly increasing PTS; no audio
+playback, HDR display output, HDR10+ dynamic metadata, multi-HDR, arbitrary
+display transforms or unknown declared count/duration are included.
+
+Use the existing manually downloaded locked FFmpeg archive and SDR fixture.
+Change the paths below to your local paths; no Visual Studio required.
+One-time candidate staging (new runtime directory):
+
+```powershell
+git fetch origin
+git switch video/v02g5-phone-viewer
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-artifacts 47dd24670c0b2520996c8976ae120454cfb5465a
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-artifacts\phone-candidate\pixelscope_video_bridge.dll" --video $v
+```
+
+Repeat launch (no archive download or restaging):
+
+```powershell
+$env:PYTHONPATH = "$PWD/src"
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = "$PWD\temp\v02g-runtime"
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pytest -q tests/unit/test_video_playback.py tests/ui/test_video_viewer.py
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+Owner gate: open the prior failed Galaxy clip with Full clip, check orientation,
+brightness/color against a trusted SDR preview (not HDR measurement),
+native open latency, play/EOF/seek/step, close/reopen and rejection recovery.
+Test a second independent HLG/PQ source if available. Then set Range=60
+for SDR 1–4 stream regression: 1800 sets, zero drops, near 30 fps.
+Run full Windows pytest before ordered merge. Keep #281 and all stacked PRs
+unmerged until this gate is complete.
+
+
+### V02g6/V02g7 — CRT isolation and fail-closed host
+
+Owner reported a native access violation with PySide6 loaded. The HDR candidate
+workflow previously left MSVC CRT selection at the CMake default. Decision:
+use static MSVC CRT consistently for the bridge, native static engine and
+probe targets (Release /MT, Debug /MTd). Compile guards reject _DLL in the
+bridge/engine. Neither preloading System32 MSVC DLLs nor upgrading Qt is
+adopted: preload depends on machine DLL versions/search order, and upgrading
+PySide6 6.4.2 requires separate PyInstaller 5.7 packaging qualification.
+
+Independent ownership audit: pv_create/new and pv_destroy/delete in the
+same bridge module; caller-owned POD/inline outputs, copied UTF-16 paths,
+borrowed HWND. No STL, CRT heap allocation, FILE* or C++ exception returned
+to host. FFmpeg allocation/free pairs use FFmpeg functions; COM resources use
+Release. No ABI version or native struct layout change. Static CRT does not
+remove FFmpeg/Windows dependencies or prove all driver behavior.
+
+Windows CI build source `4a74a4cbbfc3784450dda1edc70436c52d7b6056`,
+artifact `ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62`,
+SHA256 `a420016a835bb4fd6fcbebebef61a9032bbde34fc8be8e32bfdb7ea074857b8d`.
+The candidate is committed under phone-crt-candidate/ on the existing
+artifact branch (previous candidate preserved). PE direct imports audit,
+Qt 6.4.2 QApplication-before-real-DLL create/snapshot/shutdown/destroy
+(three sessions), six native contracts, SW VFR and single-frame EOF passed.
+GPU qualification remains false.
+
+Host: a ctypes foreign-call exception latches a sanitized
+NATIVE_CALL_<operation>_FAULT before another ABI call can execute on any
+handle of that runtime. Stop timer/UI actions, retain the borrowed HWND,
+do not poll, shutdown or destroy an untrusted session, and do not claim
+cleanup success. A normal returned native OPEN failure still drains and
+destroys with independent metadata diagnostics. If a faulted native surface
+remains, normal Viewer close is refused; save still-image work and terminate
+the application process to restart. This is a deliberate fail-closed tradeoff
+rather than risking use-after-free of a renderer. No automatic process kill.
+
+Owner staging (new runtime directory, same SDK archive, no build tools):
+
+```powershell
+git fetch origin
+git switch video/v02g7-crt-host-fault
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-crt-artifacts ed45ddc54a0d0982f3e34d0c7dd7aedf7d56dc62
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g7-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-crt-artifacts\phone-crt-candidate\pixelscope_video_bridge.dll" --video $v --qt-first
+```
+
+Expect initial_state=CLOSED, qt_first=true, pass=true, destroyed=true
+with the existing SDR smoke fixture. Reuse the new staged runtime on later
+runs (omit --bridge), start the application with PIXELSCOPE_VIDEO_RUNTIME_DIR
+set to $rt and PIXELSCOPE_FFMPEG_ARCHIVE=$archive. Run focused tests
+tests/unit/test_video_playback.py and tests/ui/test_video_viewer.py, then
+the earlier Galaxy HDR and 1–4 SDR owner gates. No merge before owner
+validation. No IQA/Handoff edits.
+
+
+### V02g8/V02g9 — Edit-list-aware actual playable count
+
+Single Full clip (index_seconds=0) now indexes to actual decoder EOF during
+OPEN, then publishes immutable actual playable sets; AVStream.nb_frames is
+only an upper bound (positive, <=18,000). Accept a one- or two-frame
+shortfall only with known stream duration and positive measured final frame
+duration ending within 5 ms of declared endpoint; clamp the tolerated final
+hold to edited duration. Reject larger differences, excess actual frames,
+empty stream, unknown tail for shortfall or mismatched endpoint. Count
+agreement is not proof of edit-list provenance; UI reports original and
+playable counts and presentation-timeline exclusion rather than claiming
+a precise container diagnosis. No fabricated/duplicated final frame.
+
+Full clip now has a potentially longer, cancellable initial index pass
+and then redecodes on playback; it retains only bounded index metadata,
+not all decoded pixels. Positive prefix (including 1–4 SDR 4K performance
+contract) remains progressive/one seed at OPEN. Single HDR only, unchanged.
+Actual owner open latency is a required observation, not claimed to be
+within the previously measured 0.5 s. Native C ABI layouts/version stay
+unchanged; additive pv_get_container_sets returns original count; host
+requires it and checks full index count before enabling seeks/play.
+
+Native Windows CI (source `518dbc6a6f3f929239c3012620bece3a4c4edfee`) passed WARP,
+six contracts, SW VFR, single-frame EOF, edited 12→11 and 12→10 full playback
+and replay/seek, and 12→9 rejection; /MT import and Qt-first lifecycle also
+passed. Independent artifact SHA256 verified. Subsequent native-branch
+commits are smoke-test formatting only; pin the exact successful artifact:
+
+- Artifact commit: `49ee58fb649d67a7dd9e276d65b8f92866f25e40`
+- Bridge SHA256: `d85eb16cee67f50a807cbe308470c92e1615b2c58a21f29d51a8c7299f2e1b1c`
+- GPU qualified: false
+
+Owner staging (new runtime, previously downloaded locked SDK, valid SDR fixture):
+
+```powershell
+git fetch origin
+git switch video/v02g9-edit-list-viewer
+git pull --ff-only
+git fetch origin artifacts/native-video-phone-candidate
+git worktree add --detach temp/phone-edit-artifacts 49ee58fb649d67a7dd9e276d65b8f92866f25e40
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = "$PWD/src"
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+$v = 'E:\git\pixelscope_debug\probe-4k30.mp4'
+$rt = "$PWD\temp\v02g9-runtime"
+& $py scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir $rt --bridge "$PWD\temp\phone-edit-artifacts\phone-edit-candidate\pixelscope_video_bridge.dll" --video $v --qt-first
+$env:PIXELSCOPE_VIDEO_RUNTIME_DIR = $rt
+$env:PIXELSCOPE_FFMPEG_ARCHIVE = $archive
+& $py -c "from pixelscope.app.application import main; raise SystemExit(main())"
+```
+
+Open the previously rejected Galaxy clip with Full clip. Check displayed
+container/playable counts (e.g. 489/488), opening time, final position,
+no false fault, replay and seek to last actual frame. Report any
+FULL_CLIP_EDIT_DURATION_MISMATCH with independent ffprobe metadata for
+further analysis; do not weaken guard blindly. Check HDR appearance
+and 1–4 positive-prefix SDR playback regression, then full owner pytest.
+No merge until owner verification.

@@ -145,6 +145,7 @@ class MultiCompareView(QWidget):
         slot_by_id: dict[str, int] | None = None,
         fixed_geometry_count: int | None = None,
         local_slots: bool = False,
+        pending_active_id: str | None = None,
     ) -> None:
         previous_active_id = (
             self._active_viewer.document.document_id
@@ -267,11 +268,15 @@ class MultiCompareView(QWidget):
                 if viewer.document is not None and viewer.document.document_id == previous_active_id
             ),
             None,
-        ) or next(iter(ready), None)
+        )
+        # An unavailable but still-loading navigation anchor is not a reason
+        # to select whichever other worker happens to finish first.
+        if active is None and pending_active_id not in displayed_ids:
+            active = next(iter(ready), None)
         if active is not None:
             self._activate_viewer(active)
         else:
-            self._active_viewer = None
+            self._clear_active_viewer()
         if anchor_range is not None:
             if preserved_percent is None:
                 self._apply_range(anchor_range)
@@ -360,6 +365,8 @@ class MultiCompareView(QWidget):
         document: ImageDocument,
         roi: RoiBounds | None,
         line: LineSelection | None,
+        *,
+        pending_active_id: str | None = None,
     ) -> bool:
         """Bind one completed foreground tile without rebuilding the page."""
         viewer = next(
@@ -404,11 +411,22 @@ class MultiCompareView(QWidget):
             self._syncing_range = was_syncing
         ready = self._ready_viewers()
         if self._active_viewer not in ready:
-            active = viewer if viewer in ready else (ready[0] if ready else None)
+            # Pending anchor is supplied by MainWindow's current selection.
+            # Ready tiles stay interactive; an explicit activation updates that
+            # selection, and a failed/suppressed anchor permits normal fallback.
+            anchor_pending = pending_active_id is not None and any(
+                candidate.presented_document is not None
+                and candidate.presented_document.document_id == pending_active_id
+                for candidate in self.visible_viewers
+                if not candidate.isHidden()
+            )
+            active = None
+            if not anchor_pending:
+                active = viewer if viewer in ready else (ready[0] if ready else None)
             if active is not None:
                 self._activate_viewer(active)
             else:
-                self._active_viewer = None
+                self._clear_active_viewer()
         self._sync_primary_control_visibility(self.isVisible())
         return True
 
@@ -800,6 +818,11 @@ class MultiCompareView(QWidget):
                     viewer.set_physical_zoom(percent, (center_x, center_y))
         finally:
             self._syncing_range = was_syncing
+
+    def _clear_active_viewer(self) -> None:
+        self._active_viewer = None
+        for candidate in self.viewers:
+            candidate.set_active(False)
 
     def _activate_viewer(self, viewer: object) -> None:
         if (

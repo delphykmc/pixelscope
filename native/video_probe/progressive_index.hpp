@@ -11,24 +11,27 @@ struct IndexedSample {
     int64_t pts=0;
     double seconds=0;
     uint64_t luma=0;
+    double duration_seconds=0;
 };
 using IndexedRow=std::array<IndexedSample,4>;
 class ProgressiveIndex {
     mutable std::mutex mutex_;
-    const size_t count_,total_;
-    const double duration_;
+    const size_t count_,total_,predicted_;
+    const double duration_,nominal_period_;
+    const bool full_clip_;
     NStreamTimeline timeline_;
+    bool sealed_=false;
     std::vector<IndexedRow> rows_;
 public:
-    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration)
-        :count_(rates.size()),total_(total),duration_(duration),timeline_(rates){
-        if(!total||total>18000)throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
+    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0)
+        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),timeline_(rates,full_clip){
+        if(!total||total>18000||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
         rows_.reserve(total);
     }
     size_t size()const{std::lock_guard<std::mutex> lock(mutex_);return rows_.size();}
-    void append(size_t ordinal,const IndexedRow& row){
+    void append(size_t ordinal,const IndexedRow& row,bool eof_verified=false){
         std::lock_guard<std::mutex> lock(mutex_);
-        if(ordinal!=rows_.size()||ordinal>=total_)throw std::logic_error("PROGRESSIVE_INDEX_ORDER");
+        if(sealed_||ordinal!=rows_.size()||ordinal>=total_||(predicted_&&ordinal>=predicted_))throw std::logic_error("PROGRESSIVE_INDEX_ORDER");
         std::vector<double> pts;pts.reserve(count_);
         for(size_t i=0;i<count_;++i){
             if(!rows_.empty()&&row[i].pts<=rows_.back()[i].pts)throw std::runtime_error("PROGRESSIVE_NON_MONOTONIC");
@@ -36,10 +39,47 @@ public:
         }
         // Validation must be transactional, even when a cancelled request
         // races a rejected row. A failed row never changes the verified prefix.
-        auto next=timeline_;next.accept(pts);
-        if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
-        rows_.push_back(row);timeline_=std::move(next);
+        auto next=timeline_;const auto elapsed=next.accept(pts);
+        auto committed=row;
+        const bool final=predicted_&&ordinal+1==predicted_;
+        if(final!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
+        if(full_clip_){
+            if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
+        }else if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
+        if(final){
+            const auto first=rows_.empty()?row[0].seconds:rows_.front()[0].seconds;
+            committed[0].duration_seconds=validated_tail(ordinal+1,row[0].seconds-first,row[0].duration_seconds);
+        }
+        rows_.push_back(committed);timeline_=std::move(next);sealed_=final;
     }
+    // Only call after genuine decoder EOF. The sample table is an upper bound,
+    // not a promise that the edit list presents every stored sample.
+    size_t seal_full_clip(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!full_clip_||sealed_)throw std::logic_error("FULL_CLIP_SEAL_STATE");
+        if(rows_.empty())throw std::runtime_error("FULL_CLIP_FRAME_COUNT_MISMATCH");
+        const auto elapsed=rows_.back()[0].seconds-rows_.front()[0].seconds;
+        rows_.back()[0].duration_seconds=validated_tail(rows_.size(),elapsed,rows_.back()[0].duration_seconds);
+        sealed_=true;return rows_.size();
+    }
+private:
+    double validated_tail(size_t count,double elapsed,double tail)const{
+        if(count>total_||total_-count>2||(predicted_&&count!=predicted_))
+            throw std::runtime_error("FULL_CLIP_FRAME_COUNT_MISMATCH");
+        if(count!=total_&&!(std::isfinite(tail)&&tail>0))
+            throw std::runtime_error("FULL_CLIP_EDIT_DURATION_MISMATCH");
+        if(!(std::isfinite(tail)&&tail>0))tail=duration_-elapsed;
+        if(!(std::isfinite(tail)&&tail>0))tail=nominal_period_;
+        if(elapsed+tail>600.05)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
+        if(count!=total_){
+            if(!(std::isfinite(duration_)&&elapsed<duration_&&elapsed+tail<=duration_+.005
+                 &&duration_-(elapsed+tail)<=.005))
+                throw std::runtime_error("FULL_CLIP_EDIT_DURATION_MISMATCH");
+            tail=std::min(tail,duration_-elapsed);
+        }
+        return tail;
+    }
+public:
     IndexedSample at(size_t ordinal,size_t stream)const{
         std::lock_guard<std::mutex> lock(mutex_);
         if(stream>=count_)throw std::out_of_range("PROGRESSIVE_STREAM");

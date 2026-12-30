@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from pixelscope.video import Command, Outcome, State, VideoError, load_runtime
+from pixelscope.video._abi import NativeCallFault
 from pixelscope.video.runtime import stage_owner_runtime
 
 
@@ -30,7 +31,7 @@ def run(runtime, video, seconds):
     session = runtime.create_session()
     results = {}
 
-    def command(request, allowed=(Outcome.OK,)):
+    def command(request, allowed=(Outcome.OK,), timeout=60):
         require(request is not None, "SMOKE_BUSY")
 
         def completion():
@@ -40,7 +41,7 @@ def run(runtime, video, seconds):
                 return done
             return None
 
-        return wait(completion)
+        return wait(completion, timeout=timeout)
 
     def shutdown():
         session.request_shutdown()
@@ -52,17 +53,26 @@ def run(runtime, video, seconds):
         wait(drain)
 
     try:
+        initial = session.snapshot()
+        require(
+            initial.state == State.CLOSED and not initial.renderer_attached, "SMOKE_INITIAL_STATUS"
+        )
+        results["initial_state"] = initial.state.name
         first = session.open([video], seconds=seconds)
-        command(first)
+        command(first, timeout=660 if seconds == 0 else 60)
         ready = session.snapshot()
         require(
             ready.state == State.READY
-            and ready.indexed_sets == 1
+            and ready.indexed_sets in ((1, ready.expected_sets) if seconds == 0 else (1,))
             and ready.expected_sets is not None
-            and ready.expected_sets > 1,
+            and ready.expected_sets > 0,
             "SMOKE_PROGRESSIVE_READY",
         )
         results["expected_sets"] = ready.expected_sets
+        results["ready_indexed"] = ready.indexed_sets
+        if seconds == 0:
+            require(ready.container_sets is not None, "SMOKE_CONTAINER_COUNT")
+            results["container_sets"] = ready.container_sets
         ordinal = min(15, ready.expected_sets - 1)
         command(session.submit(Command.SEEK, ordinal))
 
@@ -81,9 +91,11 @@ def run(runtime, video, seconds):
                 raise VideoError(snap.error or "SMOKE_FAULTED")
             return snap if snap.state == State.ENDED else None
 
-        final = wait(ended, timeout=seconds + 60)
+        final = wait(ended, timeout=660 if seconds == 0 else seconds + 60)
         require(
-            final.position == ready.expected_sets - 1 and final.play_presented == 0,
+            final.position == ready.expected_sets - 1
+            and final.indexed_sets == ready.expected_sets
+            and final.play_presented == 0,
             "SMOKE_SW_END",
         )
         results["sw_end_position"] = final.position
@@ -91,7 +103,7 @@ def run(runtime, video, seconds):
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
         second = session.open([video], seconds=seconds)
-        command(second)
+        command(second, timeout=660 if seconds == 0 else 60)
         require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
         command(session.submit(Command.CLOSE))
         # OPEN failure is explicitly returned; no real missing media is created.
@@ -113,6 +125,9 @@ def run(runtime, video, seconds):
         results["destroyed"] = True
         results["pass"] = True
         return results
+    except NativeCallFault:
+        # No foreign cleanup after an access violation; process exit owns reclamation.
+        raise
     except BaseException as exc:
         # A cleanup failure must not replace the original diagnostic.
         try:
@@ -132,12 +147,28 @@ def main():
     )
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=1)
+    parser.add_argument(
+        "--qt-first", action="store_true", help="Create QApplication before DLL load"
+    )
     args = parser.parse_args()
+    app = None
+    if args.qt_first:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication([])
     try:
         if args.bridge is not None:
             stage_owner_runtime(args.bridge, args.archive, args.runtime_dir)
-        runtime = load_runtime(args.runtime_dir, args.archive)
+        if app is not None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                runtime = executor.submit(load_runtime, args.runtime_dir, args.archive).result()
+        else:
+            runtime = load_runtime(args.runtime_dir, args.archive)
         result = run(runtime, str(args.video.absolute()), args.seconds)
+        if app is not None:
+            result["qt_first"] = True
     except (VideoError, OSError, ValueError) as exc:
         print(
             json.dumps(

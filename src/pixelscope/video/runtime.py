@@ -17,11 +17,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 
 from ._abi import VideoError, bind
-from .session import Session
+from .session import NativeFaultLatch, Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# Qualified #278 artifact, source aca5e5a8ae947f9b371175759228abdb5af884ed.
-BRIDGE_SHA256 = "7237f698d8373d23ff271397b42cb8570b6f9e1f7dcfaca447e9d2d4dd884c1b"
+# V02g11 /MT Windows CI candidate, exact immutable coordinates; GPU owner pending.
+BRIDGE_SOURCE_COMMIT = "5efaa066ffeb0ed9dcc438a021857c368e8c6b28"
+BRIDGE_ARTIFACT_COMMIT = "91136cb5e8a8728c7e61c3120f720d8c76a3d4bb"
+BRIDGE_ARTIFACT_PATH = f"phone-candidates/{BRIDGE_SOURCE_COMMIT}/{BRIDGE_NAME}"
+BRIDGE_SHA256 = "37cfefb32ae9926f51ff7a67922d45b063d868451e1eccbb26bae5bbf4f24908"
 SDK_SHA256 = "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a"
 _LOCK = threading.Lock()
 _RUNTIME: Runtime | None = None
@@ -218,18 +221,19 @@ def _check_collisions(
 
 
 class Runtime:
-    """One qualified process-lifetime DLL identity; creates independent handles."""
+    """One pinned process-lifetime DLL identity; creates independent handles."""
 
     def __init__(self, lib: Any, directory: Path) -> None:
         self._lib = lib
         self._directory = directory
+        self._fault_latch = NativeFaultLatch()
 
     @property
     def directory(self) -> Path:
         return self._directory
 
     def create_session(self) -> Session:
-        return Session(self._lib)
+        return Session(self._lib, self._fault_latch)
 
 
 def load_runtime(runtime_dir: str | Path, archive: str | Path) -> Runtime:

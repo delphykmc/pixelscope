@@ -110,6 +110,7 @@ from pixelscope.ui.settings_dialog import SettingsDialog
 from pixelscope.ui.structured_status_bar import StructuredStatusBar
 from pixelscope.ui.toolbar_icons import toolbar_icon
 from pixelscope.ui.user_guide_help import install_dialog_context_help
+from pixelscope.ui.video_viewer import VideoViewer
 from pixelscope.workers.image_load_worker import ImageLoadWorker
 from pixelscope.workers.task_worker import TaskError, TaskWorker
 
@@ -192,6 +193,8 @@ class MainWindow(QMainWindow):
         self._recent_failures: deque[FailureDiagnostic] = deque(maxlen=MAX_RECENT_FAILURES)
         self._closing = False
         self._close_confirmed = False
+        self._video_viewer: VideoViewer | None = None
+        self._video_close_pending = False
         self._review_terminal_notifying = False
         self.residency_manager = ResidencyManager(self.performance_settings.source_residency_bytes)
         self._visible_document_ids: set[str] = set()
@@ -433,6 +436,7 @@ class MainWindow(QMainWindow):
             menu.setStyleSheet(menu_style())
         add_action("File", "Open Images...", self.open_images, "Ctrl+O")
         add_action("File", "Open Folder...", self.open_folders, "Ctrl+Shift+O")
+        add_action("File", "Open Videos...", self.open_videos)
         for contribution in self._window_contributions:
             contribution.install_actions(self, "File", add_action)
         menus["File"].addSeparator()
@@ -1594,13 +1598,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Loaded {result.display_name}", 2500)
         self._notify_named_review_terminal()
 
+    def _pending_active_source_id(self) -> str | None:
+        """Keep the selected navigation anchor while its pixels are pending."""
+        document = self.current_document
+        if (
+            document is not None
+            and document.loading_state in ("pending", "loading")
+            and document.document_id not in self._raw_profile_prompt_suppressed
+        ):
+            return document.document_id
+        return None
+
     def _publish_pending_foreground_view(self, document: ImageDocument) -> None:
         """Publish only the matching visible placeholder; keep batch analysis fenced."""
         if self._channel_split_active:
             return
         if self.central_stack.currentWidget() is self.multi_compare_view:
             self.multi_compare_view.publish_pending_document(
-                document, self._shared_roi, self._shared_line
+                document,
+                self._shared_roi,
+                self._shared_line,
+                pending_active_id=self._pending_active_source_id(),
             )
         elif self.central_stack.currentWidget() is self.viewer:
             presented = self.viewer.presented_document
@@ -2521,6 +2539,7 @@ class MainWindow(QMainWindow):
                 local_slot_by_id,
                 fixed_geometry_count=(COMPARISON_PAGE_SIZE if large_selection else None),
                 local_slots=large_selection,
+                pending_active_id=self._pending_active_source_id(),
             )
             render_trace.checkpoint("multi_viewer_set_documents")
             self.central_stack.setCurrentWidget(self.multi_compare_view)
@@ -4435,6 +4454,30 @@ class MainWindow(QMainWindow):
         self.set_layout_mode("Auto")
         self.statusBar().showMessage("Workspace layout reset", 3000)
 
+    def open_videos(self) -> None:
+        if self._close_confirmed or self._closing:
+            return
+        viewer = self._video_viewer
+        if viewer is None:
+            viewer = VideoViewer(self)
+            viewer.closed.connect(self._video_viewer_closed)
+            self._video_viewer = viewer
+        viewer.show()
+        viewer.raise_()
+        viewer.activateWindow()
+
+    def _video_viewer_closed(self) -> None:
+        self._video_viewer = None
+        if self._video_close_pending:
+            self._video_close_pending = False
+            # Continue the already-confirmed ordinary close after Qt unwinds
+            # the child close event. Existing worker filters remain authoritative.
+            QTimer.singleShot(0, self._continue_video_close)
+
+    def _continue_video_close(self) -> None:
+        if self._close_confirmed and not self._closing and self._video_viewer is None:
+            self.close()
+
     def _confirm_close_request(self) -> bool:
         """Accept a close before either close filter revokes workers.
 
@@ -4452,6 +4495,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._confirm_close_request():
             event.ignore()
+            return
+        if self._video_viewer is not None:
+            self._video_close_pending = True
+            event.ignore()
+            self._video_viewer.close()
             return
         named_review = self.__dict__.get("named_review_coordinator")
         self._closing = True

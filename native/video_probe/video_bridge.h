@@ -39,7 +39,11 @@ enum {
     PV_STATE_OPENING=7, PV_STATE_CLOSING=8, PV_STATE_SHUTTING_DOWN=9, PV_STATE_STOPPED=10
 };
 
-/* Windows x64 ABI v1. Initialize struct_size and abi_version to the exact
+/* CRT boundary: pv_create allocates and pv_destroy frees the opaque handle
+ * within this DLL. All other output storage is supplied by the caller and
+ * written synchronously; no returned allocation, FILE*, STL object, exception,
+ * or allocator crosses the ABI. The HWND is borrowed, not owned.
+ * Windows x64 ABI v1. Initialize struct_size and abi_version to the exact
  * declared values. Paths are valid NUL-terminated UTF-16 until submit returns;
  * the bridge copies them. Borrowed HWND must remain alive and its host must
  * pump messages through CLOSE completion or final STOPPED. */
@@ -77,9 +81,13 @@ PV_API uint32_t PV_CALL pv_abi_version(void);
 PV_API pv_result PV_CALL pv_create(pv_session** out_session);
 PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 /* Opt-in progressive open: indexed_sets is the proven contiguous prefix,
- * not the estimated requested total. Existing pv_submit_open remains eager. */
+ * not the estimated requested total. Existing pv_submit_open remains eager.
+ * index_seconds=0 is a bounded full clip (single source; verified decoded
+ * EOF determines playable count, with bounded shortfall from container count). Positive seconds retain CFR. */
 PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_expected_sets);
+/* Full clip only: original container sample-table upper bound; zero otherwise. */
+PV_API pv_result PV_CALL pv_get_container_sets(pv_session* session,uint64_t* out_container_sets);
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);

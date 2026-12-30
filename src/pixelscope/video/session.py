@@ -58,6 +58,7 @@ class Snapshot:
     active_request_id: int
     last_completed_id: int
     error: str | None
+    container_sets: int | None = None
 
 
 def _error(raw: bytes) -> str | None:
@@ -65,6 +66,35 @@ def _error(raw: bytes) -> str | None:
     # diagnostics are exposed; arbitrary native text is never forwarded.
     if not raw:
         return None
+    # Exact allowlist for the qualified bridge's fixed operation labels.
+    # Never normalize arbitrary strings (which could include filenames).
+    known = {
+        b"metadata preflight rejected": "METADATA_PREFLIGHT_REJECTED",
+        b"open input": "INPUT_OPEN_FAILED",
+        b"stream info": "STREAM_INFO_FAILED",
+        b"find video stream": "VIDEO_STREAM_NOT_FOUND",
+        b"no decoder": "DECODER_NOT_FOUND",
+        b"only H.264/HEVC supported": "UNSUPPORTED_CODEC",
+        b"decoder lacks D3D11VA": "D3D11VA_DECODER_UNAVAILABLE",
+        b"create D3D11VA device": "D3D11VA_DEVICE_FAILED",
+        b"open decoder": "DECODER_OPEN_FAILED",
+        b"hardware format not delivered": "HARDWARE_FORMAT_UNAVAILABLE",
+        b"decoder receive failure": "DECODER_RECEIVE_FAILED",
+        b"corrupt frame": "CORRUPT_FRAME",
+        b"seek keyframe": "KEYFRAME_SEEK_FAILED",
+        b"GPU completion timeout": "GPU_COMPLETION_TIMEOUT",
+        b"nstream swap chain": "SWAP_CHAIN_CREATE_FAILED",
+        b"nstream processor enumerator": "VIDEO_PROCESSOR_ENUMERATOR_FAILED",
+        b"nstream video processor": "VIDEO_PROCESSOR_CREATE_FAILED",
+        b"nstream processor input unsupported": "VIDEO_PROCESSOR_INPUT_UNSUPPORTED",
+        b"nstream unsupported surface format": "VIDEO_SURFACE_FORMAT_UNSUPPORTED",
+        b"nstream output view": "VIDEO_PROCESSOR_OUTPUT_VIEW_FAILED",
+        b"nstream present": "DXGI_PRESENT_FAILED",
+        b"nstream present not accepted": "DXGI_PRESENT_NOT_ACCEPTED",
+        b"nstream processor blit": "VIDEO_PROCESSOR_BLIT_FAILED",
+    }
+    if raw in known:
+        return known[raw]
     if re.fullmatch(rb"[A-Z][A-Z0-9_]{2,79}", raw):
         return raw.decode("ascii")
     return "NATIVE_ERROR"
@@ -74,6 +104,14 @@ def _integer(value: object, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
+class NativeFaultLatch:
+    """Shared by a runtime's sessions. Serialize short ABI calls across handles."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.code: str | None = None
+
+
 class Session:
     """Created by Runtime. Keep a strong reference through try_destroy().
 
@@ -81,11 +119,12 @@ class Session:
     successful CLOSE or STOPPED and destroy. No implicit shutdown/finalizer.
     """
 
-    def __init__(self, lib: Any) -> None:
+    def __init__(self, lib: Any, fault_latch: NativeFaultLatch | None = None) -> None:
         self._lib = lib
+        self._fault_latch = fault_latch if fault_latch is not None else NativeFaultLatch()
         self._owner = threading.current_thread()
         self._handle = a.PTR()
-        a.check(lib.pv_create(c.byref(self._handle)), "CREATE")
+        a.check(self._call("CREATE", lib.pv_create, c.byref(self._handle)), "CREATE")
         if not self._handle:
             raise a.VideoError("CREATE_NULL_HANDLE")
         self._session = next(_sessions)
@@ -96,12 +135,29 @@ class Session:
         self._destroyed = False
         self._opened = False
         self._expected: int | None = None
+        self._container: int | None = None
+        self._full_clip = False
         self._seek: tuple[Request, int, int] | None = None
         self._seek_done = False
+
+    def _call(self, operation: str, fn: Any, *args: Any) -> int:
+        latch = self._fault_latch
+        with latch.lock:
+            if latch.code is not None:
+                raise a.NativeCallFault(latch.code)
+            try:
+                return int(fn(*args))
+            except Exception:
+                # ctypes maps a Windows access violation to OSError. Never
+                # forward raw pointer text or trust this runtime afterward.
+                latch.code = f"NATIVE_CALL_{operation}_FAULT"
+                raise a.NativeCallFault(latch.code) from None
 
     def _guard(self, *, destroyed_ok: bool = False) -> None:
         if threading.current_thread() is not self._owner:
             raise a.VideoError("SESSION_WRONG_THREAD")
+        if self._fault_latch.code is not None:
+            raise a.NativeCallFault(self._fault_latch.code)
         if self._destroyed and not destroyed_ok:
             raise a.VideoError("SESSION_DESTROYED")
 
@@ -112,7 +168,7 @@ class Session:
         if len(self._pending) >= 16:
             return None
         output = a.U64()
-        code = fn(self._handle, *args, c.byref(output))
+        code = self._call("SUBMIT", fn, self._handle, *args, c.byref(output))
         if code == a.Result.BUSY:
             return None
         a.check(code, "SUBMIT")
@@ -153,7 +209,8 @@ class Session:
             raise ValueError("expected 1–4 absolute Windows paths")
         mode = a.Mode(mode)
         if not (
-            _integer(seconds, 1, 600)
+            _integer(seconds, 0, 600)
+            and (seconds != 0 or len(path_tuple) == 1)
             and _integer(cache_mib, 0, 128)
             and _integer(hwnd, 0, 2**64 - 1)
             and isinstance(preview, bool)
@@ -173,6 +230,8 @@ class Session:
             self._epoch += 1
             self._opened = False
             self._expected = None
+            self._container = None
+            self._full_clip = seconds == 0
             self._seek = None
         return request
 
@@ -227,7 +286,7 @@ class Session:
         result = []
         for _ in range(limit):
             raw = a.abi(a.Completion)
-            code = self._lib.pv_poll_completion(self._handle, c.byref(raw))
+            code = self._call("POLL", self._lib.pv_poll_completion, self._handle, c.byref(raw))
             if code == a.Result.EMPTY:
                 break
             a.check(code, "POLL")
@@ -247,6 +306,8 @@ class Session:
                 self._opened = outcome == a.Outcome.OK
             elif request.command == a.Command.CLOSE and outcome == a.Outcome.OK:
                 self._opened, self._expected = False, None
+                self._container = None
+                self._full_clip = False
                 self._seek = None
             elif self._seek is not None:
                 if request == self._seek[0]:
@@ -263,7 +324,7 @@ class Session:
     def snapshot(self) -> Snapshot:
         self._guard()
         s = a.abi(a.Status)
-        a.check(self._lib.pv_get_status(self._handle, c.byref(s)), "STATUS")
+        a.check(self._call("STATUS", self._lib.pv_get_status, self._handle, c.byref(s)), "STATUS")
         if (s.struct_size, s.abi_version) != (288, 1):
             raise a.VideoError("ABI_STATUS_LAYOUT")
         try:
@@ -279,9 +340,27 @@ class Session:
             and state in (a.State.READY, a.State.PAUSED, a.State.ENDED)
         ):
             out = a.U64()
-            a.check(self._lib.pv_get_expected_sets(self._handle, c.byref(out)), "EXPECTED")
+            a.check(
+                self._call("EXPECTED", self._lib.pv_get_expected_sets, self._handle, c.byref(out)),
+                "EXPECTED",
+            )
             if not 1 <= out.value <= 18000:
                 raise a.VideoError("ABI_EXPECTED_COUNT")
+            if self._full_clip:
+                bound = a.U64()
+                a.check(
+                    self._call(
+                        "CONTAINER", self._lib.pv_get_container_sets, self._handle, c.byref(bound)
+                    ),
+                    "CONTAINER",
+                )
+                if not (
+                    out.value <= bound.value <= 18000
+                    and bound.value - out.value <= 2
+                    and 1 <= s.indexed_sets <= out.value
+                ):
+                    raise a.VideoError("ABI_FULL_CLIP_COUNT")
+                self._container = bound.value
             self._expected = out.value
         expected = (
             self._expected
@@ -294,6 +373,26 @@ class Session:
             )
             else None
         )
+        # Full-clip bounds can be predicted from the edit-aware demux index.
+        # Native publishes the last verified row only after decoder EOF.
+        if (
+            self._full_clip
+            and expected is not None
+            and state
+            in (
+                a.State.READY,
+                a.State.SEEKING,
+                a.State.PLAYING,
+                a.State.PAUSED,
+                a.State.ENDED,
+            )
+            and not (
+                1 <= s.indexed_sets <= expected
+                and (state != a.State.ENDED or s.indexed_sets == expected)
+                and (not s.has_position or s.position < s.indexed_sets)
+            )
+        ):
+            raise a.VideoError("ABI_FULL_CLIP_COUNT")
         return Snapshot(
             self._session,
             self._epoch,
@@ -320,12 +419,13 @@ class Session:
             s.active_request_id,
             s.last_completed_id,
             _error(s.error),
+            self._container if expected is not None else None,
         )
 
     def request_shutdown(self) -> None:
         self._guard()
         if not self._closing:
-            a.check(self._lib.pv_request_shutdown(self._handle), "SHUTDOWN")
+            a.check(self._call("SHUTDOWN", self._lib.pv_request_shutdown, self._handle), "SHUTDOWN")
             self._closing = True
 
     def try_destroy(self) -> bool:
@@ -338,7 +438,7 @@ class Session:
         s = self.snapshot()
         if s.state != a.State.STOPPED or s.outstanding_commands:
             return False
-        code = self._lib.pv_destroy(self._handle)
+        code = self._call("DESTROY", self._lib.pv_destroy, self._handle)
         if code == a.Result.BUSY:
             return False
         a.check(code, "DESTROY")

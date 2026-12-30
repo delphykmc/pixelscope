@@ -19,13 +19,14 @@ class NStreamTimeline {
     std::vector<Timeline> streams_;
     double max_skew_ = 0;
 public:
-    explicit NStreamTimeline(const std::vector<double>& rates) {
+    explicit NStreamTimeline(const std::vector<double>& rates,bool single_vfr=false) {
         if (rates.empty() || rates.size() > 4) throw std::runtime_error("NSTREAM_COUNT");
+        if(single_vfr&&rates.size()!=1)throw std::runtime_error("NSTREAM_VFR_SINGLE_ONLY");
         for (double rate : rates) {
-            if (!std::isfinite(rate) || (std::abs(rate-30)>0.001 && std::abs(rate-30000.0/1001)>0.001))
+            if (!std::isfinite(rate) || (single_vfr ? rate<1||rate>120 : (std::abs(rate-30)>0.001 && std::abs(rate-30000.0/1001)>0.001)))
                 throw std::runtime_error("NSTREAM_RATE_UNSUPPORTED");
             if (std::abs(rate-rates.front())>0.001) throw std::runtime_error("NSTREAM_RATE_MISMATCH");
-            streams_.emplace_back(rate);
+            streams_.emplace_back(rate,single_vfr);
         }
     }
     double accept(const std::vector<double>& pts) {

@@ -2,6 +2,15 @@
 
 ## Current boundaries and data flow
 
+The opt-in native Video Viewer is a MainWindow-owned independent top-level window.
+Its runtime verification runs in a dedicated plain worker with no Qt objects; its
+native Session and borrowed child HWND are owned by the GUI thread and preserved
+through cooperative shutdown, completion drain and destroy. The Viewer polls metadata
+only; native DXGI renders, and the still-image registry/analysis is not involved.
+MainWindow honors existing close confirmation and worker filters before deferring
+final close until the Video Viewer drains. See the [integration plan](exec-plans/active/native-video-viewer-integration.md)
+for scope and owner acceptance; no release packaging is implied.
+
 Explicit Session and file-dialog path preparation uses a window-owned
 `PathPreparationController`: one physically running worker, at most one latest
 pending request, weak GUI continuations and deterministic close deferral. Worker
@@ -687,6 +696,13 @@ Selection/page presentation triggers `_ensure_loaded()` only for Current Compari
 Page requirements. Registration and off-page Selected/Pick membership alone do not
 decode unrelated images. `_selected_load_batch_complete()` uses the Current
 Comparison Page rather than an independent first-six slice.
+
+A pending Current Comparison Page navigation anchor remains selected while
+other tiles publish decoded pixels. Automatic Active fallback waits for that
+anchor while it can still load; an explicit activation of another ready tile
+remains authoritative. A failed or profile-suppressed anchor permits normal
+ready-tile fallback. Registration idle is not a foreground decode barrier, and
+worker completion order must not become an implicit navigation gesture.
 
 Comparison Set Save does not schedule load/analysis work. Comparison Set Open only
 re-enters normal registration/selection/page foreground authority after full artifact

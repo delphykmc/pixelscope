@@ -1,6 +1,10 @@
+#if defined(_MSC_VER) && defined(_DLL)
+#error "Native video engine and bridge require the static MSVC CRT (/MT or /MTd)"
+#endif
 #include "native_engine.hpp"
 #include "native_engine_probe_access.hpp"
 #include "nstream_renderer.hpp"
+#include "hdr_renderer.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
 #include <d3d11_4.h>
@@ -48,7 +52,7 @@ struct NavReport {
     std::string mode="unknown",stage="arguments",error;
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
-    size_t indexed=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
+    size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t decode_work=0;
     bool inflight_cancel_verified=false;
     double index_ms=0;
@@ -81,6 +85,7 @@ struct NavReport {
                  <<",\"lifecycle_stop_max_ms\":"<<lifecycle_stop_max_ms<<",\"lifecycle_close_max_ms\":"<<lifecycle_close_max_ms
                  <<",\"completed\":"<<completed<<",\"interactive\":"<<interactive<<",\"preview\":"<<preview
                  <<",\"stream_count\":"<<inputs.size()<<",\"index_seconds\":"<<requested_seconds<<",\"indexed_sets\":"<<indexed
+                 <<",\"container_sets\":"<<container_sets<<",\"playable_sets\":"<<playable_sets
                  <<",\"progressive\":"<<progressive<<",\"index_ms\":"<<index_ms<<",\"requests\":"<<requests<<",\"accepted\":"<<accepted
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
@@ -139,7 +144,7 @@ struct NativeEngine::Impl {
     EngineStateMachine state;
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
-    bool hw=false,render=false,pending=false,clock_started=false;
+    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     uint64_t generation=0;
@@ -148,9 +153,16 @@ struct NativeEngine::Impl {
     double first_time_base=0,period=0;
     std::vector<std::unique_ptr<Decoder>> dec;
     std::unique_ptr<NRenderer> renderer;
+    std::unique_ptr<probe::hdr::Renderer> hdr_renderer;
+    std::optional<probe::hdr::InputColor> hdr_color;
+    std::optional<probe::hdr::FrameInfo> first_hdr;
+    bool renderer_attached()const{return bool(renderer)||bool(hdr_renderer);}
     std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
+    std::vector<bool> from_origin;
+    std::atomic<uint64_t> worker_progress{0};
+    uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
     std::atomic<uint64_t> held_generation{0};
     std::thread worker;
@@ -159,7 +171,7 @@ struct NativeEngine::Impl {
     }
     void require_render_ready()const{
         state.require_operational();
-        if(render&&!renderer)throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
+        if(render&&!renderer_attached())throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
@@ -169,6 +181,7 @@ struct NativeEngine::Impl {
     void collect_progress(){
         if(!progressive)return;
         const auto count=progressive->size();
+        if(full_clip&&count==total_sets)r.playable_sets=count;
         for(;r.indexed<count;++r.indexed)
             for(size_t i=0;i<r.inputs.size();++i)
                 r.inputs[i].diag.observe(progressive->at(r.indexed,i).seconds);
@@ -176,7 +189,8 @@ struct NativeEngine::Impl {
     bool request_live(){
         if(!progressive)return seconds(issued)<30;
         const auto count=progressive->size();
-        if(count!=progress_count){progress_count=count;progress_at=Clock::now();}
+        const auto work=worker_progress.load();
+        if(count!=progress_count||work!=observed_worker_progress){progress_count=count;observed_worker_progress=work;progress_at=Clock::now();}
         return seconds(progress_at)<30;
     }
     void finish_clock(){
@@ -200,7 +214,7 @@ struct NativeEngine::Impl {
         collect_stats();
         std::exception_ptr error;
         if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
-        renderer.reset();cache.reset();mailbox.reset();
+        renderer.reset();hdr_renderer.reset();cache.reset();mailbox.reset();
         // Flip-model swap-chain destruction may be deferred by the immediate
         // context. Clear/flush after releasing views/chain, before reopening
         // the same borrowed HWND with a new device.
@@ -209,7 +223,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();progressive.reset();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
     }
@@ -221,7 +235,9 @@ struct NativeEngine::Impl {
         hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
         r.mode=render?"render":hw?"hw":"sw";r.stage="open";
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
-        require(opts.index_seconds>=1&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
+        full_clip=opts.index_seconds==0;
+        require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
+        require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
         require(opts.cache_mib<=128,"NAV_CACHE_BUDGET");
         require(!r.interactive||render,"NAV_INTERACTIVE_REQUIRES_RENDER");
         pending=false;clock_started=false;generation=0;desired=range_end=play_start=0;
@@ -233,38 +249,88 @@ struct NativeEngine::Impl {
             open_checkpoint(opts.open_cancel);
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
+            r.inputs[i].diag.allow_vfr=full_clip;
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,r.requested_seconds,r.inputs[i].diag,
-                hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0));
+                hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
+                opts.progressive&&paths.size()==1));
             rates.push_back(r.inputs[i].diag.fps);
         }
         r.active_input=-1;r.stage="index";
         const auto& first=r.inputs.front().diag;
+        if(first.hdr_preview)hdr_color=probe::hdr::stream_color(*dec.front()->stream()->codecpar);
         for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
-        probe::NStreamTimeline timeline(rates);
-        const auto expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
+        probe::NStreamTimeline timeline(rates,full_clip);
+        size_t expected=0;
+        if(full_clip){
+            // MP4 sample-table count is only the bounded upper limit. Full clip
+            // predicts using an edit-aware index only when complete; EOF verifies it.
+            const auto count=dec.front()->stream()->nb_frames;
+            require(std::isfinite(first.duration_s)&&first.duration_s>0&&first.duration_s<=600,"FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN");
+            require(count>0&&count<=18000,"FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN");
+            expected=static_cast<size_t>(count);r.container_sets=expected;
+        }else expected=static_cast<size_t>(std::ceil(r.requested_seconds*first.fps-.01));
         require(expected>0&&expected<=18000,"NAV_INDEX_LIMIT");
-        total_sets=expected;
-        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,opts.index_seconds);
+        const auto prediction=full_clip&&dec.front()->stream()->duration>0
+            ?dec.front()->predicted_playable_count():std::nullopt;
+        fast_full_clip=prediction.has_value();
+        total_sets=prediction.value_or(expected);
+        if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
+            full_clip?first.duration_s:opts.index_seconds,full_clip,prediction.value_or(0));
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
-        while(r.indexed<initial){
+        while((full_clip&&!fast_full_clip)||r.indexed<initial){
             probe::IndexedRow row{};
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
                 r.active_input=static_cast<int>(i);
                 auto* frame=dec[i]->next();auto& in=r.inputs[i];
+                if(full_clip&&!fast_full_clip){
+                    if(!frame){
+                        if(r.indexed!=expected)require(dec[i]->stream()->duration>0,"FULL_CLIP_EDIT_DURATION_MISMATCH");
+                        total_sets=progressive->seal_full_clip();
+                        r.playable_sets=total_sets;
+                        break;
+                    }
+                    require(r.indexed<expected,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                }
+                if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 const auto pts=checked_pts(frame,in.diag);
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 in.diag.observe(normalized[i]);in.index.append(pts);
                 if(!hw)in.luma.push_back(luma_hash(frame));
                 if(progressive){
-                    validate_progressive_frame(frame);
-                    row[i]={pts,normalized[i],hw?0:in.luma.back()};
+                    if(r.indexed==0&&in.diag.phone_preview){
+                        const auto* side=av_frame_get_side_data(frame,AV_FRAME_DATA_DISPLAYMATRIX);
+                        if(side){
+                            const auto q=display_quarter_bytes(side->data,side->size);
+                            require(q&&(!in.diag.rotation_known||in.diag.rotation_quarters==*q),"NAV_DISPLAY_MATRIX_CONFLICT");
+                            in.diag.rotation_quarters=*q;in.diag.rotation_known=true;
+                            in.diag.rotation=*q==3?-90.0:90.0*(*q);
+                        }
+                    }
+                    if(r.indexed==0&&hdr_color){
+                        hdr_color->rotation=in.diag.rotation_quarters;
+                        // Resolve absent stream metadata once from the first frame;
+                        // reject later explicit conflicts instead of changing preview.
+                        if(hdr_color->range==AVCOL_RANGE_UNSPECIFIED)
+                            hdr_color->range=frame->color_range==AVCOL_RANGE_UNSPECIFIED?AVCOL_RANGE_MPEG:frame->color_range;
+                        if(hdr_color->chroma==AVCHROMA_LOC_UNSPECIFIED)
+                            hdr_color->chroma=frame->chroma_location==AVCHROMA_LOC_UNSPECIFIED?AVCHROMA_LOC_LEFT:frame->chroma_location;
+                        first_hdr=probe::hdr::inspect_frame(*frame,*hdr_color,dec.front()->gpu()->device);
+                    }else validate_progressive_frame(frame);
+                    row[i]={pts,normalized[i],hw?0:in.luma.back(),frame_duration(frame,i)};
                 }
             }
+            if(full_clip&&r.playable_sets)break;
             timeline.accept(normalized);
-            if(progressive)progressive->append(r.indexed,row);
+            const bool final=fast_full_clip&&total_sets==1;
+            if(final){
+                open_checkpoint(opts.open_cancel);
+                require(!dec.front()->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                open_checkpoint(opts.open_cancel);
+            }
+            if(progressive)progressive->append(r.indexed,row,final);
             ++r.indexed;
         }
         open_checkpoint(opts.open_cancel);
@@ -283,38 +349,84 @@ struct NativeEngine::Impl {
         period=1.0/r.inputs.front().diag.fps;
         mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
         cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
-        position.resize(paths.size());
-        if(progressive)for(auto& p:position)p=0;
+        position.resize(paths.size());from_origin.resize(paths.size(),false);
+        if(progressive&&(!full_clip||(fast_full_clip&&total_sets>1))){
+            for(size_t i=0;i<paths.size();++i){position[i]=0;from_origin[i]=true;}
+        }
+        worker_progress.store(0);observed_worker_progress=0;
         worker=std::thread([this]{try{worker_loop();}catch(...){worker_failed.store(true);}});
         state.opened();r.stage="ready";
     }
+    double frame_duration(const AVFrame* frame,size_t stream)const{
+        const double duration=frame->duration*av_q2d(dec[stream]->stream()->time_base);
+        return std::isfinite(duration)&&duration>0?duration:0;
+    }
     void validate_progressive_frame(AVFrame* f)const{
         if(!render)return;
+        if(hdr_color){probe::hdr::inspect_frame(*f,*hdr_color,dec.front()->gpu()->device);return;}
         require(f->color_trc!=AVCOL_TRC_SMPTE2084&&f->color_trc!=AVCOL_TRC_ARIB_STD_B67,"NAV_UNSUPPORTED_HDR");
         require(f->colorspace==AVCOL_SPC_BT709||f->colorspace==AVCOL_SPC_UNSPECIFIED,"NAV_UNSUPPORTED_MATRIX");
         require(f->color_primaries==AVCOL_PRI_BT709||f->color_primaries==AVCOL_PRI_UNSPECIFIED,"NAV_UNSUPPORTED_PRIMARIES");
-        require(!av_frame_get_side_data(f,AV_FRAME_DATA_DISPLAYMATRIX),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
+        const auto& d=r.inputs.front().diag;
+        require(frame_rotation_matches(*f,d.rotation_quarters,d.phone_preview),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
     }
-    // Decode an already verified ordinal, never substitute a nearby frame.
-    AVFrame* progressive_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result){
-        const auto wanted=progressive->at(target,i);
-        std::optional<size_t> previous;
-        if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
-        else dec[i]->seek_to_pts(wanted.pts);
-        for(size_t work=0;work<total_sets+18000;++work){
+    // Exact target resolution shared by progressive and pre-indexed paths.
+    // A successful keyframe seek is not proof of an exact output ordinal:
+    // B-frame reorder/edit-list preroll can skip or return unindexed PTS.
+    AVFrame* resolve_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
+                              bool require_origin=false){
+        const auto& in=r.inputs[i];
+        const auto pts_at=[&](size_t n){return progressive?progressive->at(n,i).pts:in.index.at(n);};
+        const auto find=[&](int64_t pts){return progressive?progressive->find(i,pts):in.index.find(pts);};
+        const auto wanted=pts_at(target),first=pts_at(0);
+        const auto wanted_luma=hw?0:progressive?progressive->at(target,i).luma:in.luma.at(target);
+        const size_t limit=total_sets+18000;
+        const bool forward=position[i]&&*position[i]<target&&target-*position[i]<=30
+            &&(!require_origin||from_origin[i]);
+        const int begin=(require_origin&&!forward)||(fast_full_clip&&target==0)?2:forward?0:1;
+        const char* reason="NAV_SEEK_WORK_LIMIT";
+        // 0: trusted short forward continuation. 1: ordinary keyframe seek.
+        // 2: replay the verified prefix from the earliest seekable DTS.
+        for(int attempt=begin;attempt<=2;++attempt){
+            if(require_origin&&attempt==1)continue;
             if(!mailbox->current(request.generation))return nullptr;
-            auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
-            validate_progressive_frame(frame);
-            if(pts<progressive->at(0,i).pts){require(!previous,"NAV_SEEK_REWIND");continue;}
-            const auto ordinal=progressive->find(i,pts);
-            require(ordinal&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
-            require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
-            previous=ordinal;
-            if(*ordinal!=target)continue;
-            if(!hw)require(luma_hash(frame)==wanted.luma,"NAV_SW_LUMA_MISMATCH");
-            position[i]=target;return frame;
+            std::optional<size_t> previous=attempt==0?position[i]:std::nullopt;
+            bool origin=attempt==0&&from_origin[i];
+            position[i].reset();from_origin[i]=false;
+            if(attempt!=0&&!dec[i]->seek_to_pts(attempt==1?wanted:dec[i]->earliest_seek_pts(first))){
+                reason="NAV_SEEK_KEYFRAME_FAILED";continue;
+            }
+            reason="NAV_SEEK_WORK_LIMIT";
+            for(size_t work=0;work<limit;++work){
+                if(!mailbox->current(request.generation))return nullptr;
+                auto* frame=dec[i]->next();
+                if(!frame){reason="NAV_EARLY_EOF";break;}
+                const auto pts=checked_pts(frame,in.diag);++result.decoded;++worker_progress;
+                if(progressive)validate_progressive_frame(frame);
+                if(hold_after_decode.load()){
+                    held_generation.store(request.generation);
+                    while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+                }
+                if(!mailbox->current(request.generation))return nullptr;
+                if(pts<first){if(previous){reason="NAV_SEEK_REWIND";break;}continue;}
+                const auto ordinal=find(pts);
+                if(!ordinal||*ordinal>target){reason="NAV_SEEK_OVERSHOT_OR_UNINDEXED";break;}
+                if((previous&&*ordinal!=*previous+1)||(attempt==2&&!previous&&*ordinal!=0)){
+                    reason="NAV_SEEK_DISCONTINUITY";break;
+                }
+                if(!hw&&(*ordinal==target||(attempt==2&&!previous))){
+                    const auto hash=*ordinal==target?wanted_luma:
+                        progressive?progressive->at(*ordinal,i).luma:in.luma.at(*ordinal);
+                    if(luma_hash(frame)!=hash){reason="NAV_SW_LUMA_MISMATCH";break;}
+                }
+                if(attempt==2&&!previous&&*ordinal==0)origin=true;
+                previous=ordinal;
+                if(*ordinal!=target)continue;
+                position[i]=target;from_origin[i]=origin;return frame;
+            }
         }
-        throw std::runtime_error("NAV_SEEK_WORK_LIMIT");
+        if(!mailbox->current(request.generation))return nullptr;
+        throw std::runtime_error(reason);
     }
     void retain(FrameSet& set,AVFrame* frame,bool& cacheable){
         FrameRef ref(av_frame_clone(frame));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
@@ -339,7 +451,7 @@ struct NativeEngine::Impl {
             for(size_t i=0;i<dec.size();++i){
                 result.input=static_cast<int>(i);
                 if(!mailbox->current(request.generation))return false;
-                auto* frame=progressive_existing(i,target,request,result);
+                auto* frame=resolve_existing(i,target,request,result);
                 if(!frame)return false;
                 retain(*set,frame,cacheable);
             }
@@ -350,16 +462,31 @@ struct NativeEngine::Impl {
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
                     if(!mailbox->current(request.generation))return false;
-                    if(position[i]!=std::optional<size_t>{n-1}&&!progressive_existing(i,n-1,request,result))return false;
+                    // New rows must originate from a contiguous decode from the
+                    // seed, not a potentially incomplete open-GOP seek landing.
+                    if((position[i]!=std::optional<size_t>{n-1}||(fast_full_clip&&!from_origin[i]))&&
+                       !resolve_existing(i,n-1,request,result,fast_full_clip))return false;
                     if(!mailbox->current(request.generation))return false;
-                    auto* frame=dec[i]->next();const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;
+                    const bool origin=from_origin[i];
+                    position[i].reset();from_origin[i]=false;
+                    auto* frame=dec[i]->next();
+                    if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
                     validate_progressive_frame(frame);
-                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame)};
-                    position[i]=n;
+                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     if(n==target)retain(*set,frame,cacheable);
+                    require(!fast_full_clip||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
+                    const bool final=fast_full_clip&&n+1==total_sets;
+                    if(final){
+                        if(!mailbox->current(request.generation))return false;
+                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    }
+
                 }
                 if(!mailbox->current(request.generation))return false;
-                progressive->append(n,row);
+                const bool final=fast_full_clip&&n+1==total_sets;
+                progressive->append(n,row,final);
+                if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
             }
         }
         if(!cacheable)set->bytes=0;
@@ -385,34 +512,9 @@ struct NativeEngine::Impl {
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
                     if(!mailbox->current(request->generation)){cancelled=true;break;}
-                    const auto& in=r.inputs[i];
-                    const auto wanted=in.index.at(target);
-                    std::optional<size_t> previous;
-                    if(position[i]&&*position[i]<target&&target-*position[i]<=30)previous=position[i];
-                    else dec[i]->seek_to_pts(wanted);
-                    // At most the verified prefix plus bounded pre-roll. No
-                    // approximate substitution or "nearest" frame acceptance.
-                    for(size_t work=0;;++work){
-                        if(!mailbox->current(request->generation)){cancelled=true;break;}
-                        require(work<r.indexed+18000,"NAV_SEEK_WORK_LIMIT");
-                        auto* f=dec[i]->next();const auto pts=checked_pts(f,in.diag);++result.decoded;
-                        if(hold_after_decode.load()){
-                            held_generation.store(request->generation);
-                            while(hold_after_decode.load()&&mailbox->current(request->generation))Sleep(1);
-                            if(!mailbox->current(request->generation)){cancelled=true;break;}
-                        }
-                        if(pts<in.index.at(0)){require(!previous,"NAV_SEEK_REWIND");continue;}
-                        const auto ordinal=in.index.find(pts);
-                        require(ordinal.has_value()&&*ordinal<=target,"NAV_SEEK_OVERSHOT_OR_UNINDEXED");
-                        require(!previous||*ordinal==*previous+1,"NAV_SEEK_DISCONTINUITY");
-                        previous=ordinal;
-                        if(*ordinal!=target)continue;
-                        if(!hw)require(luma_hash(f)==in.luma.at(target),"NAV_SW_LUMA_MISMATCH");
-                        FrameRef ref(av_frame_clone(f));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
-                        const auto bytes=frame_bytes(f,hw);
-                        if(!bytes)cacheable=false;else set->bytes+=bytes;
-                        set->frames.push_back(std::move(ref));position[i]=target;break;
-                    }
+                    auto* frame=resolve_existing(i,target,*request,result);
+                    if(!frame){cancelled=true;break;}
+                    retain(*set,frame,cacheable);
                     if(cancelled)break;
                 }
                 if(!cacheable)set->bytes=0;
@@ -421,22 +523,28 @@ struct NativeEngine::Impl {
                 }
             }catch(const std::exception& e){result.error=e.what();}
             catch(...){result.error="NAV_UNKNOWN_WORKER_ERROR";}
-            if(cancelled||!result.error.empty())for(auto& p:position)p.reset();
+            // Cursor coordinates are worker-owned and invalidated BEFORE any
+            // unverified decode. A cancelled publication does not invalidate
+            // an already verified physical cursor or committed index row.
+            if(!result.error.empty()){for(auto& p:position)p.reset();std::fill(from_origin.begin(),from_origin.end(),false);}
             if(cancelled){mailbox->abandon();continue;}
             result.service_ms=seconds(started)*1000;
             const bool failed=!result.error.empty();
-            if(!mailbox->publish(request->generation,std::move(result),failed))for(auto& p:position)p.reset();
+            mailbox->publish(request->generation,std::move(result),failed);
         }
     }
     void attach(void* native){
-        if(!render||state.state()!=EngineState::ready||renderer)throw std::logic_error("ENGINE_ATTACH_STATE");
+        if(!render||state.state()!=EngineState::ready||renderer_attached())throw std::logic_error("ENGINE_ATTACH_STATE");
         auto hwnd=static_cast<HWND>(native);
         if(!hwnd||!IsWindow(hwnd))throw std::invalid_argument("ENGINE_INVALID_HWND");
         const auto& first=r.inputs.front().diag;
         r.stage="renderer_setup";
         UINT vendor=0,adapter=0,streams=0,states=0;
-        renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
-            static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states);
+        if(hdr_color){
+            require(first_hdr.has_value(),"HDR_FIRST_FRAME_MISSING");
+            hdr_renderer=std::make_unique<probe::hdr::Renderer>(dec.front()->gpu(),hwnd,first.width,first.height,*hdr_color,*first_hdr);
+        }else renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
+            static_cast<unsigned>(r.inputs.size()),r.preview,vendor,adapter,streams,states,first.rotation_quarters,first.phone_preview);
         r.stage="ready";
     }
     void start_range(size_t first,size_t last,bool paced){
@@ -446,7 +554,7 @@ struct NativeEngine::Impl {
         if(paced)state.play();else state.seek();
         finish_clock();
         desired=first;range_end=last;generation=mailbox->start(first,last);
-        issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;pending=true;clock_started=false;play_start=first;++r.requests;
+        issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;observed_worker_progress=worker_progress.load();pending=true;clock_started=false;play_start=first;++r.requests;
         r.stage=paced?"playback":"navigation";
     }
     bool accept(bool paced,bool drop){
@@ -463,7 +571,9 @@ struct NativeEngine::Impl {
             else {
                 if(render){
                     std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
-                    renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);++r.accepted_present;
+                    if(hdr_renderer){hdr_renderer->draw(*frames.at(0));hdr_renderer->present(paced);}
+                    else{renderer->draw(frames,static_cast<UINT>(r.accepted));renderer->present(paced);}
+                    ++r.accepted_present;
                 }
                 if(paced){++r.play_accepted;if(render)++r.play_presented;}
                 if(!hw)r.sw_luma_checks+=r.inputs.size();
@@ -496,7 +606,13 @@ struct NativeEngine::Impl {
         }
         if(state.state()!=EngineState::playing)return .01;
         if(!pending){
-            const double finish=relative_time(range_end,play_start).value()+period;
+            auto tail=period;
+            if(full_clip){
+                const auto sample=progressive->at(range_end,0);
+                if(sample.duration_seconds>0)tail=sample.duration_seconds;
+
+            }
+            const double finish=relative_time(range_end,play_start).value()+tail;
             const double remaining=finish-seconds(epoch);
             if(remaining>0)return std::min(.01,remaining);
             finish_clock();state.finish_play();return 0;
@@ -512,7 +628,7 @@ struct NativeEngine::Impl {
         const double elapsed=seconds(epoch);
         if(!deadline){
             if(mailbox->failed()){accept(true,false);return 0;}
-            require(elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
+            require(full_clip?request_live():elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
             ++r.play_empty_waits;return .001;
         }
         const double target=*deadline;
@@ -520,7 +636,14 @@ struct NativeEngine::Impl {
         if(!mailbox->size()){
             ++r.play_empty_waits;require(elapsed-target<30,"NAV_PLAYBACK_TIMEOUT");return .001;
         }
-        accept(true,render&&elapsed-target>=period);return 0;
+        bool late=elapsed-target>=period;
+        if(full_clip){
+            // A camera timestamp gap is not an engine drop. Drop only when
+            // the next actual frame deadline is already due. Last frame held.
+            const auto next=relative_time(desired+1,play_start);
+            late=next&&elapsed>=*next;
+        }
+        accept(true,render&&late);return 0;
     }
 };
 NativeEngine::NativeEngine():impl_(std::make_unique<Impl>()){}
@@ -577,10 +700,10 @@ EngineSnapshot NativeEngine::snapshot()const{
     if(s.state==EngineState::closed)return s;
     s.position=i.state.position();
     if(i.pending)s.target=i.desired;
-    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.generation=i.generation;s.accepted=i.r.accepted;
+    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
-    s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=bool(i.renderer);
-    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;s.width=d.width;s.height=d.height;s.fps=d.fps;}
+    s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
+    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
     return s;
 }
 std::string NativeEngine::diagnostics_json()const{
