@@ -30,6 +30,10 @@ class RuntimeTests(unittest.TestCase):
             r,
             BRIDGE_SHA256=hashlib.sha256(pe_bytes()).hexdigest(),
             SDK_SHA256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+            _RUNTIME=None,
+            _IDENTITY=None,
+            _PINNED_LIBRARY=None,
+            _LOAD_FAILED=False,
         )
         patches.start()
         self.addCleanup(patches.stop)
@@ -94,6 +98,110 @@ class RuntimeTests(unittest.TestCase):
             self.assertRaisesRegex(VideoError, "RUNTIME_BRIDGE_NOT_LOADED"),
         ):
             r._check_collisions(files, require_bridge=True)
+
+    def mock_native_load(self, directory):
+        platform = patch.object(r, "_check_platform")
+        loader = patch.object(r.c, "CDLL")
+        binding = patch.object(r, "bind")
+        modules = patch.object(
+            r, "_loaded_modules", side_effect=[[], [directory / r.BRIDGE_NAME]]
+        )
+        for item in (platform, loader, binding, modules):
+            self.addCleanup(item.stop)
+        platform.start()
+        load = loader.start()
+        binding.start()
+        loaded = modules.start()
+        return load, loaded
+
+    def test_runtime_reused_without_hashing_or_reloading(self):
+        directory = self.stage()
+        load, loaded = self.mock_native_load(directory)
+        with patch.object(r, "_digest", wraps=r._digest) as digest:
+            runtime = r.load_runtime(directory, self.archive)
+            self.assertGreater(digest.call_count, 0)
+        loaded.side_effect = None
+        loaded.return_value = [directory / r.BRIDGE_NAME]
+        with (
+            patch.object(r, "_digest", side_effect=AssertionError("unexpected hash")),
+            patch.object(r, "_check_pe", side_effect=AssertionError("unexpected PE read")),
+        ):
+            self.assertIs(r.load_runtime(directory, self.archive), runtime)
+            self.assertIs(r.load_runtime(directory, self.archive), runtime)
+            loaded.return_value = [self.bridge]
+            with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_COLLISION"):
+                r.load_runtime(directory, self.archive)
+        load.assert_called_once()
+
+    def test_cached_runtime_detects_changed_dll(self):
+        directory = self.stage()
+        load, _ = self.mock_native_load(directory)
+        r.load_runtime(directory, self.archive)
+        dll = directory / "avcodec-1.dll"
+        dll.write_bytes(b"tampered")
+        with (
+            patch.object(r, "_digest", side_effect=AssertionError("unexpected hash")),
+            self.assertRaisesRegex(VideoError, "RUNTIME_FILES_CHANGED_RESTART_REQUIRED"),
+        ):
+            r.load_runtime(directory, self.archive)
+        load.assert_called_once()
+
+    def test_cached_runtime_detects_changed_archive(self):
+        directory = self.stage()
+        load, _ = self.mock_native_load(directory)
+        r.load_runtime(directory, self.archive)
+        self.archive.write_bytes(b"changed archive")
+        with (
+            patch.object(r, "_digest", side_effect=AssertionError("unexpected hash")),
+            self.assertRaisesRegex(VideoError, "RUNTIME_FILES_CHANGED_RESTART_REQUIRED"),
+        ):
+            r.load_runtime(directory, self.archive)
+        load.assert_called_once()
+
+    def test_cached_runtime_rejects_alternate_paths_and_inventory(self):
+        directory = self.stage()
+        alternate = self.root / "alternate.zip"
+        alternate.write_bytes(self.archive.read_bytes())
+        other_directory = self.root / "other"
+        other_directory.mkdir()
+        load, _ = self.mock_native_load(directory)
+        r.load_runtime(directory, self.archive)
+        with patch.object(r, "_digest", side_effect=AssertionError("unexpected hash")):
+            with self.assertRaisesRegex(VideoError, "RUNTIME_IDENTITY_CONFLICT"):
+                r.load_runtime(directory, alternate)
+            with self.assertRaisesRegex(VideoError, "RUNTIME_IDENTITY_CONFLICT"):
+                r.load_runtime(other_directory, self.archive)
+            extra = directory / "extra.dll"
+            extra.write_bytes(pe_bytes())
+            with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_INVENTORY"):
+                r.load_runtime(directory, self.archive)
+            extra.unlink()
+            (directory / "avutil-1.dll").unlink()
+            with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_INVENTORY"):
+                r.load_runtime(directory, self.archive)
+        load.assert_called_once()
+
+    def test_first_verification_failure_does_not_cache_or_load(self):
+        directory = self.stage()
+        load, _ = self.mock_native_load(directory)
+        (directory / "avcodec-1.dll").write_bytes(b"tampered")
+        with self.assertRaisesRegex(VideoError, "RUNTIME_DLL_HASH_MISMATCH"):
+            r.load_runtime(directory, self.archive)
+        self.assertIsNone(r._RUNTIME)
+        self.assertIsNone(r._IDENTITY)
+        load.assert_not_called()
+
+    def test_failed_native_load_requires_restart(self):
+        directory = self.stage()
+        load, _ = self.mock_native_load(directory)
+        load.side_effect = OSError("load failed")
+        with self.assertRaisesRegex(VideoError, "RUNTIME_LOAD_FAILED"):
+            r.load_runtime(directory, self.archive)
+        self.assertIsNone(r._RUNTIME)
+        self.assertIsNone(r._IDENTITY)
+        with self.assertRaisesRegex(VideoError, "RUNTIME_RESTART_REQUIRED"):
+            r.load_runtime(directory, self.archive)
+        load.assert_called_once()
 
     def test_abi_exports(self):
         with self.assertRaisesRegex(VideoError, "ABI_EXPORT_MISSING"):

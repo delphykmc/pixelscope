@@ -776,3 +776,45 @@ verification/open/first-frame timings. For distant seek, observe measured
 verified rows and report latency. Run focused playback/UI tests and full
 owner suite before merging. Actual Windows visual rendering and timings
 are not claimed by portable tests.
+
+
+### V03b4 — process-lifetime verified runtime reuse
+
+Owner confirmed V03b3 behavior on Windows and requested that closing and
+reopening the Viewer not recompute archive and DLL hashes. V03b3 retains its
+existing passed owner scope; follow-up is host-only, with no new DLL or
+archive pin. The previous V03b3 new-Viewer rehash behavior is superseded.
+
+On the first successful load in a process, retain all existing cryptographic
+checks: exact SDK ZIP SHA256, archived dependency digests, staged DLL hashes,
+PE machine checks, trusted canonical local paths, inventory, module collision
+checks and ABI binding. Only publish the process-lifetime runtime and its
+identity on success under the existing lock. A new Viewer calls the same
+loader off the GUI thread; the fast path uses the same canonical runtime
+directory and archive, the exact DLL inventory and lightweight file identity
+metadata (device, inode, size, mtime and ctime), plus actual loaded-module
+collision/bridge presence checks. No further ZIP content read, PE read,
+DLL hash or DLL load for unchanged files. A different path, missing/extra
+file, reparse point or changed metadata fails closed; restart with the
+approved runtime rather than replacing a mapped DLL. Existing same-Viewer
+reuse and process-wide native fault latch remain unchanged.
+
+File metadata is a change detector, not cryptographic proof of unchanged
+contents. This is valid only under the existing trusted, immutable
+installation/staging contract; no adversarial-directory defense or
+disk-persistent trust cache is claimed. Restart rehashes all files.
+Independent rejected-OPEN FFprobe diagnostics still verify the archive
+before extracting/launching that executable; this is not normal playback
+preparation. Runtime verification/load timing remains host-observed and
+includes lightweight checks and polling overhead on Viewer recreation.
+
+Regression covers first verification failure, first load failure,
+unchanged reuse without a single hash or PE read, no second DLL load,
+alternate path, changed inventory/archive/DLL and module collision.
+Owner: launch normally with the same V03b2 pin, open one video, close the
+entire Video Viewer window (not PixelScope), reopen and open the same
+video. Compare runtime verification/load ms; second Viewer should use
+the fast path while native OPEN/first frame still execute per session.
+Restart PixelScope and confirm the initial full verification returns.
+No packaging, Native ABI, IQA/Handoff or seek-policy change. No merge
+until Windows validation; fast random seek remains next.

@@ -13,7 +13,9 @@ bounded common overlap; Viewer candidate binds the exact new DLL and exposes
 manual OPEN-time offsets and current per-source ordinal. Native SW CI and V03b2 Owner behavior passed. V03b3 host-only candidate
 presents the initial frame set, shows actual/indeterminate progress and separates
 runtime/open/first-frame timings. The exact V03b2 DLL pin is unchanged.
-Windows V03b3 validation remains pending. Prioritize fast exact random seek
+V03b3 Owner behavior passed. V03b4 reuses the verified runtime across Viewer
+recreation in one process with path/inventory/metadata/module checks, not
+repeat hashing. Windows V03b4 validation remains pending. Prioritize fast exact random seek
 and paused alignment changes before HDR multi-stream. Multi-source Full clip,
 analysis and runtime installation remain follow-ups.
 See the [Viewer integration plan](exec-plans/active/native-video-viewer-integration.md).
