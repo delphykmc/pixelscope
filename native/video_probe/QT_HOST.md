@@ -65,7 +65,14 @@ $py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = "$PWD/src"
 git branch --show-current
 git rev-parse --short HEAD
-& $py -c 'from pathlib import Path; from pixelscope.video import runtime as r; p=Path(r.__file__).resolve(); print(p); assert p == (Path.cwd() / "src/pixelscope/video/runtime.py").resolve()'
+@'
+from pathlib import Path
+from pixelscope.video import runtime as r
+p = Path(r.__file__).resolve()
+print(p)
+if p != (Path.cwd() / "src/pixelscope/video/runtime.py").resolve():
+    raise RuntimeError("Runtime import does not match application checkout")
+'@ | & $py -
 if ($LASTEXITCODE -ne 0) { throw 'Python runtime import does not match this checkout' }
 $pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(source=r.BRIDGE_SOURCE_COMMIT,commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $pin.commit) { throw 'Cannot read app runtime pin' }
