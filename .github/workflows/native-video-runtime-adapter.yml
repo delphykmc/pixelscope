@@ -8,6 +8,7 @@ on:
       - 'tests/ui/test_video_viewer.py'
       - 'src/pixelscope/ui/video_viewer.py'
       - 'scripts/video_native_runtime_smoke.py'
+      - 'scripts/prepare_video_owner_runtime.ps1'
       - 'native/video_probe/ffmpeg-lock.json'
       - 'native/video_probe/prepare-ffmpeg.ps1'
       - '.github/workflows/native-video-runtime-adapter.yml'
@@ -50,17 +51,22 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "$PWD/src"
-          $pin = (& python -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or -not $pin.commit -or -not $pin.path -or -not $pin.sha) { throw 'Application pin unavailable' }
+          $pin = (& python -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(source=r.BRIDGE_SOURCE_COMMIT,commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256,sdk=r.SDK_SHA256)))') | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $pin.source -or -not $pin.commit -or -not $pin.path -or -not $pin.sha -or -not $pin.sdk) { throw 'Application pin unavailable' }
           "commit=$($pin.commit)" >> $env:GITHUB_OUTPUT
           "path=$($pin.path)" >> $env:GITHUB_OUTPUT
           "sha=$($pin.sha)" >> $env:GITHUB_OUTPUT
+          "source=$($pin.source)" >> $env:GITHUB_OUTPUT
+          "sdk=$($pin.sdk)" >> $env:GITHUB_OUTPUT
+          "manifest=phone-candidates/$($pin.source)/phone-seek-candidate.json" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.pin.outputs.commit }}
           path: temp/native-video-artifacts
           persist-credentials: false
-          sparse-checkout: ${{ steps.pin.outputs.path }}
+          sparse-checkout: |
+            ${{ steps.pin.outputs.path }}
+            ${{ steps.pin.outputs.manifest }}
           sparse-checkout-cone-mode: false
       - name: Install the actual pinned Qt host
         shell: pwsh
@@ -83,7 +89,20 @@ jobs:
           $env:PYTHONPATH = "$PWD/src"
           $bridge = Join-Path "$PWD/temp/native-video-artifacts" '${{ steps.pin.outputs.path }}'
           if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ steps.pin.outputs.sha }}') { throw 'App pin hash mismatch' }
-          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge $bridge --video $clip
+          $manifest = Get-Content (Join-Path "$PWD/temp/native-video-artifacts" '${{ steps.pin.outputs.manifest }}') -Raw | ConvertFrom-Json
+          if ($manifest.source_commit -ne '${{ steps.pin.outputs.source }}' -or $manifest.bridge_sha256 -ne '${{ steps.pin.outputs.sha }}' -or $manifest.sdk_sha256 -ne '${{ steps.pin.outputs.sdk }}' -or $manifest.gpu_qualified -ne $false) { throw 'Source-qualified artifact manifest mismatch' }
+          & ./scripts/prepare_video_owner_runtime.ps1 -Python python -Archive $archive -Bridge $bridge -RuntimeDirectory "$env:RUNNER_TEMP/v02e-runtime"
+          $stagedBridge = Join-Path "$env:RUNNER_TEMP/v02e-runtime" 'pixelscope_video_bridge.dll'
+          $stagedWrite = (Get-Item -LiteralPath $stagedBridge).LastWriteTimeUtc
+          function git { throw 'Owner runtime reuse must not invoke Git' }
+          try {
+            & ./scripts/prepare_video_owner_runtime.ps1 -Python python -Archive $archive -RuntimeDirectory "$env:RUNNER_TEMP/v02e-runtime"
+          } finally {
+            Remove-Item Function:git -ErrorAction SilentlyContinue
+          }
+          if ((Get-Item -LiteralPath $stagedBridge).LastWriteTimeUtc -ne $stagedWrite) { throw 'Runtime reuse overwrote the staged DLL' }
+          if ([IO.Path]::GetFullPath($env:PIXELSCOPE_VIDEO_RUNTIME_DIR) -ne [IO.Path]::GetFullPath("$env:RUNNER_TEMP/v02e-runtime")) { throw 'Owner runtime environment not configured' }
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip
           if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }
           python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --seconds 0
           if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate full-clip adapter smoke failed' }

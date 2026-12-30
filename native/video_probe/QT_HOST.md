@@ -13,27 +13,51 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V03c2 / reviewed V03c1 native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending): source `285e446444034fd0554ae01c01140708aa819537`, artifact
-`d9dab2274a8f9a5d585d0a09aefc91421ee6a551`, bridge SHA256
-`c2e01708f88ac12750c5f537454665b5c71bfe82e57e1ede746355da42fc086c`.
+Active **V03c4j / reviewed V03c4i native** integrated candidate (Windows
+candidate build passed; physical GPU and owner Windows pending): source
+`4373db3363d09a835d2fba42b9a777cb74d55e20`, artifact
+`f074f17324996c723e1ee860c120921013af5a76`, bridge SHA256
+`579e7bf87d58e2581ca36fee2eded1703816bdf4ae224cade62dd85d78bd2a03`.
 The exact Git artifact binary was independently hashed and matches its
-manifest. V03b2 remains valid for its earlier application checkout, but is
-not accepted by V03c2. Do not relax verification.
+manifest. V03b2 and V03c2 remain valid for their earlier application
+checkouts but are not accepted by V03c4j. Do not relax verification.
 
 | Application branch | Native source (8) | Bridge SHA256 (8) |
 | --- | --- | --- |
 | `video/v03b4-runtime-reuse` (also V03b2/V03b3) | `fccdf572` | `ece410ff` |
 | `video/v03c2-viewer-idle-index`, `video/v03c3-runtime-startup` | `285e4464` | `c2e01708` |
+| `video/v03c4j-integrated-owner` | `4373db33` | `579e7bf8` |
 
 A bridge hash mismatch is a pin/contents mismatch, not an absolute-path error.
 V03c2 reports expected and actual SHA256 prefixes and known compatible
 application checkout hints. The hints never override full-hash verification.
 For an unrecognized hash, use the exact artifact for the imported app pin.
 Only a changed pin requires a different staged runtime; the SDK archive is
-unchanged. The diagnostic update itself does not change the V03c2 pin.
+unchanged. The V03c4j integrated checkout uses a new pin; earlier branches retain theirs.
 
-From the application checkout, derive the exact artifact coordinates from its
+### Integrated owner setup
+
+From the V03c4j checkout in PowerShell, reuse the previously downloaded exact
+locked FFmpeg ZIP (no Visual Studio, CMake, or separate probe ZIP needed).
+Run in the same PowerShell process as the application:
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+.\scripts\prepare_video_owner_runtime.ps1 -Archive $archive -Python $py
+& $py -m pixelscope
+```
+
+Change the two paths to the actual Python/ZIP locations. The helper selects
+the exact artifact commit from the imported app, verifies its hash before
+staging, verifies the staged DLL inventory/hash/PE, and sets process-local
+runtime environment variables. A fresh pin uses a fresh directory; the
+helper never overwrites an existing runtime. Reusing a verified runtime does
+not fetch Git or reopen/hash the archive; the archive is still needed for
+rejection diagnostics. Use the same PowerShell or rerun the helper in a
+new one. No system-wide environment or execution policy change.
+
+For manual fallback, derive the exact artifact coordinates from the app
 runtime module (requires only the existing Python environment):
 
 ```powershell

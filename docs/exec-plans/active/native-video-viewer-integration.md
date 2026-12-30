@@ -1374,3 +1374,30 @@ build passes. The manifest remains gpu_qualified=false. Only after verifying
 that manifest and binary hash may a final host checkout pin that exact
 artifact commit. No owner build request or merge until the final pin and
 docs agree; no supplementary artifact download for intermediate PRs.
+
+### V03c4j — integrated source-qualified owner pin
+
+- Native source: `4373db3363d09a835d2fba42b9a777cb74d55e20`
+- Artifact branch immutable commit: `f074f17324996c723e1ee860c120921013af5a76`
+- Bridge SHA256: `579e7bf87d58e2581ca36fee2eded1703816bdf4ae224cade62dd85d78bd2a03`
+- Locked SDK SHA256 unchanged: `3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a`
+- Artifact manifest: GPU qualification false; Windows candidate build and
+  publication succeeded, exact 480768-byte AMD64 PE bridge independently
+  SHA256 verified against the manifest.
+
+Pin source/artifact/hash in runtime.py, retain historical mismatch hints,
+and verify manifest source/hash/SDK in the pinned-runtime adapter CI.
+One PowerShell helper prepares or reuses a versioned directory and sets
+the two process-local runtime variables in the current console. No
+unverified DLL, archive substitution, overwrite or network fetch on
+reuse. CI additionally exercises staging and reuse against its immutable
+artifact checkout. See QT_HOST.md for the actual owner usage.
+
+The owner should run the focused actual pinned SW smoke, actual Viewer
+long single SDR/HDR (Fast seek opt-in plus normal mode), 60-second 4K
+1–4 stream SDR playback including distinct sources, close/reopen and
+full local pytest. The owner fast-seek diagnostic reports provisional
+acceptance, display/navigation timings, pre-PLAY prefix, verified
+first-play delay, drops and destruction. Physical GPU evidence and
+the owner suite remain the merge gate; do not promote this build to a
+production release or merge the stack before they pass.
