@@ -158,7 +158,10 @@ def main():
         "--bridge", type=Path, help="Stage pinned bridge + SDK into a new directory"
     )
     parser.add_argument(
-        "--video", type=Path, action="append", required=True,
+        "--video",
+        type=Path,
+        action="append",
+        required=True,
         help="Source path; repeat for up to four synchronized SDR videos",
     )
     parser.add_argument("--seconds", type=int, default=1)
