@@ -61,6 +61,8 @@ def run(app, viewer, video, report):
     after, latency = seek_to(target, viewer.next_button.click)
     report["next_ms"] = latency
 
+    report["before_play_indexed"] = after.indexed_sets
+    report["before_play_provisional"] = after.provisional_position is not None
     start = time.monotonic()
     viewer.play_button.click()
     playing = wait(

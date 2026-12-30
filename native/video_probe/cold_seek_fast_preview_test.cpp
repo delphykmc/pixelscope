@@ -65,6 +65,36 @@ int wmain(int argc,wchar_t** argv){
         check(!s.provisional_position&&s.position==s.expected_sets-1&&s.indexed_sets==s.expected_sets&&
               s.play_accepted==s.expected_sets-(target-1)&&!s.play_dropped,"PREVIEW_TEST_RECONCILE_PLAY");
         std::cout<<e.diagnostics_json()<<'\n';e.close();
+        // Warm reconciliation: idle can verify only the prefix before the
+        // preview. No target presentation or extra cached surface occurs.
+        opts.idle_index=true;e.open(opts);seek(e,target,true);
+        wait(e,[&](const EngineSnapshot& st){return st.indexed_sets>=target;});
+        s=e.snapshot();
+        check(s.indexed_sets==target&&!s.position&&s.provisional_position==target&&
+              !s.accepted&&!s.idle_index_pending,"PREVIEW_TEST_PARKED_FRONTIER");
+        const auto before_play=metric(e,"request_decode_work");
+        e.play();wait(e,[](const EngineSnapshot& st){return st.play_accepted==1;});
+        s=e.snapshot();
+        check(s.position==target&&!s.provisional_position,"PREVIEW_TEST_WARM_FIRST_VERIFIED");
+        wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});
+        s=e.snapshot();
+        check(s.indexed_sets==s.expected_sets&&s.play_accepted==s.expected_sets-target&&
+              metric(e,"idle_index_rows")==target-1&&metric(e,"request_decode_work")-before_play==s.expected_sets-target&&
+              !s.play_dropped,"PREVIEW_TEST_WARM_NO_PREFIX_REPLAY");
+        std::cout<<e.diagnostics_json()<<'\n';e.close();
+        // Force foreground PLAY to preempt an idle row after fully validated
+        // decode, before append. The worker must preserve that row and the
+        // origin cursor, not replay from frame zero.
+        e.open(opts);ProbeAccess::arm_idle_preempt(e);seek(e,target,true);
+        wait(e,[&](const EngineSnapshot&){return ProbeAccess::idle_preempt_held(e);});
+        check(e.snapshot().indexed_sets==1,"PREVIEW_TEST_PREEMPT_BEFORE_APPEND");
+        e.play();wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});
+        s=e.snapshot();
+        check(s.indexed_sets==s.expected_sets&&s.play_accepted==s.expected_sets-target&&
+              metric(e,"idle_preempted_rows")==1&&metric(e,"request_decode_work")==s.expected_sets-2&&
+              !s.play_dropped,"PREVIEW_TEST_PREEMPT_PRESERVED_ORIGIN");
+        std::cout<<e.diagnostics_json()<<'\n';e.close();
+        opts.idle_index=false;
         // A deliberately too-small packet budget forces verified fallback.
         opts.cold_seek_packet_cap=1;e.open(opts);seek(e,target,false);
         s=e.snapshot();

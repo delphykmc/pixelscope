@@ -33,6 +33,18 @@ int main(){
     auto pending=std::async(std::launch::async,[&]{return warm.take_work(4);});
     check(pending.wait_for(20ms)==std::future_status::timeout);
     warm.stop();check(pending.wait_for(2s)==std::future_status::ready&&!pending.get());
+    // A preview requests a cap at its ordinal, not a second presentation.
+    // A foreground command still bypasses the idle cap.
+    probe::SessionQueue<int> parked(2);
+    parked.enable_idle(0ms,10);
+    work=parked.take_work(9);check(work&&work->idle&&work->request.ordinal==9);
+    auto at_cap=std::async(std::launch::async,[&]{return parked.take_work(10);});
+    check(at_cap.wait_for(20ms)==std::future_status::timeout);
+    auto active=parked.start(10,10,true);work=at_cap.get();
+    check(work&&!work->idle&&work->request.generation==active&&work->request.ordinal==10);
+    check(parked.publish(active,10));check(parked.poll()==10);
+    parked.enable_idle(0ms);work=parked.take_work(11);
+    check(work&&work->idle&&work->request.ordinal==11);parked.stop();
     probe::FrameCache<int> cache(2,100);
     cache.put(1,40,std::make_shared<int>(1));cache.put(2,40,std::make_shared<int>(2));
     check(cache.get(1)&&*cache.get(1)==1&&cache.peak_bytes()==80);
