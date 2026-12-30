@@ -1017,3 +1017,45 @@ including reordering/edit lists and cancellation. Keep contiguous
 verified rows/EOF semantics independent; any mismatch falls back to the
 existing path. Do not use a provisional packet map to label a displayed
 frame as verified. Preserve the approved 1–4 SDR and phone HDR behavior.
+
+### V03c4b — native metadata-only MP4 sample table (draft)
+
+Portable C++17 parser and standalone `probe_mp4_sample_table` have no SDK,
+Win32, decoder or GPU dependency. Seek over top-level payloads and read only
+bounded box headers and the `moov` payload (16 MiB limit). Build a candidate
+from `stts`, optional unsigned `ctts`, `stss`, `stsz`, `stsc`, `stco/co64`,
+clock boxes and a single unit-rate edit. Support one H.264/HEVC video track
+with other non-video tracks, a single self-contained sample description,
+and up to two discarded trailing samples. Use exact integer stream ticks,
+checked 32/64-bit box sizes, version 0/1 clocks and edit boxes, bounded
+18,000 samples and presentation duration 600 s, non-overlapping in-mdat
+sample extents, and previous backward key candidate for reordered leading
+pictures. Reject fragments, external references, multiple video tracks or
+descriptions, signed CTTS, leading/complex edits, malformed/ambiguous
+tables and unsupported cases conservatively. No payload scanning, pixel
+decoding, production runtime integration or fallback behavior change.
+
+The independent Python audit compares the entire table to FFprobe packet
+PTS/DTS/position/size/key/discard and ordered sample/key-candidate map,
+then compares all sequential decoded presentation PTS through EOF. Decode
+deltas from stts are not assumed to be AVPacket presentation duration
+(VFR with edit can have different media and decode extents). Audit requires
+the same unmodified input file across operations and rejects changed
+metadata. Report parser time and logical bytes requested (not filesystem
+read-ahead or measured disk I/O), and independent demux/decode times.
+Neither table nor sync-sample flags prove a closed GOP, random-access
+pixels, field order, HDR validity, or a verified playback ordinal.
+
+Local g++ C++17 warning-clean build; synthetic contracts for moov before/
+after mdat, 32/64-bit chunk offsets/header sizes/clocks/edits, variable
+sample sizes/decode deltas, B reorder and malformed input. Local FFprobe
+7.1.6 exact table/packet/decoded equality: 60-frame H.264 CFR, 60-frame
+H.264 VFR, HEVC B-frame edited 96→95, and 90-frame H.264 with interleaved
+AAC/faststart. HEVC example 4,532 metadata bytes of 40,693 file bytes;
+interleaved example 4,655 of 159,748 bytes. Timing observed on tiny local
+fixtures around 0.1–0.4 ms, not physical GPU/4K latency. Independent review
+found no diagnostic blocker; version 1 and variable table tests plus file
+identity check added. CI builds the portable executable and audits the
+same locked FFprobe fixtures, including interleaved audio. Next step:
+bounded keyframe decode with exact PTS and visible-pixel equality against
+sequential decode before any opt-in native engine fast lane.
