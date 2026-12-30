@@ -688,6 +688,13 @@ Page requirements. Registration and off-page Selected/Pick membership alone do n
 decode unrelated images. `_selected_load_batch_complete()` uses the Current
 Comparison Page rather than an independent first-six slice.
 
+A pending Current Comparison Page navigation anchor remains selected while
+other tiles publish decoded pixels. Automatic Active fallback waits for that
+anchor while it can still load; an explicit activation of another ready tile
+remains authoritative. A failed or profile-suppressed anchor permits normal
+ready-tile fallback. Registration idle is not a foreground decode barrier, and
+worker completion order must not become an implicit navigation gesture.
+
 Comparison Set Save does not schedule load/analysis work. Comparison Set Open only
 re-enters normal registration/selection/page foreground authority after full artifact
 validation; it does not restore workers/tokens/generations from disk.

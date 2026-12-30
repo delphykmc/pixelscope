@@ -16,6 +16,7 @@ from pixelscope.app.bootstrap import (
 from pixelscope.app.main_window import MainWindow
 from pixelscope.core.image_document import ImageDocument
 from pixelscope.ui.quick_compare import QuickCompareController
+from pixelscope.workers.task_worker import TaskError
 
 pytestmark = pytest.mark.usefixtures("isolated_qsettings")
 
@@ -388,6 +389,56 @@ def test_initial_files_drop_starts_on_first_page(
     assert window._page_start == 0
     assert [document.source_path for document in selected] == [path.resolve() for path in paths]
     assert window.current_comparison_documents() == selected[:6]
+    window.close()
+
+
+@pytest.mark.parametrize("case", ["initial", "explicit_second", "first_error"])
+def test_initial_files_drop_active_is_independent_of_decode_order(
+    qtbot: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    window, _controller = _window(qtbot)
+    registration = window.large_folder_registration_controller
+    paths = [tmp_path / f"image-{index}.png" for index in range(3)]
+    for index, path in enumerate(paths):
+        assert cv2.imwrite(str(path), np.full((6, 8), index, dtype=np.uint8))
+
+    def defer_load(target_id: str, _path: Path, _profile: object) -> None:
+        window._load_tokens[target_id] = 1
+
+    # Keep production registration/selection/publication; control only the
+    # completion order instead of relying on worker scheduling or sleeps.
+    monkeypatch.setattr(window, "_start_load", defer_load)
+    window._handle_dropped_paths(paths)
+    qtbot.waitUntil(lambda: registration.is_idle, timeout=5000)  # type: ignore[attr-defined]
+    ids = _ids(window)
+    assert len(ids) == 3
+    assert window._current_index == 0
+
+    def finish(index: int) -> None:
+        window._load_succeeded(ids[index], 1, _document(paths[index].name, index, tmp_path))
+
+    finish(1)
+    assert window._current_index == 0
+    assert any(
+        viewer.document is not None and viewer.document.document_id == ids[1]
+        for viewer in window.multi_compare_view.occupied_viewers
+    )
+    if case == "explicit_second":
+        assert window._activate_multi_document(ids[1])
+        assert window._current_index == 1
+    if case == "first_error":
+        error = TaskError("first", ids[0], 0, "test decode failure", "ValueError", "")
+        window._load_failed(ids[0], paths[0], error, 1)
+        assert window._current_index == 1
+    else:
+        finish(0)
+    finish(2)
+    assert window._current_index == (0 if case == "initial" else 1)
+    assert window._page_start == 0
+    assert _ids(window) == ids
     window.close()
 
 
