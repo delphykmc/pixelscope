@@ -44,6 +44,15 @@ class Fake:
             self.status.state = State.CLOSED
         return self._submit(Command.OPEN, output)
 
+    def pv_submit_open_aligned(self, handle, options, offsets, count, output):
+        self.offsets = tuple(offsets[:count])
+        return self.pv_submit_open_progressive(handle, options, output)
+
+    def pv_get_alignment_seed(self, handle, stream, ordinal, pts):
+        ordinal._obj.value = self.offsets[stream] - min(self.offsets)
+        pts._obj.value = stream + ordinal._obj.value / 30
+        return 0
+
     def pv_submit(self, handle, command, ordinal, output):
         return self._submit(command, output)
 
@@ -100,6 +109,37 @@ class SessionTests(unittest.TestCase):
         self.lib.complete(req.id)
         self.assertEqual(self.session.poll()[0].request, req)
         return req
+
+    def test_aligned_open_seed_identity_and_reset(self):
+        req = self.session.open(
+            [r"C:\a.mp4", r"C:\b.mp4", r"C:\c.mp4"],
+            seconds=3,
+            frame_offsets=(0, 3, -2),
+        )
+        self.assertEqual(self.lib.offsets, (0, 3, -2))
+        self.lib.complete(req.id)
+        self.session.poll()
+        snapshot = self.session.snapshot()
+        self.assertEqual(snapshot.alignment_starts, (2, 5, 0))
+        self.assertAlmostEqual(snapshot.alignment_seed_pts[1], 1 + 5 / 30)
+        self.assertEqual(snapshot.expected_sets, 30)
+        self.session.snapshot()
+        self.assertEqual(self.lib.expected_queries, 1)
+        close = self.session.submit(Command.CLOSE)
+        self.lib.complete(close.id)
+        self.session.poll()
+        self.assertEqual(self.session.snapshot().alignment_starts, ())
+        self.open()
+        self.assertEqual(self.session.snapshot().alignment_starts, ())
+
+    def test_aligned_open_arguments_rejected(self):
+        for offsets in ((1, 2), (0,), (0, 301), (0, True), (0, -300, 1)):
+            paths = [r"C:\a.mp4", r"C:\b.mp4", r"C:\c.mp4"][: len(offsets)]
+            with self.assertRaises(ValueError):
+                self.session.open(paths, seconds=1, frame_offsets=offsets)
+        with self.assertRaises(ValueError):
+            self.session.open([r"C:\a.mp4", r"C:\b.mp4"], seconds=0, frame_offsets=(0, 1))
+        self.assertFalse(self.lib.requests)
 
     def test_foreign_poll_fault_latched_no_more_native_calls(self):
         self.lib.pv_poll_completion = Mock(side_effect=OSError("access violation 0x123"))
