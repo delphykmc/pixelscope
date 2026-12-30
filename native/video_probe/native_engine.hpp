@@ -18,6 +18,8 @@ struct EngineOptions {
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
     bool idle_index=false; // opt-in paused-only contiguous decoder warmup
+    bool cold_seek_shadow=false; // diagnostic C++ only: no provisional publication
+    unsigned cold_seek_packet_cap=256; // diagnostic budget, 1..256
     std::vector<int32_t> frame_offsets; // empty: original open; aligned: 2–4 SDR CFR, reference 0
 };
 struct EngineSnapshot {

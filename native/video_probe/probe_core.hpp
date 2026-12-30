@@ -20,6 +20,7 @@ extern "C" {
 #include <chrono>
 #include <cstdint>
 #include <iomanip>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -284,9 +285,11 @@ public:
         if(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD)<0)return false;
         avcodec_flush_buffers(codec_.get());flushing_=false;return true;
     }
-    AVFrame* next() {
+    AVFrame* next(const std::function<void()>* checkpoint=nullptr,
+                  const std::function<void(const AVPacket&)>* observe_packet=nullptr) {
         av_frame_unref(frame_.get());
         for (;;) {
+            if(checkpoint)(*checkpoint)();
             int result = avcodec_receive_frame(codec_.get(), frame_.get());
             if (result == 0) {
                 require(!hw_ || frame_->format == AV_PIX_FMT_D3D11, "hardware format not delivered");
@@ -297,6 +300,7 @@ public:
             if (result == AVERROR_EOF) return nullptr;
             require(result == AVERROR(EAGAIN) && !flushing_, "decoder receive failure");
             for (;;) {
+                if(checkpoint)(*checkpoint)();
                 result = av_read_frame(format_.get(), packet_.get());
                 if (result == AVERROR_EOF) {
                     av(avcodec_send_packet(codec_.get(), nullptr), "flush decoder");
@@ -305,6 +309,7 @@ public:
                 }
                 av(result, "read packet");
                 if (packet_->stream_index == stream_) {
+                    if(observe_packet)(*observe_packet)(*packet_);
                     result = avcodec_send_packet(codec_.get(), packet_.get());
                     av_packet_unref(packet_.get());
                     av(result, "send packet");

@@ -36,10 +36,10 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target probe_mp4_sample_table probe_cold_seek_identity pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test pixelscope_bridge_probe
+          cmake --build temp/hdr-engine --config Release --target probe_mp4_sample_table probe_cold_seek_identity probe_cold_seek_candidate_test probe_cold_seek_shadow_test pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test pixelscope_bridge_probe
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
-          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing|session_state)' --output-on-failure
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing|session_state|cold_seek_candidate)' --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }
           $idleClips = @()
           for ($i=0; $i -lt 2; $i++) {
@@ -50,6 +50,7 @@ jobs:
           }
           $tableProbe = "$PWD/temp/hdr-engine/Release/probe_mp4_sample_table.exe"
           $identityProbe = "$PWD/temp/hdr-engine/Release/probe_cold_seek_identity.exe"
+          $shadowProbe = "$PWD/temp/hdr-engine/Release/probe_cold_seek_shadow_test.exe"
           python native/video_probe/test_mp4_sample_table.py --probe $tableProbe -v
           if ($LASTEXITCODE -ne 0) { throw 'MP4 metadata-only parser contracts failed' }
           python -m unittest discover -s native/video_probe -p 'test_cold_seek_sample_map.py' -v
@@ -58,6 +59,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CFR MP4 table/demux/decoder oracle failed' }
           & $identityProbe $idleClips[0] --require-all
           if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $idleClips[0]" }
+          & $shadowProbe $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $idleClips[0]" }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'CFR packet-map oracle failed' }
           $interleaved = Join-Path $env:RUNNER_TEMP 'v03c4-interleaved.mp4'
@@ -83,6 +86,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'VFR MP4 table/demux/decoder oracle failed' }
           & $identityProbe $idleVfr --require-all
           if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $idleVfr" }
+          & $shadowProbe $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $idleVfr" }
           python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'VFR packet-map oracle failed' }
           & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $idleVfr
@@ -117,6 +122,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list MP4 table/demux/decoder oracle failed' }
           & $identityProbe $fixture --require-all
           if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $fixture" }
+          & $shadowProbe $fixture
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $fixture" }
           $hlgIdentityFixture = "$PWD/native/video_probe/fixtures/hevc_hlg_main10.mp4"
           python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $hlgIdentityFixture --expect-match
           if ($LASTEXITCODE -ne 0) { throw 'Main10 HLG sample-table audit failed' }

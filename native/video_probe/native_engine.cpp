@@ -8,6 +8,11 @@
 #include "session_state.hpp"
 #include "progressive_index.hpp"
 #include "alignment.hpp"
+#include "cold_seek_candidate.hpp"
+extern "C" {
+#include <libavutil/sha.h>
+#include <libavutil/mem.h>
+}
 #include <d3d11_4.h>
 #include <thread>
 #include <atomic>
@@ -37,6 +42,10 @@ struct NavResult {
     int input=-1;
     uint64_t decoded=0;
     double service_ms=0;
+    bool shadow_attempted=false,shadow_matched=false;
+    size_t shadow_packets=0;
+    double shadow_ms=0;
+    std::string shadow_reason;
 };
 struct NavReport {
     std::vector<NavInput> inputs;
@@ -56,6 +65,9 @@ struct NavReport {
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0;
     bool inflight_cancel_verified=false;
+    uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
+    double shadow_ms=0;
+    std::string shadow_reason;
     double index_ms=0;
     std::string json() const {
         std::ostringstream out;
@@ -91,7 +103,11 @@ struct NavReport {
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
-                 <<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
+                 <<",\"cold_shadow_attempts\":"<<shadow_attempts<<",\"cold_shadow_matches\":"<<shadow_matches
+                 <<",\"cold_shadow_fallbacks\":"<<shadow_fallbacks<<",\"cold_shadow_packets\":"<<shadow_packets
+                 <<",\"cold_shadow_ms\":"<<shadow_ms<<",\"cold_shadow_reason\":";
+        Diagnostics::string(shadow_reason,out);
+        out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
                  <<",\"idle_index_failures\":"<<idle_failures
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
                  <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
@@ -140,6 +156,43 @@ static uint64_t frame_bytes(AVFrame* f,bool hw){
     return bytes;
 }
 
+// Diagnostic-only active plane bytes: compare same decoder mode and format.
+// HW uses one explicit download per target, never in normal playback.
+struct ShadowEvidence {
+    std::array<uint8_t,32> digest{};
+    std::array<int,8> info{};
+    int64_t pts=AV_NOPTS_VALUE;
+    bool operator==(const ShadowEvidence& rhs)const{return digest==rhs.digest&&info==rhs.info&&pts==rhs.pts;}
+};
+static ShadowEvidence shadow_evidence(AVFrame* source,bool hw){
+    require(source&&source->best_effort_timestamp!=AV_NOPTS_VALUE&&source->decode_error_flags==0&&!(source->flags&AV_FRAME_FLAG_CORRUPT),"COLD_DECODE_ERROR");
+    FrameRef cpu;
+    AVFrame* f=source;
+    if(hw){
+        cpu.reset(av_frame_alloc());require(bool(cpu),"COLD_FRAME_ALLOC");
+        require(av_hwframe_transfer_data(cpu.get(),source,0)>=0,"COLD_HW_TRANSFER");f=cpu.get();
+    }
+    const int w=source->width,h=source->height;
+    require(w>0&&h>0&&f->width>=w&&f->height>=h,"COLD_FRAME_SIZE");
+    const bool planar=f->format==AV_PIX_FMT_YUV420P||f->format==AV_PIX_FMT_YUV420P10LE;
+    const bool semi=f->format==AV_PIX_FMT_NV12||f->format==AV_PIX_FMT_P010LE;
+    require(planar||semi,"COLD_PIXEL_FORMAT");
+    const int bytes=(f->format==AV_PIX_FMT_YUV420P10LE||f->format==AV_PIX_FMT_P010LE)?2:1;
+    std::unique_ptr<AVSHA,decltype(&av_free)> sha(av_sha_alloc(),av_free);
+    require(bool(sha)&&av_sha_init(sha.get(),256)==0,"COLD_HASH_INIT");
+    for(int p=0;p<(planar?3:2);++p){
+        const int row_bytes=(p?((w+1)/2)*(semi?2:1):w)*bytes;
+        const int rows=p?(h+1)/2:h;
+        require(f->data[p]&&std::abs(int64_t(f->linesize[p]))>=row_bytes,"COLD_FRAME_STRIDE");
+        for(int y=0;y<rows;++y)av_sha_update(sha.get(),f->data[p]+static_cast<ptrdiff_t>(y)*f->linesize[p],static_cast<size_t>(row_bytes));
+    }
+    ShadowEvidence result;
+    av_sha_final(sha.get(),result.digest.data());
+    result.pts=source->best_effort_timestamp;
+    result.info={w,h,f->format,source->color_trc,source->color_primaries,source->colorspace,source->color_range,source->chroma_location};
+    return result;
+}
+
 } // namespace
 
 struct NativeEngine::Impl {
@@ -150,6 +203,12 @@ struct NativeEngine::Impl {
     bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false,idle_index=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
+    bool shadow_enabled=false;
+    unsigned shadow_cap=256;
+    std::optional<probe::mp4::Map> shadow_map;
+    std::filesystem::path shadow_path;
+    uintmax_t shadow_size=0;
+    std::filesystem::file_time_type shadow_stamp{};
     unsigned aligned_count=0;
     std::array<uint64_t,4> aligned_start{};
     std::array<double,4> aligned_seed_seconds{};
@@ -231,7 +290,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();from_origin.clear();progressive.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;hdr_color.reset();first_hdr.reset();total_sets=0;
         aligned_count=0;aligned_start={};aligned_seed_seconds={};
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
@@ -304,6 +363,23 @@ struct NativeEngine::Impl {
             ?dec.front()->predicted_playable_count():std::nullopt;
         fast_full_clip=prediction.has_value();
         total_sets=prediction.value_or(expected);
+        shadow_enabled=opts.cold_seek_shadow;
+        shadow_cap=opts.cold_seek_packet_cap;
+        if(shadow_enabled){
+            require(full_clip&&opts.progressive&&paths.size()==1&&shadow_cap>0&&shadow_cap<=256,"COLD_SHADOW_SCOPE");
+            // Candidate parser failures are diagnostic fallback, not open failures.
+            try{
+                shadow_path=paths[0];shadow_size=std::filesystem::file_size(shadow_path);
+                shadow_stamp=std::filesystem::last_write_time(shadow_path);
+                auto map=probe::mp4::read_map(shadow_path);
+                const auto* stream=dec[0]->stream();
+                require(fast_full_clip&&map.samples.size()==expected&&map.presentation.size()==total_sets&&
+                    stream->time_base.num==1&&stream->time_base.den>0&&uint32_t(stream->time_base.den)==map.timescale&&
+                    stream->start_time==0&&stream->duration>0&&uint64_t(stream->duration)==map.duration&&
+                    map.codec==r.inputs[0].diag.codec,"COLD_METADATA_MISMATCH");
+                shadow_map=std::move(map);
+            }catch(const std::exception&){shadow_map.reset();r.shadow_reason="COLD_METADATA_INELIGIBLE";}
+        }
         if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
             full_clip?first.duration_s:aligned?static_cast<double>(expected)/first.fps:opts.index_seconds,
             full_clip,prediction.value_or(0),aligned);
@@ -378,6 +454,9 @@ struct NativeEngine::Impl {
                 open_checkpoint(opts.open_cancel);
             }
             if(progressive)progressive->append(r.indexed,row,final);
+            if(shadow_map&&r.indexed==0&&row[0].pts!=shadow_map->samples[shadow_map->presentation[0].sample].pts){
+                shadow_map.reset();r.shadow_reason="COLD_SEED_MISMATCH";
+            }
             ++r.indexed;
         }
         open_checkpoint(opts.open_cancel);
@@ -481,11 +560,70 @@ struct NativeEngine::Impl {
         if(!bytes)cacheable=false;else set.bytes+=bytes;
         set.frames.push_back(std::move(ref));
     }
+    // Opt-in shadow lane: use the real native Decoder on this worker, with
+    // its own demuxer/codec and the existing shared GPU device if applicable.
+    // It never changes the authoritative decoder cursor, cache, index or queue.
+    std::optional<ShadowEvidence> cold_shadow(const probe::NavRequest& request,NavResult& result){
+        result.shadow_attempted=true;
+        const auto start=Clock::now();
+        std::optional<ShadowEvidence> proof;
+        std::optional<probe::mp4::CandidateGuard> guard;
+        try{
+            require(bool(shadow_map),"COLD_METADATA_INELIGIBLE");
+            auto unchanged=[&]{
+                return shadow_size==std::filesystem::file_size(shadow_path)&&
+                    shadow_stamp==std::filesystem::last_write_time(shadow_path);
+            };
+            require(unchanged(),"COLD_SOURCE_CHANGED");
+            guard.emplace(*shadow_map,request.ordinal,shadow_cap);
+            size_t checkpoints=0;
+            const std::function<void()> checkpoint=[&]{
+                require(mailbox->current(request.generation),"COLD_CANCELLED");
+                require(seconds(start)<15.0&&++checkpoints<=500000,"COLD_WORK_LIMIT");
+            };
+            const std::function<void(const AVPacket&)> observe=[&](const AVPacket& p){
+                guard->packet(p.pts,p.dts,p.pos,p.size,bool(p.flags&AV_PKT_FLAG_KEY),
+                    bool(p.flags&AV_PKT_FLAG_DISCARD),bool(p.flags&AV_PKT_FLAG_CORRUPT));
+            };
+            checkpoint();
+            Diagnostics diag;diag.allow_vfr=true;
+            Decoder candidate(utf8(shadow_path.c_str()),hw,render,0,diag,hw?dec[0]->device_ref():nullptr,0,true);
+            checkpoint();
+            require(candidate.seek_to_pts(guard->anchor_dts()),"COLD_KEY_SEEK_FAILED");
+            while(auto* f=candidate.next(&checkpoint,&observe)){
+                checkpoint();
+                const auto pts=checked_pts(f,r.inputs[0].diag);
+                validate_progressive_frame(f);
+                require(f->decode_error_flags==0,"COLD_DECODE_ERROR");
+                if(!guard->frame(pts))continue;
+                auto evidence=shadow_evidence(f,hw);
+                if(hold_after_decode.load()){
+                    held_generation.store(request.generation);
+                    while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+                }
+                checkpoint();require(unchanged(),"COLD_SOURCE_CHANGED");
+                proof=std::move(evidence);break;
+            }
+            require(bool(proof),"COLD_TARGET_NOT_DECODED");
+        }catch(const std::exception& e){
+            proof.reset();
+            const std::string reason=e.what();
+            result.shadow_reason=reason.rfind("COLD_",0)==0?reason:"COLD_NATIVE_FAILURE";
+        }
+        if(guard)result.shadow_packets=guard->packets();
+        result.shadow_ms=seconds(start)*1000;
+        return proof;
+    }
     // Only the existing decode worker extends the index. An unverified jump
     // advances from the contiguous frontier, not from an estimated ordinal.
     // Cancellation may leave a valid complete row committed, but never a partial row.
     bool progressive_resolve(const probe::NavRequest& request,NavResult& result,bool index_only=false){
         const auto target=request.ordinal;
+        std::optional<ShadowEvidence> shadow;
+        if(shadow_enabled&&!index_only&&!request.paced&&target>=progressive->size()){
+            shadow=cold_shadow(request,result);
+            if(!mailbox->current(request.generation))return false;
+        }
         if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
         // A partially indexed full clip must re-establish its origin cursor
         // during prefill, not replay the entire verified prefix mid-play at
@@ -540,6 +678,12 @@ struct NativeEngine::Impl {
                 progressive->append(n,row,final);
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
             }
+        }
+        if(shadow&&set){
+            try{
+                result.shadow_matched=*shadow==shadow_evidence(set->frames.at(0).get(),hw);
+                if(!result.shadow_matched)result.shadow_reason="COLD_REFERENCE_MISMATCH";
+            }catch(const std::exception&){result.shadow_reason="COLD_REFERENCE_FAILURE";}
         }
         if(set&&!cacheable)set->bytes=0;
         if(!index_only)result.set=std::move(set);
@@ -642,6 +786,11 @@ struct NativeEngine::Impl {
             if(!result->error.empty())throw std::runtime_error(result->error);
             require(result->set&&result->set->frames.size()==r.inputs.size(),"NAV_INCOMPLETE_SET");
             r.decode_work+=result->decoded;
+            if(result->shadow_attempted){
+                ++r.shadow_attempts;r.shadow_packets+=result->shadow_packets;r.shadow_ms+=result->shadow_ms;
+                if(result->shadow_matched)++r.shadow_matches;else ++r.shadow_fallbacks;
+                r.shadow_reason=result->shadow_reason;
+            }
             if(paced)++r.play_sets;
             if(drop){++r.play_dropped;}
             else {
