@@ -1827,3 +1827,18 @@ unavailable ID, and path-free diagnostic parsing. Real NAS compatibility
 needs owner validation; some servers may still not provide stable IDs or
 permit a read-only share lock. Do not claim root cause confirmed before
 observing the actual network result.
+
+### 2026-12-31 PR #318 NAS identity runtime candidate
+
+Owner reported NAV_INDEX_SOURCE_LOCK with four phone clips stored on a
+corporate network share. New candidate keeps fast navigation local-only,
+but allows the independent oracle and bounded cold origin recovery to
+use a read-locked disk source with verified SMB-compatible 128-bit or
+legacy file identity. Windows build, SW regression, Qt-host test and
+artifact publication run 52939595118 passed. Pin native `ebb05e0a299e870afada66d72864aa876b29456e`,
+artifact `d119701fc839ef71c10ce2921a481c3e75559838`, DLL SHA256
+`86af1031cdbdb11c8a5af96170e3de63a93bdfa5ed530a1c2f30ba0e16cf973f` (verified against published bytes).
+The prior exact failure stage was not observed. Actual NAS identity,
+GPU recovery and full owner pytest remain merge gates; no merge or
+performance qualification is claimed.
+
