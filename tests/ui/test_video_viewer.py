@@ -858,3 +858,33 @@ def test_fast_preview_open_is_explicit_and_full_clip_only(
         viewer._timer.stop()
         viewer._playback = None  # no real native session; mock has no handle
         viewer.close()
+
+
+def test_local_proof_phone_comparison_positive_range(qtbot, monkeypatch):
+    from pixelscope.ui.video_viewer import VideoViewer
+
+    monkeypatch.setenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", "C:\\runtime")
+    monkeypatch.setenv("PIXELSCOPE_FFMPEG_ARCHIVE", "C:\\sdk.zip")
+    viewer = VideoViewer()
+    viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    qtbot.addWidget(viewer)
+    runtime = Mock(spec=Runtime)
+    session = Mock(spec=Session)
+    session.open.return_value = Request(1, 1, 1, Command.OPEN)
+    runtime.create_session.return_value = session
+    viewer._runtime = runtime
+    viewer.prefix.setValue(2)
+    viewer.phone_compare.setChecked(True)
+    assert viewer.fast_seek.isEnabled()
+    viewer.fast_seek.setChecked(True)
+    try:
+        viewer.show()
+        viewer.open_paths(tuple(f"C:\\source{i}.mp4" for i in range(4)), 2)
+        kwargs = session.open.call_args.kwargs
+        assert kwargs["phone_compare"] and kwargs["local_proof"]
+        assert kwargs["seconds"] == 2
+        assert not viewer.fast_seek.isEnabled()
+    finally:
+        viewer._timer.stop()
+        viewer._playback = None
+        viewer.close()

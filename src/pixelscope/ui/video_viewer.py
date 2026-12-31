@@ -388,7 +388,9 @@ class VideoViewer(QMainWindow):
         self._frame_offsets = frame_offsets
         self._phone_comparison = compare
         self._fast_preview = False
-        self._local_proof = self.fast_seek.isChecked() and (compare or (seconds == 0 and len(paths) == 1))
+        self._local_proof = self.fast_seek.isChecked() and (
+            compare or (seconds == 0 and len(paths) == 1)
+        )
         if len(paths) == 1:
             scope = "Full clip" if seconds == 0 else f"First {seconds} s"
             self.sources.setText(
@@ -735,8 +737,11 @@ class VideoViewer(QMainWindow):
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
-            if self._error in ("FAST_PREVIEW_RUNTIME_UNAVAILABLE", "LOCAL_PROOF_RUNTIME_UNAVAILABLE"):
-                hint = "Disable Fast seek (preview), or use the matching candidate runtime. "
+            if self._error in (
+                "FAST_PREVIEW_RUNTIME_UNAVAILABLE",
+                "LOCAL_PROOF_RUNTIME_UNAVAILABLE",
+            ):
+                hint = "Disable Fast seek, or use the matching candidate runtime. "
             if self._error == "PHONE_COMPARISON_RUNTIME_UNAVAILABLE":
                 hint = (
                     "This DLL does not export phone comparison. Update the app checkout, "

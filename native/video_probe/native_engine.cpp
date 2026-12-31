@@ -1060,8 +1060,16 @@ struct NativeEngine::Impl {
         const bool local_request=local_proof&&(!render||(verified_render_ready.load()&&!preview_render_disabled.load()))&&target>initial_frontier;
         const bool preview_request=!local_proof&&!request.paced&&target>=initial_frontier;
         if(!index_only&&local_request){
-            if(local_candidate(request,result))return mailbox->current(request.generation);
-            if(!mailbox->current(request.generation))return false;
+            bool origin_intact=origin_required();
+            for(size_t i=0;i<dec.size();++i)origin_intact=origin_intact&&primary_at_frontier(i,initial_frontier);
+            if(origin_intact){
+                if(local_candidate(request,result))return mailbox->current(request.generation);
+                if(!mailbox->current(request.generation))return false;
+            }else{
+                // A cancelled/failed exact cursor repair must not be bypassed
+                // by local proof. Restore the contiguous origin on this request.
+                result.shadow_attempted=true;result.shadow_reason="LOCAL_ORIGIN_REPAIR";
+            }
         }
         if(!index_only&&preview_request&&(shadow_enabled||preview_eligible)){
             shadow=cold_candidate(request,result);
@@ -1100,15 +1108,24 @@ struct NativeEngine::Impl {
                 // generation arrives between sources. Before first decode
                 // it is cancellable; afterwards finish the bounded row and
                 // (if limiting tail) actual EOF without publication.
-                const bool complete_idle_row=index_only&&origin_required()&&(local_proof||n+1<total_sets);
+                bool all_at_frontier=origin_required();
+                for(size_t i=0;i<dec.size();++i)all_at_frontier=all_at_frontier&&primary_at_frontier(i,n);
+                const bool complete_row=origin_required()&&(
+                    (index_only&&(local_proof||n+1<total_sets))||(local_proof&&all_at_frontier));
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
-                    if(!mailbox->current(request.generation)&&!(complete_idle_row&&i>0))return false;
+                    if(!mailbox->current(request.generation)&&!(complete_row&&i>0)){
+                        return false;
+                    }
                     // New rows must originate from a contiguous decode from the
                     // seed, not a potentially incomplete open-GOP seek landing.
                     if((position[i]!=std::optional<size_t>{n-1}||(origin_required()&&!from_origin[i]))&&
-                       !resolve_existing(i,n-1,request,result,origin_required()))return false;
-                    if(!mailbox->current(request.generation)&&!(complete_idle_row&&i>0))return false;
+                       !resolve_existing(i,n-1,request,result,origin_required())){
+                        return false;
+                    }
+                    if(!mailbox->current(request.generation)&&!(complete_row&&i>0)){
+                        return false;
+                    }
                     const bool origin=from_origin[i];
                     position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
@@ -1118,31 +1135,33 @@ struct NativeEngine::Impl {
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     if(n==target&&!index_only)retain(*set,frame,cacheable);
                     require(!origin_required()||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
-                    if(complete_idle_row&&local_proof&&dec.size()>1&&i==0&&hold_idle_after_decode.load()){
+                    if(complete_row&&local_proof&&dec.size()>1&&i==0&&hold_idle_after_decode.load()){
                         held_idle_generation.store(request.generation);
                         while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
                         hold_idle_after_decode.store(false);
                     }
                     if(verify_end(n,i)){
-                        if(!mailbox->current(request.generation)&&!complete_idle_row)return false;
+                        if(!mailbox->current(request.generation)&&!complete_row)return false;
                         require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     }
 
                 }
                 const bool final=origin_required()&&n+1==total_sets;
-                // The idle request owns exactly one contiguous row. In the
-                // origin-verified lanes, a complete non-final row remains
-                // authoritative even if a foreground command preempts publication.
+                // An idle row, or an intact local-proof fallback origin row,
+                // remains authoritative even if a new command preempts publication.
                 // Preserve its physical decoder cursor; never publish a frame,
                 // advance a logical position, or waive actual EOF verification.
-                const bool preserve_idle=complete_idle_row;
-                if(preserve_idle&&hold_idle_after_decode.load()){
+                const bool preserve_row=complete_row;
+                if(index_only&&preserve_row&&hold_idle_after_decode.load()){
                     held_idle_generation.store(request.generation);
                     while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
                     hold_idle_after_decode.store(false);
                 }
                 const bool preempted=!mailbox->current(request.generation);
-                if(preempted&&!preserve_idle)return false;
+                if(preempted&&!preserve_row){
+                    // The next local request checks all origin cursors before bypass.
+                    return false;
+                }
                 if(local_proof&&local_proof->get(n)){
                     try{
                         auto evidence=row;
@@ -1163,7 +1182,7 @@ struct NativeEngine::Impl {
                         }
                     }
                 }
-                if(preempted)++idle_preempted_rows;
+                if(preempted&&index_only)++idle_preempted_rows;
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
                 if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
@@ -1171,6 +1190,7 @@ struct NativeEngine::Impl {
                 }
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=origin_required();}
                 else for(size_t i=0;i<dec.size();++i)reset_navigation(i);
+                if(preempted&&!index_only)return false;
             }
         }
         if(shadow&&set){

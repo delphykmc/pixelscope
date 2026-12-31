@@ -28,7 +28,7 @@ def run(app, viewer, videos, report, seconds=0):
             time.sleep(0.002)
         raise VideoError("FAST_SEEK_SMOKE_TIMEOUT")
 
-    viewer.phone_compare.setChecked(len(videos)>1)
+    viewer.phone_compare.setChecked(len(videos) > 1)
     viewer.prefix.setValue(seconds)
     viewer.fast_seek.setChecked(True)
     viewer.show()
@@ -79,21 +79,29 @@ def run(app, viewer, videos, report, seconds=0):
     report["play_dropped"] = playing.play_dropped
     report["play_indexed"] = playing.indexed_sets
     report["play_local"] = playing.locally_verified_position
-    require(playing.locally_verified_position or playing.position < playing.indexed_sets, "LOCAL_PLAY_NOT_PROVEN")
-    report["first_present_target_met"] = report["first_present_ms"] <= (300 if len(videos)==1 else 500)
+    require(
+        playing.locally_verified_position or playing.position < playing.indexed_sets,
+        "LOCAL_PLAY_NOT_PROVEN",
+    )
+    latency_limit = 300 if len(videos) == 1 else 500
+    report["first_present_target_met"] = report["first_present_ms"] <= latency_limit
     # User sequence: select a distant frame while playing, then resume.
     back = max(2, seed.expected_sets // 2)
     moved, latency = seek_to(back, lambda: viewer.timeline.setValue(back))
     report["back_seek_ms"] = latency
     start = time.monotonic()
     viewer.play_button.click()
-    resumed = wait(lambda s: s.state in (State.PLAYING, State.ENDED) and s.play_presented > moved.play_presented)
-    report["resume_first_present_ms"] = (time.monotonic()-start)*1000
+    play_states = (State.PLAYING, State.ENDED)
+    resumed = wait(lambda s: s.state in play_states and s.play_presented > moved.play_presented)
+    report["resume_first_present_ms"] = (time.monotonic() - start)*1000
     report["resume_indexed"] = resumed.indexed_sets
-    report["resume_target_met"] = report["resume_first_present_ms"] <= (300 if len(videos)==1 else 500)
+    report["resume_target_met"] = report["resume_first_present_ms"] <= latency_limit
     viewer.stop_button.click()
     stopped = wait(lambda s: s.state == State.READY and s.position is None)
-    require(stopped.provisional_position is None and not stopped.locally_verified_position, "LOCAL_STOP_STALE_POSITION")
+    require(
+        stopped.provisional_position is None and not stopped.locally_verified_position,
+        "LOCAL_STOP_STALE_POSITION",
+    )
 
 
 def main():
@@ -101,7 +109,7 @@ def main():
     parser.add_argument("--video", type=Path, nargs="+", required=True)
     parser.add_argument("--range", type=int, default=0, dest="seconds")
     args = parser.parse_args()
-    if not 1 <= len(args.video) <= 4 or (len(args.video)==1 and args.seconds != 0):
+    if not 1 <= len(args.video) <= 4 or (len(args.video) == 1 and args.seconds != 0):
         parser.error("Use one Full clip or 2–4 comparison sources")
     # QApplication first, then load through the ordinary pinned Viewer runtime.
     from PySide6.QtCore import Qt

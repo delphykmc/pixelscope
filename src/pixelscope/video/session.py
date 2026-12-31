@@ -266,7 +266,9 @@ class Session:
         if phone_compare:
             if len(path_tuple) < 2 or frame_offsets is not None or fast_preview:
                 raise ValueError("Phone comparison requires 2–4 sources without manual alignment")
-            if not local_proof and not callable(getattr(self._lib, "pv_submit_open_phone_compare", None)):
+            if not local_proof and not callable(
+                getattr(self._lib, "pv_submit_open_phone_compare", None)
+            ):
                 raise a.VideoError("PHONE_COMPARISON_RUNTIME_UNAVAILABLE")
         if fast_preview:
             if seconds != 0 or len(path_tuple) != 1 or frame_offsets is not None:
@@ -423,8 +425,12 @@ class Session:
         if self._local_proof:
             a.check(
                 self._call(
-                    "STATUS_LOCAL", self._lib.pv_get_status_with_local_proof,
-                    self._handle, c.byref(s), c.byref(has_local), c.byref(local_sets),
+                    "STATUS_LOCAL",
+                    self._lib.pv_get_status_with_local_proof,
+                    self._handle,
+                    c.byref(s),
+                    c.byref(has_local),
+                    c.byref(local_sets),
                 ),
                 "STATUS_LOCAL",
             )
@@ -533,12 +539,15 @@ class Session:
             and not (
                 1 <= s.indexed_sets <= expected
                 and (
-                    state != a.State.ENDED or s.indexed_sets == expected
+                    state != a.State.ENDED
+                    or s.indexed_sets == expected
                     or (self._local_proof and has_local.value == 1 and s.position == expected - 1)
                 )
-                and (not s.has_position or s.position < s.indexed_sets or (
-                    self._local_proof and has_local.value == 1 and s.position < expected
-                ))
+                and (
+                    not s.has_position
+                    or s.position < s.indexed_sets
+                    or (self._local_proof and has_local.value == 1 and s.position < expected)
+                )
             )
         ):
             raise a.VideoError(
@@ -548,13 +557,20 @@ class Session:
                 if self._full_clip
                 else "ABI_ALIGNED_COUNT"
             )
-        if has_local.value not in (0, 1) or (
-            has_local.value and (
-                not self._local_proof or expected is None or not s.has_position
-                or not s.indexed_sets <= s.position < expected or not local_sets.value
-                or state not in (a.State.SEEKING, a.State.PAUSED, a.State.PLAYING, a.State.ENDED, a.State.FAULTED)
-            )
-        ) or local_sets.value > (expected or 18000):
+        local_position_valid = (
+            self._local_proof
+            and expected is not None
+            and s.has_position
+            and s.indexed_sets <= s.position < expected
+            and local_sets.value
+            and state
+            in (a.State.SEEKING, a.State.PAUSED, a.State.PLAYING, a.State.ENDED, a.State.FAULTED)
+        )
+        if (
+            has_local.value not in (0, 1)
+            or (has_local.value and not local_position_valid)
+            or local_sets.value > (expected or 18000)
+        ):
             raise a.VideoError("ABI_LOCAL_PROOF_POSITION")
         if has_preview.value and (
             not self._fast_preview

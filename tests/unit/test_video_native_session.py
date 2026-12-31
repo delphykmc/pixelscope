@@ -160,8 +160,9 @@ class LocalProofTests(unittest.TestCase):
     def test_multi_local_position_then_global_reconciliation(self):
         lib = LocalProofFake()
         session = Session(lib)
-        req = session.open([r"C:\a.mp4", r"C:\b.mp4"], seconds=0,
-                           phone_compare=True, local_proof=True)
+        req = session.open(
+            [r"C:\a.mp4", r"C:\b.mp4"], seconds=0, phone_compare=True, local_proof=True
+        )
         lib.complete(req.id)
         session.poll()
         self.assertEqual(session.snapshot().expected_sets, 30)
@@ -169,7 +170,9 @@ class LocalProofTests(unittest.TestCase):
         lib.status.has_position, lib.status.position = 1, 20
         lib.marker, lib.local_sets = 1, 1
         snap = session.snapshot()
-        self.assertEqual((snap.position, snap.indexed_sets, snap.locally_verified_position), (20, 1, True))
+        self.assertEqual(
+            (snap.position, snap.indexed_sets, snap.locally_verified_position), (20, 1, True)
+        )
         self.assertIsNone(snap.provisional_position)
         self.assertIsNotNone(session.submit(Command.PLAY))
         lib.status.state, lib.status.position = State.ENDED, 29

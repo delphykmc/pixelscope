@@ -64,6 +64,22 @@ static void multi(int argc,wchar_t** argv){
         wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets&&st.locally_verified_sets==0;});
         check(metric(e,"idle_index_failures")==0,"LOCAL_MULTI_PREEMPT_RECONCILE");e.close();
     }
+    // Force the local guard to reject a non-key target, then preempt the
+    // exact foreground prefix extension after the first source's decode.
+    opts.cold_seek_packet_cap=1;opts.index_seconds=0;
+    NativeEngine e;e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+    const auto count=e.snapshot().expected_sets;
+    auto map=probe::mp4::read_map(std::filesystem::path(opts.inputs[0]));
+    size_t target=count/2;
+    while(target+1<count&&map.presentation[target].sample==map.presentation[target].key_candidate)++target;
+    check(target+1<count,"LOCAL_MULTI_FALLBACK_TARGET");
+    ProbeAccess::arm_idle_preempt(e);e.seek(target);
+    wait(e,[&](const EngineSnapshot& st){return st.state==EngineState::seeking&&ProbeAccess::idle_preempt_held(e);});
+    seek(e,0);
+    check(e.snapshot().indexed_sets>=2&&e.snapshot().position==0,"LOCAL_MULTI_FOREGROUND_FALLBACK_PREEMPT");
+    ProbeAccess::limit_idle_for_test(e,0);seek(e,0);
+    wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets;});
+    check(metric(e,"idle_index_failures")==0,"LOCAL_MULTI_FOREGROUND_FALLBACK_REPAIR");e.close();
 }
 int wmain(int argc,wchar_t** argv){
     try{

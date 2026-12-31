@@ -77,8 +77,13 @@ class Playback:
         try:
             if local_proof:
                 self.pending = self.session.open(
-                    paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd,
-                    phone_compare=phone_compare, local_proof=True,
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    phone_compare=phone_compare,
+                    local_proof=True,
                 )
             elif phone_compare:
                 self.pending = self.session.open(

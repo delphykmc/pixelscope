@@ -75,6 +75,24 @@ class PlaybackTests(unittest.TestCase):
         self.playback.tick()
         self.assertIsNotNone(self.playback.first_present_ms)
 
+    def test_resume_first_present_uses_new_cumulative_count(self):
+        self.complete_open()
+        self.session.snapshot.return_value = snapshot(State.PAUSED, position=10, play_presented=8)
+        self.playback.tick()
+        self.playback.first_present_ms = 42.0
+        request = Request(1, 1, 2, Command.PLAY)
+        self.session.submit.return_value = request
+        self.playback.submit(Command.PLAY)
+        self.assertIsNone(self.playback.first_present_ms)
+        self.session.poll.return_value = (Completion(request, Outcome.OK, None),)
+        self.session.snapshot.return_value = snapshot(State.PLAYING, position=10, play_presented=8)
+        self.playback.tick()
+        self.assertIsNone(self.playback.first_present_ms)
+        self.session.poll.return_value = ()
+        self.session.snapshot.return_value = snapshot(State.PLAYING, position=11, play_presented=9)
+        self.playback.tick()
+        self.assertIsNotNone(self.playback.first_present_ms)
+
     def enable_primed_viewer(self):
         self.playback = Playback(self.session, prime_first_frame=True)
         self.playback.open(("C:\\a.mp4",), 60, 123)

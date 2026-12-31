@@ -1,9 +1,11 @@
 """Actual Windows SW bridge: atomic local evidence, playback and shutdown."""
+
 import argparse
 import ctypes as c
 import os
 import time
 from pathlib import Path
+
 from bridge_ctypes_smoke import PTR, U32, U64, Completion, Open, Status, abi
 
 
@@ -13,7 +15,12 @@ def run(dll, sdk, paths):
         for name, args in {
             "pv_create": [c.POINTER(PTR)],
             "pv_submit_open_local_proof": [PTR, c.POINTER(Open), c.POINTER(U64)],
-            "pv_get_status_with_local_proof": [PTR, c.POINTER(Status), c.POINTER(U32), c.POINTER(U64)],
+            "pv_get_status_with_local_proof": [
+                PTR,
+                c.POINTER(Status),
+                c.POINTER(U32),
+                c.POINTER(U64),
+            ],
             "pv_get_expected_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
             "pv_poll_completion": [PTR, c.POINTER(Completion)],
@@ -27,7 +34,8 @@ def run(dll, sdk, paths):
 
         def status():
             s, local, count = abi(Status), U32(), U64()
-            assert lib.pv_get_status_with_local_proof(session, c.byref(s), c.byref(local), c.byref(count)) == 0
+            get_status = lib.pv_get_status_with_local_proof
+            assert get_status(session, c.byref(s), c.byref(local), c.byref(count)) == 0
             assert local.value in (0, 1)
             if local.value:
                 assert s.has_position and s.position >= s.indexed_sets and count.value > 0
@@ -40,7 +48,7 @@ def run(dll, sdk, paths):
                 assert snap[0].state != 6, snap[0].error
                 if pred(snap):
                     return snap
-                time.sleep(.001)
+                time.sleep(0.001)
             raise RuntimeError("LOCAL_BRIDGE_TIMEOUT")
 
         def complete(rid):
@@ -52,6 +60,7 @@ def run(dll, sdk, paths):
                     assert raw.request_id == rid.value and raw.outcome == 0, raw.error
                     return True
                 return False
+
             wait(done)
 
         def command(kind, ordinal=0):
@@ -91,7 +100,7 @@ def run(dll, sdk, paths):
                 code = lib.pv_poll_completion(session, c.byref(raw))
                 if status()[0].state == 10 and code == 5:
                     break
-                time.sleep(.002)
+                time.sleep(0.002)
             assert lib.pv_destroy(session) == 0
     print("Local proof SW bridge playback/shutdown PASS")
 
