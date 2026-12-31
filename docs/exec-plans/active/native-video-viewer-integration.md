@@ -1486,7 +1486,7 @@ runtime until a matching source-qualified candidate has passed CI and
 actual Windows owner tests.
 
 ### V03d1 — runtime pin correction (owner report)
- 
+
 The draft Viewer previously had the V03c4j pin while exposing the V03d1
 Phone comparison UI. Owner reported PHONE_COMPARISON_RUNTIME_UNAVAILABLE;
 the older DLL did not contain the additive export. This is not a clip
@@ -1499,3 +1499,7 @@ AMD64 PE and actual export. The runtime adapter now exercises unequal four
 sources through the pinned DLL and Qt-first import, not just native build
 output. No owner regression request until V03d2 optimization and final
 integrated artifact verification. Retain previous branch pins.
+
+Owner subsequently confirmed the corrected runtime works (2026-12-31).
+This validates opening on that machine, not the pending local-proof latency
+and complete GPU performance gates. Pinned Qt-first four-source SW CI passed.
