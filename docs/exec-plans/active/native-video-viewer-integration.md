@@ -1793,3 +1793,18 @@ The reported owner smoke frontier is a sampled position, not a guaranteed
 native execution frontier; the three counters are diagnostic observations,
 not evidence of GPU pixel equivalence. Re-review found no other code blocker;
 new Windows CI, artifact pin and owner validation remain required.
+
+### 2026-12-31 PR #318 recovery review candidate runtime repinned
+
+Windows candidate build and publication run 52937630106 passed after fixing
+idle-only fault-injection scheduling. The source-qualified artifact is
+`0768711c6d225f1fc1e736bd9bf267f927d03496`, artifact commit `c4177323a471bbf913de96d1d1596fb240f5db56`, DLL SHA256
+`fb3bdfec3ddd172be4d18e706fbad8aa3021116d2a3f5857c45ca727b80b9340` (verified directly against the published DLL bytes).
+The app now pins this exact artifact. The previous
+RECOVERY_COUNTERS_RUNTIME_REQUIRED owner response was caused by the historical
+runtime pin still being in use after the prior candidate CI failed, not by
+a video failure. Stage using scripts/prepare_video_owner_runtime.ps1 from
+this app checkout and repeat the four-phone recovery smoke and full pytest.
+GPU throughput, actual recovery root cause, and owner validation remain
+unqualified. Do not merge before the gates.
+
