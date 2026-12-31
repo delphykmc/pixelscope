@@ -254,8 +254,10 @@ class Session:
         ):
             raise ValueError("invalid OPEN options")
         if local_proof:
-            if fast_preview or frame_offsets is not None or (
-                not phone_compare and (seconds != 0 or len(path_tuple) != 1)
+            if (
+                fast_preview
+                or frame_offsets is not None
+                or (not phone_compare and (seconds != 0 or len(path_tuple) != 1))
             ):
                 raise ValueError("Local proof requires a single Full clip or Phone comparison")
             if not all(

@@ -1651,3 +1651,14 @@ Owner smoke uses the same Fast seek option on real Qt/D3D11 and reports
 far seek, adjacent steps, first Present and seek-while-playing resume
 latency; a verified fallback is not evidence of GPU local proof. Actual
 Windows owner performance/compatibility remains the merge gate.
+
+V03d5 owner candidate pin (PR #318): native source
+`8fcf5ec742fe532237e5fc136117f710e66133b2`, immutable artifact commit
+`81d3c0ef84df1ef4da39e2199563052865e0df7f`, bridge SHA256
+`0c3befde76904974cd1da6673abf8513af87f850f308f66aa3b36163dbe33ac0`.
+Native Windows CI passed (push run 52913281075, PR run 52913286984);
+the manifest explicitly marks GPU qualification false. The app branch
+`video/v03d5-local-proof-integration` pins this exact candidate. Use
+`scripts/prepare_video_owner_runtime.ps1 -Archive <existing locked FFmpeg ZIP>`
+from that checkout; do not stage the artifact branch tip independently.
+No native source changes are included in the pin-only follow-up.

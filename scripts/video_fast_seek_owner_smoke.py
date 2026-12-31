@@ -93,7 +93,7 @@ def run(app, viewer, videos, report, seconds=0):
     viewer.play_button.click()
     play_states = (State.PLAYING, State.ENDED)
     resumed = wait(lambda s: s.state in play_states and s.play_presented > moved.play_presented)
-    report["resume_first_present_ms"] = (time.monotonic() - start)*1000
+    report["resume_first_present_ms"] = (time.monotonic() - start) * 1000
     report["resume_indexed"] = resumed.indexed_sets
     report["resume_target_met"] = report["resume_first_present_ms"] <= latency_limit
     viewer.stop_button.click()
