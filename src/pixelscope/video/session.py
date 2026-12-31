@@ -73,8 +73,8 @@ class Snapshot:
 
 
 def _error(raw: bytes) -> str | None:
-    # Native errors sometimes contain a source path. Only token-shaped
-    # diagnostics are exposed; arbitrary native text is never forwarded.
+    # Native errors sometimes contain a source path. Only token-shaped or strictly
+    # structured numeric diagnostics are exposed; arbitrary native text is never forwarded.
     if not raw:
         return None
     # Exact allowlist for the qualified bridge's fixed operation labels.
@@ -91,6 +91,14 @@ def _error(raw: bytes) -> str | None:
         b"open decoder": "DECODER_OPEN_FAILED",
         b"hardware format not delivered": "HARDWARE_FORMAT_UNAVAILABLE",
         b"decoder receive failure": "DECODER_RECEIVE_FAILED",
+        b"flush decoder": "DECODER_FLUSH_FAILED",
+        b"read packet": "DECODER_READ_PACKET_FAILED",
+        b"send packet": "DECODER_SEND_PACKET_FAILED",
+        b"unexpected hardware frame": "UNEXPECTED_HARDWARE_FRAME",
+        b"packet/frame allocation": "DECODER_PACKET_FRAME_ALLOCATION_FAILED",
+        b"codec allocation": "DECODER_CODEC_ALLOCATION_FAILED",
+        b"codec parameters": "DECODER_CODEC_PARAMETERS_FAILED",
+        b"shared D3D11VA device reference": "D3D11VA_DEVICE_REFERENCE_FAILED",
         b"corrupt frame": "CORRUPT_FRAME",
         b"seek keyframe": "KEYFRAME_SEEK_FAILED",
         b"GPU completion timeout": "GPU_COMPLETION_TIMEOUT",
@@ -108,6 +116,62 @@ def _error(raw: bytes) -> str | None:
         return known[raw]
     if re.fullmatch(rb"[A-Z][A-Z0-9_]{2,79}", raw):
         return raw.decode("ascii")
+
+    # V03d5 recovery errors add a fixed, numeric-only context to the token.
+    # Parse the exact protocol instead of forwarding arbitrary native text.
+    # The C ABI has 128 bytes including NUL: long details may be truncated.
+    navigation_codes = (
+        b"NAV_SEEK_WORK_LIMIT",
+        b"NAV_SEEK_KEYFRAME_FAILED",
+        b"NAV_EARLY_EOF",
+        b"NAV_SEEK_REWIND",
+        b"NAV_SEEK_OVERSHOT_OR_UNINDEXED",
+        b"NAV_SEEK_DISCONTINUITY",
+        b"NAV_SW_LUMA_MISMATCH",
+        b"NAV_ORIGIN_REOPEN_FAILED",
+        b"NAV_SEEK_DECODE_FAILED",
+    )
+    for code in navigation_codes:
+        if not (raw.startswith(code + b" ") or raw.startswith(code + b":")):
+            continue
+        tail = raw[len(code) :]
+        label = code.decode("ascii")
+        if code in (b"NAV_ORIGIN_REOPEN_FAILED", b"NAV_SEEK_DECODE_FAILED") and tail.startswith(
+            b":"
+        ):
+            cause, sep, context = tail[1:].partition(b" src=")
+            # Exact fixed decoder operation names or the fixed native identity
+            # check; never emit an exception's arbitrary message.
+            detail = known.get(cause)
+            if cause == b"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH":
+                detail = cause.decode("ascii")
+            label += f": {detail or 'NATIVE_DETAIL_REDACTED'}"
+            tail = sep + context if sep else b""
+        elif tail.startswith(b":"):
+            return label
+        fields = re.fullmatch(
+            rb" src=([1-4]) target=([0-9]{1,5}) "
+            rb"expected_pts=(-?[0-9]{1,19}) actual_pts=(none|-?[0-9]{1,19})",
+            tail,
+        )
+        if fields and len(raw) < 127:
+            # Reconstruct rather than returning raw bytes, with the same
+            # bounded ordinal and int64 domain as the native producer.
+            source, target, expected, actual = fields.groups()
+            if int(target) < 18000 and all(
+                -(2**63) <= int(v) < 2**63 for v in (expected, actual) if v != b"none"
+            ):
+                return (
+                    f"{label} src={int(source)} target={int(target)} "
+                    f"expected_pts={int(expected)} actual_pts={actual.decode('ascii')}"
+                )
+        # No partial timestamps: a truncated number can be misleading.
+        # The source and ordinal may still be complete, delimited fields.
+        # Keep them if present, without exposing any remaining raw bytes.
+        header = re.match(rb" src=([1-4]) target=([0-9]{1,5}) expected_pts=", tail)
+        if len(raw) == 127 and header and int(header[2]) < 18000:
+            return f"{label} src={int(header[1])} target={int(header[2])} PTS_CONTEXT_UNAVAILABLE"
+        return f"{label} CONTEXT_UNAVAILABLE"
     return "NATIVE_ERROR"
 
 

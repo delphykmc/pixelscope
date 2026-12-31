@@ -455,6 +455,62 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.session.poll()[0].error, "NATIVE_ERROR")
         self.assertIsNone(self.session.snapshot().expected_sets)
 
+    def test_seek_recovery_status_preserves_numeric_context(self):
+        self.open()
+        self.lib.status.state = State.FAULTED
+        self.lib.status.error = (
+            b"NAV_SEEK_OVERSHOT_OR_UNINDEXED src=3 target=362 expected_pts=153600 actual_pts=154112"
+        )
+        self.assertEqual(
+            self.session.snapshot().error,
+            "NAV_SEEK_OVERSHOT_OR_UNINDEXED src=3 target=362 expected_pts=153600 actual_pts=154112",
+        )
+
+    def test_seek_recovery_completion_preserves_known_decoder_cause(self):
+        self.open()
+        req = self.session.submit(Command.SEEK, 6)
+        self.lib.complete(
+            req.id,
+            Outcome.FAILED,
+            b"NAV_SEEK_DECODE_FAILED:decoder receive failure src=4 target=6 "
+            b"expected_pts=100 actual_pts=none",
+        )
+        self.assertEqual(
+            self.session.poll()[0].error,
+            "NAV_SEEK_DECODE_FAILED: DECODER_RECEIVE_FAILED src=4 target=6 "
+            "expected_pts=100 actual_pts=none",
+        )
+
+    def test_seek_recovery_does_not_expose_paths_or_truncated_numbers(self):
+        self.open()
+        self.lib.status.state = State.FAULTED
+        self.lib.status.error = (
+            b"NAV_ORIGIN_REOPEN_FAILED:cannot open C:\\secret.mp4 "
+            b"src=2 target=7 expected_pts=100 actual_pts=none"
+        )
+        self.assertEqual(
+            self.session.snapshot().error,
+            "NAV_ORIGIN_REOPEN_FAILED: NATIVE_DETAIL_REDACTED src=2 target=7 "
+            "expected_pts=100 actual_pts=none",
+        )
+        self.lib.status.error = (
+            b"NAV_SEEK_DISCONTINUITY src=2 target=7 expected_pts=100 actual_pts=C:\\secret.mp4"
+        )
+        self.assertEqual(
+            self.session.snapshot().error, "NAV_SEEK_DISCONTINUITY CONTEXT_UNAVAILABLE"
+        )
+        raw = (
+            b"NAV_ORIGIN_REOPEN_FAILED:shared D3D11VA device reference src=4 target=17999 "
+            b"expected_pts=9223372036854775807 actual_pts=-9223372036854775808"
+        )
+        self.assertGreater(len(raw), 127)
+        self.lib.status.error = raw[:127]
+        self.assertEqual(
+            self.session.snapshot().error,
+            "NAV_ORIGIN_REOPEN_FAILED: D3D11VA_DEVICE_REFERENCE_FAILED "
+            "src=4 target=17999 PTS_CONTEXT_UNAVAILABLE",
+        )
+
     def test_fixed_native_operation_label_is_preserved(self):
         req = self.session.open([r"C:\a"], seconds=1)
         self.lib.complete(req.id, Outcome.FAILED, b"metadata preflight rejected")

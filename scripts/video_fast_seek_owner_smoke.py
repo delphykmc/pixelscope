@@ -23,8 +23,18 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
             if viewer._error is not None:
                 raise VideoError("VIEWER_NATIVE_ERROR", viewer._error)
             playback = viewer._playback
-            if playback and playback.interactive and predicate(playback.snapshot):
-                return playback.snapshot
+            if playback and playback.snapshot is not None:
+                snap = playback.snapshot
+                report["last_observed"] = {
+                    "state": snap.state.name,
+                    "position": snap.position,
+                    "target": snap.target,
+                    "generation": snap.generation,
+                    "indexed_sets": snap.indexed_sets,
+                    "play_presented": snap.play_presented,
+                }
+                if playback.interactive and predicate(snap):
+                    return snap
             time.sleep(0.002)
         raise VideoError("FAST_SEEK_SMOKE_TIMEOUT")
 
@@ -54,6 +64,7 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
         # must remain operable so we deliberately do not require local proof.
         report["recovery"] = []
         report["expected_sets"] = seed.expected_sets
+        report["completed_cycles"] = 0
 
         def play_pause(snap, item):
             item["stage"] = "resume"
@@ -75,6 +86,7 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
 
         report["initial_play"] = {}
         paused = play_pause(seed, report["initial_play"])
+        report["initial_play"]["stage"] = "complete"
         for cycle in range(recovery_cycles):
             # Alternate far/near positions, with enough tail to observe PLAY.
             ordinal = seed.expected_sets * (3 if cycle % 2 == 0 else 1) // 4
@@ -95,7 +107,7 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
             )
             paused = play_pause(snap, item)
             item["stage"] = "complete"
-        report["completed_cycles"] = len(report["recovery"])
+            report["completed_cycles"] = cycle + 1
         viewer.stop_button.click()
         wait(lambda s: s.state == State.READY and s.position is None)
         return

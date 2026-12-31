@@ -1684,3 +1684,19 @@ is explicitly not GPU-qualified. Owner smoke
 allows exact verified fallback and records each seek and first resumed
 Present latency plus native error detail on failure. This is a stability
 gate separate from the existing default fast-proof/performance smoke.
+
+Owner recovery smoke still FAILED (four real phone sources, 482 sets):
+cycle 1 far 361 seek 7125 ms, indexed 362, local false, resume 47 ms;
+cycle 2 near 120 seek 500 ms, indexed 365, local false, resume 234 ms;
+cycle 3 far 361 seek 656 ms, indexed 365, local false, fault during
+resume, native error redacted to NATIVE_ERROR; session destroyed.
+This establishes failure during already-indexed resume, not a first-seek
+indexing failure. No actual GPU root cause is established. The preceding
+native change appended fixed numeric seek context but the Python host
+allowed only error tokens, stripping the detail. Preserve only recognized
+navigation error codes, exact known nested operation labels and validated
+source/ordinal/int64 PTS fields. Untrusted paths and malformed/truncated
+context remain redacted. Record completed cycles and the last observed
+state in smoke failures. No native changes; the existing DLL remains
+pinned. Retest three cycles and report error_detail, not the full JSON.
+Do not merge until real GPU recovery passes.
