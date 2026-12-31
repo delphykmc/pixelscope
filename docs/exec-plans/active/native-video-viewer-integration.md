@@ -1503,3 +1503,48 @@ integrated artifact verification. Retain previous branch pins.
 Owner subsequently confirmed the corrected runtime works (2026-12-31).
 This validates opening on that machine, not the pending local-proof latency
 and complete GPU performance gates. Pinned Qt-first four-source SW CI passed.
+
+### V03d2 — verified navigation cursor separation (implementation)
+
+First address the owner-reproduced **far verified seek -> backward seek ->
+PLAY** path. When the primary decoder remains at the contiguous verified
+frontier, leave it there. Resolve already-verified ordinals through a lazy
+second decoder on the same shared device, or reuse the current frontier
+frame after exact PTS (and SW luma) checks. No speculative frame enters
+the verified index or cache. Existing exact seek/backward/open-GOP fallback
+is unchanged. On reaching the frontier, continue the primary decoder from
+its current physical position, rather than replaying the prefix.
+
+The extra decoder is reusable for candidate preview; every candidate still
+runs an independent packet/frame guard after seek. An unverified candidate
+never alters either global prefix or trusted secondary cursor. This first
+change removes repeated codec open/close; it does not yet remove candidate
+GOP re-decode on adjacent steps.
+
+Source identity: acquire a read-only no-write/no-delete local-file handle
+before the primary decoder opens. Check path identity before/after secondary
+open; the existing demuxer holds the already-open file, so no per-frame
+handle reopen. If the source does not permit the lock (including unsupported
+network sources) or safe second decoder construction fails, use the original
+authoritative cursor and verification path. One optional additional codec per
+source, released at final verified row or close, never a third persistent
+codec. For hardware, consult current DXGI video memory budget against a
+conservative P010 decoder pool estimate; insufficient allocation headroom
+or creation/validation failure disables the secondary path per source.
+This is a best-effort limit, not a VRAM capacity guarantee.
+
+New diagnostics: navigation_codec_opens, navigation_cursor_reads,
+navigation_cursor_fallbacks, origin_replay_work, play_first_accept_ms,
+play_first_present_ms (render mode only). SW CI checks bounded first
+play decode work and zero additional primary origin replay when crossing
+the prior frontier, using distinct 1/2/4-source clips and VFR. Candidate
+regression requires a single reused codec over two preview seeks. Physical
+GPU timings and resource-limit behavior remain owner qualification gates.
+
+**Still open:** a cold unverified provisional position still reconciles
+against the global prefix before Play; this implementation must not be
+described as the complete local-proof playback architecture. Next: persistent
+bounded GOP packet/ordinal proof, sparse locally verified row/status contract,
+playback scheduling from locally verified PTS, independent/global background
+verification and explicit mismatch fallback. No new owner test request or
+app runtime pin until that integrated candidate passes CI.

@@ -50,6 +50,7 @@ int wmain(int argc,wchar_t** argv){
               metric(e,"cold_preview_packets")<target,"PREVIEW_TEST_NO_PACKET_WORK_REDUCTION");
         seek(e,target-1,true);
         check(e.snapshot().position==0&&e.snapshot().indexed_sets==1,"PREVIEW_TEST_BACKWARD_INDEX");
+        check(metric(e,"navigation_codec_opens")==1,"PREVIEW_TEST_CODEC_REUSED");
         // Cancel a new request after actual candidate decode but before
         // publication. Previous displayed candidate/verified state survives.
         ProbeAccess::cancel_test_arm(e);e.seek(target);

@@ -15,6 +15,7 @@ extern "C" {
 #include <libavutil/mem.h>
 }
 #include <d3d11_4.h>
+#include <dxgi1_4.h>
 #include <thread>
 #include <atomic>
 #include <optional>
@@ -41,7 +42,7 @@ struct NavResult {
     bool cache_hit=false;
     std::string error;
     int input=-1;
-    uint64_t decoded=0;
+    uint64_t decoded=0,origin_replayed=0;
     double service_ms=0;
     bool shadow_attempted=false,shadow_matched=false,provisional=false;
     size_t shadow_packets=0;
@@ -58,12 +59,13 @@ struct NavReport {
     unsigned cache_mib=128,queue_depth=2;
     uint64_t cache_hits=0,cache_peak_bytes=0,cache_evictions=0,queue_peak=0,queue_full_waits=0;
     uint64_t play_sets=0,play_accepted=0,play_presented=0,play_dropped=0,play_empty_waits=0;
-    double play_wall=0,play_prefill_ms=0;
+    double play_wall=0,play_prefill_ms=0,play_first_accept_ms=0,play_first_present_ms=0;
     std::vector<size_t> accepted_ordinals;
     std::string mode="unknown",stage="arguments",error;
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
+    uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0;
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
@@ -95,7 +97,9 @@ struct NavReport {
                  <<",\"resume_verified\":"<<resume_verified<<",\"play_sets\":"<<play_sets<<",\"play_accepted\":"<<play_accepted<<",\"play_presented\":"<<play_presented
                  <<",\"play_dropped\":"<<play_dropped<<",\"play_empty_waits\":"<<play_empty_waits
                  <<",\"play_wall_s\":"<<play_wall<<",\"play_present_fps\":"<<(play_wall>0?play_presented/play_wall:0)
-                 <<",\"play_prefill_ms\":"<<play_prefill_ms;
+                 <<",\"play_prefill_ms\":"<<play_prefill_ms
+                 <<",\"play_first_accept_ms\":"<<play_first_accept_ms
+                 <<",\"play_first_present_ms\":"<<play_first_present_ms;
         out<<",\"lifecycle\":"<<lifecycle<<",\"lifecycle_verified\":"<<lifecycle_verified
                  <<",\"lifecycle_cycles\":"<<lifecycle_cycles<<",\"lifecycle_rejections\":"<<lifecycle_rejections
                  <<",\"failed_open_recovered\":"<<failed_open_recovered<<",\"close_inflight_verified\":"<<close_inflight_verified
@@ -116,6 +120,10 @@ struct NavReport {
                  <<",\"cold_shadow_fallbacks\":"<<shadow_fallbacks<<",\"cold_shadow_packets\":"<<shadow_packets
                  <<",\"cold_shadow_ms\":"<<shadow_ms<<",\"cold_shadow_reason\":";
         Diagnostics::string(shadow_reason,out);
+        out<<",\"navigation_codec_opens\":"<<navigation_codec_opens
+           <<",\"navigation_cursor_reads\":"<<navigation_reads
+           <<",\"navigation_cursor_fallbacks\":"<<navigation_fallbacks
+           <<",\"origin_replay_work\":"<<origin_replay_work;
         out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
                  <<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
@@ -212,6 +220,7 @@ struct NativeEngine::Impl {
     bool diag_interactive=false,diag_playback=false;
     bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,phone_compare=false,fast_full_clip=false,idle_index=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
+    bool first_play_accept_pending=false;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     bool shadow_enabled=false,fast_preview=false;
     std::optional<size_t> provisional_position;
@@ -274,7 +283,16 @@ struct NativeEngine::Impl {
     std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
     std::vector<std::optional<size_t>> position;
-    std::vector<bool> from_origin;
+    std::vector<uint8_t> from_origin;
+    // Only the decode worker mutates these cursors. Keep the primary decoder
+    // physically at the contiguous verified frontier while indexed reads use
+    // a second, lazy decoder on the same D3D11 device.
+    std::vector<std::wstring> input_paths;
+    std::vector<std::unique_ptr<FileGuard>> navigation_locks;
+    std::vector<std::unique_ptr<Decoder>> navigation_dec;
+    std::vector<std::optional<size_t>> navigation_position;
+    std::vector<uint8_t> navigation_origin, navigation_disabled;
+    std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0};
     std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
@@ -291,6 +309,7 @@ struct NativeEngine::Impl {
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
+        r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();
         r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
@@ -332,6 +351,7 @@ struct NativeEngine::Impl {
         std::exception_ptr error;
         if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
         renderer.reset();hdr_renderer.reset();cache.reset();mailbox.reset();
+        navigation_dec.clear();navigation_position.clear();navigation_origin.clear();navigation_disabled.clear();navigation_locks.clear();input_paths.clear();
         // Flip-model swap-chain destruction may be deferred by the immediate
         // context. Clear/flush after releasing views/chain, before reopening
         // the same borrowed HWND with a new device.
@@ -380,12 +400,23 @@ struct NativeEngine::Impl {
         pending=false;clock_started=false;generation=0;desired=range_end=play_start=0;
         hold_after_decode.store(false);held_generation.store(0);worker_failed.store(false);
         r.inputs.resize(paths.size());
+        input_paths=paths;navigation_locks.resize(paths.size());navigation_dec.resize(paths.size());
+        navigation_position.resize(paths.size());navigation_origin.assign(paths.size(),0);
+        navigation_disabled.assign(paths.size(),0);
+        navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);
         std::vector<double> rates;
         r.stage="open";
         for(size_t i=0;i<paths.size();++i){
             open_checkpoint(opts.open_cancel);
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
+            if(opts.progressive&&(full_clip||phone_compare)){
+                auto lock=std::make_unique<FileGuard>();
+                // Acquire before initial decoder open, not after the source has
+                // potentially been replaced. An unavailable lock retains the
+                // original single-cursor behavior.
+                if(lock->open(paths[i]))navigation_locks[i]=std::move(lock);
+            }
             r.inputs[i].diag.allow_vfr=full_clip||phone_compare;
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,aligned||phone_compare?0:r.requested_seconds,r.inputs[i].diag,
                 hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
@@ -618,16 +649,17 @@ struct NativeEngine::Impl {
     // Exact target resolution shared by progressive and pre-indexed paths.
     // A successful keyframe seek is not proof of an exact output ordinal:
     // B-frame reorder/edit-list preroll can skip or return unindexed PTS.
-    AVFrame* resolve_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
-                              bool require_origin=false){
+    AVFrame* resolve_existing_on(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
+                              Decoder& decoder,std::optional<size_t>& cursor,uint8_t& origin_cursor,
+                              bool require_origin){
         const auto& in=r.inputs[i];
         const auto pts_at=[&](size_t n){return progressive?progressive->at(n,i).pts:in.index.at(n);};
         const auto find=[&](int64_t pts){return progressive?progressive->find(i,pts):in.index.find(pts);};
         const auto wanted=pts_at(target),first=pts_at(0);
         const auto wanted_luma=hw?0:progressive?progressive->at(target,i).luma:in.luma.at(target);
         const size_t limit=total_sets+18000;
-        const bool forward=position[i]&&*position[i]<target&&target-*position[i]<=30
-            &&(!require_origin||from_origin[i]);
+        const bool forward=cursor&&*cursor<target&&target-*cursor<=30
+            &&(!require_origin||origin_cursor);
         const int begin=(require_origin&&!forward)||(origin_required()&&target==0)?2:forward?0:1;
         const char* reason="NAV_SEEK_WORK_LIMIT";
         // 0: trusted short forward continuation. 1: ordinary keyframe seek.
@@ -635,18 +667,19 @@ struct NativeEngine::Impl {
         for(int attempt=begin;attempt<=2;++attempt){
             if(require_origin&&attempt==1)continue;
             if(!mailbox->current(request.generation))return nullptr;
-            std::optional<size_t> previous=attempt==0?position[i]:std::nullopt;
-            bool origin=attempt==0&&from_origin[i];
-            position[i].reset();from_origin[i]=false;
-            if(attempt!=0&&!dec[i]->seek_to_pts(attempt==1?wanted:dec[i]->earliest_seek_pts(first))){
+            std::optional<size_t> previous=attempt==0?cursor:std::nullopt;
+            bool origin=attempt==0&&origin_cursor;
+            cursor.reset();origin_cursor=false;
+            if(attempt!=0&&!decoder.seek_to_pts(attempt==1?wanted:decoder.earliest_seek_pts(first))){
                 reason="NAV_SEEK_KEYFRAME_FAILED";continue;
             }
             reason="NAV_SEEK_WORK_LIMIT";
             for(size_t work=0;work<limit;++work){
                 if(!mailbox->current(request.generation))return nullptr;
-                auto* frame=dec[i]->next();
+                auto* frame=decoder.next();
                 if(!frame){reason="NAV_EARLY_EOF";break;}
                 const auto pts=checked_pts(frame,in.diag);++result.decoded;++worker_progress;
+                if(attempt==2&&origin_required()&&(&decoder==dec[i].get()))++result.origin_replayed;
                 if(progressive)validate_progressive_frame(frame,i);
                 if(hold_after_decode.load()){
                     held_generation.store(request.generation);
@@ -667,11 +700,85 @@ struct NativeEngine::Impl {
                 if(attempt==2&&!previous&&*ordinal==0)origin=true;
                 previous=ordinal;
                 if(*ordinal!=target)continue;
-                position[i]=target;from_origin[i]=origin;return frame;
+                cursor=target;origin_cursor=origin;return frame;
             }
         }
         if(!mailbox->current(request.generation))return nullptr;
         throw std::runtime_error(reason);
+    }
+    AVFrame* resolve_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
+                              bool require_origin=false){
+        return resolve_existing_on(i,target,request,result,*dec[i],position[i],from_origin[i],require_origin);
+    }
+    bool primary_at_frontier(size_t i,size_t frontier)const{
+        return frontier&&position[i]==std::optional<size_t>{frontier-1}&&from_origin[i];
+    }
+    bool navigation_gpu_budget(size_t i)const{
+        if(!hw)return true;
+        // DXGI budget is process-specific and dynamic. Estimate a conservative
+        // full P010 decoder pool plus headroom before allocating an extra
+        // codec; do not infer a successful allocation from nominal VRAM.
+        ComPtr<IDXGIDevice> device;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIAdapter3> budget_adapter;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if(FAILED(dec.front()->gpu()->device->QueryInterface(IID_PPV_ARGS(&device)))||
+           FAILED(device->GetAdapter(&adapter))||FAILED(adapter.As(&budget_adapter))||
+           FAILED(budget_adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))
+            return dec.size()==1;
+        const auto& d=r.inputs[i].diag;
+        const auto estimate=uint64_t(d.width)*d.height*3*32+128ull*1024*1024;
+        return info.Budget>info.CurrentUsage&&info.Budget-info.CurrentUsage>=estimate;
+    }
+    Decoder& navigation_decoder(size_t i){
+        require(!navigation_disabled[i]&&navigation_locks[i],"NAV_CURSOR_SOURCE_UNAVAILABLE");
+        if(!navigation_dec[i]){
+            // The lock protects the originally opened file. Check the path
+            // identity around secondary open (including reparse-point races);
+            // an existing demuxer's file handle is stable, so no per-frame
+            // file reopen on the playback hot path.
+            require(navigation_locks[i]->same(input_paths[i]),"NAV_CURSOR_SOURCE_UNAVAILABLE");
+            require(navigation_gpu_budget(i),"NAV_CURSOR_GPU_BUDGET");
+            Diagnostics diag;diag.allow_vfr=true;
+            auto next=std::make_unique<Decoder>(utf8(input_paths[i].c_str()),hw,render,0,diag,
+                hw?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,true);
+            require(navigation_locks[i]->same(input_paths[i])&&
+                diag.width==r.inputs[i].diag.width&&diag.height==r.inputs[i].diag.height&&
+                av_cmp_q(next->stream()->time_base,dec[i]->stream()->time_base)==0,
+                "NAV_CURSOR_SOURCE_MISMATCH");
+            navigation_dec[i]=std::move(next);++navigation_codec_opens;
+        }
+        return *navigation_dec[i];
+    }
+    void reset_navigation(size_t i,bool disable=false){
+        navigation_position[i].reset();navigation_origin[i]=0;navigation_dec[i].reset();
+        if(disable)navigation_disabled[i]=1;
+    }
+    AVFrame* resolve_verified(size_t i,size_t target,size_t frontier,const probe::NavRequest& request,NavResult& result){
+        const bool preserve=origin_required()&&frontier<total_sets&&primary_at_frontier(i,frontier);
+        if(preserve&&target+1==frontier&&!hold_after_decode.load()){
+            if(!mailbox->current(request.generation))return nullptr;
+            auto* frame=dec[i]->current_frame();
+            require(checked_pts(frame,r.inputs[i].diag)==progressive->at(target,i).pts,"NAV_FRONTIER_IDENTITY");
+            validate_progressive_frame(frame,i);
+            if(!hw)require(luma_hash(frame)==progressive->at(target,i).luma,"NAV_SW_LUMA_MISMATCH");
+            return frame;
+        }
+        if(preserve&&!navigation_disabled[i]&&navigation_locks[i]){
+            try{
+                auto& decoder=navigation_decoder(i);
+                auto* frame=resolve_existing_on(i,target,request,result,decoder,navigation_position[i],navigation_origin[i],false);
+                if(frame)++navigation_reads;
+                return frame;
+            }catch(const std::exception&){
+                reset_navigation(i,true);++navigation_fallbacks;
+                if(!mailbox->current(request.generation))return nullptr;
+                // Exact original path including origin-aware prefill. A second
+                // NVDEC/D3D11VA context is optional on resource-limited devices.
+            }
+        }
+        const bool origin_play=request.paced&&origin_required()&&frontier<total_sets;
+        return resolve_existing(i,target,request,result,origin_play);
     }
     void retain(FrameSet& set,AVFrame* frame,bool& cacheable){
         FrameRef ref(av_frame_clone(frame));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
@@ -706,10 +813,18 @@ struct NativeEngine::Impl {
             };
             checkpoint();
             Diagnostics diag;diag.allow_vfr=true;
-            Decoder candidate(utf8(shadow_path.c_str()),hw,render,0,diag,hw?dec[0]->device_ref():nullptr,0,true);
+            std::unique_ptr<Decoder> transient;
+            Decoder* candidate=nullptr;
+            if(fast_preview&&!navigation_disabled[0]&&navigation_locks[0]){
+                navigation_position[0].reset();navigation_origin[0]=0;
+                candidate=&navigation_decoder(0);
+            }else{
+                transient=std::make_unique<Decoder>(utf8(shadow_path.c_str()),hw,render,0,diag,hw?dec[0]->device_ref():nullptr,0,true);
+                candidate=transient.get();
+            }
             checkpoint();
-            require(candidate.seek_to_pts(guard->anchor_dts()),"COLD_KEY_SEEK_FAILED");
-            while(auto* f=candidate.next(&checkpoint,&observe)){
+            require(candidate->seek_to_pts(guard->anchor_dts()),"COLD_KEY_SEEK_FAILED");
+            while(auto* f=candidate->next(&checkpoint,&observe)){
                 checkpoint();
                 const auto pts=checked_pts(f,r.inputs[0].diag);
                 validate_progressive_frame(f,0);
@@ -746,6 +861,7 @@ struct NativeEngine::Impl {
             }
             require(bool(proof)||result.provisional,"COLD_TARGET_NOT_DECODED");
         }catch(const std::exception& e){
+            if(fast_preview&&!navigation_dec.empty())reset_navigation(0);
             proof.reset();result.set.reset();result.provisional=false;
             const std::string reason=e.what();
             result.shadow_reason=reason.rfind("COLD_",0)==0?reason:"COLD_NATIVE_FAILURE";
@@ -771,7 +887,10 @@ struct NativeEngine::Impl {
         // A partially indexed full clip must re-establish its origin cursor
         // during prefill, not replay the entire verified prefix mid-play at
         // the frontier. Cache hits do not reposition a decoder.
-        const bool origin_play=request.paced&&origin_required()&&progressive->size()<total_sets;
+        const auto frontier=progressive->size();
+        bool intact=origin_required()&&frontier<total_sets;
+        for(size_t i=0;i<dec.size();++i)intact=intact&&primary_at_frontier(i,frontier);
+        const bool origin_play=request.paced&&origin_required()&&frontier<total_sets&&!intact;
         if(!index_only&&!origin_play&&!hold_after_decode.load())result.set=cache->get(target);
         result.cache_hit=bool(result.set);
         if(result.cache_hit){
@@ -784,7 +903,7 @@ struct NativeEngine::Impl {
             for(size_t i=0;i<dec.size();++i){
                 result.input=static_cast<int>(i);
                 if(!mailbox->current(request.generation))return false;
-                auto* frame=resolve_existing(i,target,request,result,origin_play);
+                auto* frame=resolve_verified(i,target,frontier,request,result);
                 if(!frame)return false;
                 retain(*set,frame,cacheable);
             }
@@ -816,12 +935,12 @@ struct NativeEngine::Impl {
 
                 }
                 const bool final=origin_required()&&n+1==total_sets;
-                // The idle request owns exactly one contiguous row. In the opt-in
-                // single-source full-clip lane, a complete non-final row remains
+                // The idle request owns exactly one contiguous row. In the
+                // origin-verified lanes, a complete non-final row remains
                 // authoritative even if a foreground command preempts publication.
                 // Preserve its physical decoder cursor; never publish a frame,
                 // advance a logical position, or waive actual EOF verification.
-                const bool preserve_idle=index_only&&fast_preview&&fast_full_clip&&!final;
+                const bool preserve_idle=index_only&&origin_required()&&!final;
                 if(preserve_idle&&hold_idle_after_decode.load()){
                     held_idle_generation.store(request.generation);
                     while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
@@ -837,6 +956,7 @@ struct NativeEngine::Impl {
                     shadow_map.reset();
                 }
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=origin_required();}
+                else for(size_t i=0;i<dec.size();++i)reset_navigation(i);
             }
         }
         if(shadow&&set){
@@ -944,6 +1064,7 @@ struct NativeEngine::Impl {
         finish_clock();
         desired=first;range_end=last;generation=mailbox->start(first,last,paced);
         issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;observed_worker_progress=worker_progress.load();pending=true;clock_started=false;play_start=first;++r.requests;
+        if(paced){first_play_accept_pending=true;r.play_first_accept_ms=r.play_first_present_ms=0;}
         r.stage=paced?"playback":"navigation";
     }
     bool accept(bool paced,bool drop){
@@ -954,7 +1075,7 @@ struct NativeEngine::Impl {
             r.active_input=result->input;
             if(!result->error.empty())throw std::runtime_error(result->error);
             require(result->set&&result->set->frames.size()==r.inputs.size(),"NAV_INCOMPLETE_SET");
-            r.decode_work+=result->decoded;
+            r.decode_work+=result->decoded;r.origin_replay_work+=result->origin_replayed;
             if(fast_preview&&result->shadow_attempted){
                 ++r.cold_preview_attempts;r.cold_preview_packets+=result->shadow_packets;
                 r.cold_preview_ms+=result->shadow_ms;
@@ -1001,7 +1122,14 @@ struct NativeEngine::Impl {
                     ++r.accepted_present;
                     if(fast_preview)verified_render_ready.store(true);
                 }
-                if(paced){++r.play_accepted;if(render)++r.play_presented;}
+                if(paced){
+                    ++r.play_accepted;if(render)++r.play_presented;
+                    if(first_play_accept_pending){
+                        r.play_first_accept_ms=seconds(issued)*1000;
+                        if(render)r.play_first_present_ms=r.play_first_accept_ms;
+                        first_play_accept_pending=false;
+                    }
+                }
                 if(!hw)r.sw_luma_checks+=r.inputs.size();
                 if(result->cache_hit)++r.cache_hits;
                 cache->put(desired,result->set->bytes,result->set);
@@ -1171,7 +1299,7 @@ bool ProbeAccess::idle_preempt_held(const NativeEngine& e){
 void ProbeAccess::play_range(NativeEngine& e,size_t first,size_t last){auto& i=*e.impl_;i.check_owner();i.start_range(first,last,true);}
 void ProbeAccess::reset_play_metrics(NativeEngine& e){
     auto& i=*e.impl_;i.check_owner();
-    i.r.play_sets=i.r.play_accepted=i.r.play_presented=i.r.play_dropped=i.r.play_empty_waits=0;i.r.play_wall=i.r.play_prefill_ms=0;
+    i.r.play_sets=i.r.play_accepted=i.r.play_presented=i.r.play_dropped=i.r.play_empty_waits=0;i.r.play_wall=i.r.play_prefill_ms=i.r.play_first_accept_ms=i.r.play_first_present_ms=0;
 }
 void ProbeAccess::mark_resume(NativeEngine& e,bool verified){e.impl_->check_owner();e.impl_->r.resume_verified=verified;}
 void ProbeAccess::evaluate_playback(NativeEngine& e){

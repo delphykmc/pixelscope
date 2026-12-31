@@ -285,6 +285,7 @@ public:
         if(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD)<0)return false;
         avcodec_flush_buffers(codec_.get());flushing_=false;return true;
     }
+    AVFrame* current_frame() const noexcept { return frame_.get(); }
     AVFrame* next(const std::function<void()>* checkpoint=nullptr,
                   const std::function<void(const AVPacket&)>* observe_packet=nullptr) {
         av_frame_unref(frame_.get());
