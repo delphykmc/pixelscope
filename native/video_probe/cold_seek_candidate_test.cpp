@@ -19,6 +19,14 @@ int main(){
         rejected([&]{good.frame(0);},"COLD_STALE_FRAME_BEFORE_PACKET");
         packet(good,0);packet(good,1);packet(good,2);
         require(!good.frame(0)&&!good.frame(1)&&good.frame(2)&&good.packets()==3);
+        check(good.can_advance(3)&&!good.can_advance(1),"COLD_TEST_CONTINUATION");
+        rejected([&]{good.advance(1);},"COLD_CONTINUATION_SCOPE");
+        good.advance(3,1);packet(good,3);
+        require(good.frame(3)&&good.packets()==4&&!good.can_advance(4));
+        CandidateGuard buffered(m,1);
+        packet(buffered,0);packet(buffered,1);packet(buffered,2);
+        require(!buffered.frame(0)&&buffered.frame(1));
+        buffered.advance(2,1);require(buffered.frame(2)&&buffered.packets()==3);
         CandidateGuard pending(m,2);packet(pending,0);
         rejected([&]{pending.frame(1);},"COLD_FRAME_PACKET_UNSUBMITTED");
         CandidateGuard gap(m,2);packet(gap,0);packet(gap,1);packet(gap,2);gap.frame(0);

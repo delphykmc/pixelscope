@@ -6,7 +6,9 @@ namespace probe::mp4 {
 // authoritative presentation index. No shared mutable index state.
 class CandidateGuard {
     const Map& map_;
-    const size_t target_, anchor_, limit_;
+    size_t target_;
+    const size_t anchor_;
+    size_t limit_;
     size_t packets_=0;
     std::optional<size_t> next_packet_, first_packet_, previous_;
 public:
@@ -16,6 +18,17 @@ public:
         check(cap>0&&map.presentation.at(target).sample-anchor_<limit_,"COLD_GOP_BUDGET");
     }
     size_t packets()const{return packets_;}
+    bool can_advance(size_t target)const{
+        return previous_&&*previous_==target_&&target==target_+1&&target<map_.presentation.size();
+    }
+    // Keep the packet cursor and proof of consecutive presentation output.
+    // Only an adjacent successor may extend the same exact decoder run;
+    // each step has a fresh bounded packet allowance, never an unbounded scan.
+    void advance(size_t target,size_t cap=256){
+        check(can_advance(target)&&cap>0&&cap<=256,"COLD_CONTINUATION_SCOPE");
+        target_=target;
+        limit_=std::min(map_.samples.size(),packets_+cap);
+    }
     int64_t anchor_dts()const{return map_.samples.at(anchor_).dts;}
     void packet(int64_t pts,int64_t dts,int64_t pos,int size,bool key,bool discard,bool corrupt){
         check(!corrupt,"COLD_CORRUPT_PACKET");
