@@ -178,18 +178,26 @@ static void recovery(int argc,wchar_t** argv){
     // sparse local proof. Cover a skipped output, early EOF, and extra tail.
     opts.idle_index=true;
     for(unsigned mode=0;mode<3;++mode){
-        e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
-        seek(e,mode==2?e.snapshot().expected_sets-2:back);
-        const auto committed=e.snapshot().indexed_sets;
-        if(mode==0)ProbeAccess::skip_append_for_test(e,true);
-        else ProbeAccess::append_eof_for_test(e,mode);
-        ProbeAccess::limit_idle_for_test(e,0);
+        e.open(opts);
+        // Arm before the foreground seek; the injection applies ONLY to idle
+        // indexing. Do not release a test limit after the worker has parked
+        // with a captured empty idle_target: that cannot schedule a new row.
+        if(mode==0)ProbeAccess::skip_append_for_test(e,true,true);
+        else ProbeAccess::append_eof_for_test(e,mode,true);
+        const auto target=mode==2?e.snapshot().expected_sets-2:back;
+        seek(e,target);
+        const auto committed=target+1;
+        check(e.snapshot().indexed_sets==committed,"RECOVERY_IDLE_ORACLE_PREFIX");
         rejected=false;
         try{wait(e,[](const EngineSnapshot&){return false;});}
         catch(const std::runtime_error& err){
             rejected=std::string(err.what()).find(mode==0?"NAV_INDEX_SAMPLE_PTS_MISMATCH":
                 "FULL_CLIP_FRAME_COUNT_MISMATCH")!=std::string::npos;
+            if(!rejected)std::cerr<<"idle injection mode="<<mode<<" error="<<err.what()<<'\n';
         }
+        if(!rejected||e.snapshot().indexed_sets!=committed||e.snapshot().state!=EngineState::faulted)
+            std::cerr<<"idle injection mode="<<mode<<" expected prefix="<<committed
+                     <<" observed prefix="<<e.snapshot().indexed_sets<<" state="<<static_cast<int>(e.snapshot().state)<<'\n';
         check(rejected&&e.snapshot().indexed_sets==committed&&e.snapshot().state==EngineState::faulted,
               "RECOVERY_IDLE_ORACLE_FAULT_MUST_SURFACE");
         e.close();

@@ -315,17 +315,18 @@ struct NativeEngine::Impl {
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
     std::atomic<bool> force_origin_reopen{false},deny_navigation_for_test{false},skip_indexed_for_test{false},skip_append_for_test{false};
     std::atomic<unsigned> append_eof_for_test{0};
+    std::atomic<bool> append_fault_idle_only{false};
     bool force_reopen()const{return force_origin_reopen.load();}
     bool deny_navigation()const{return deny_navigation_for_test.load();}
     bool skip_indexed()const{return skip_indexed_for_test.load();}
-    bool skip_append()const{return skip_append_for_test.load();}
-    unsigned append_eof()const{return append_eof_for_test.load();}
+    bool skip_append(bool index_only)const{return (!append_fault_idle_only.load()||index_only)&&skip_append_for_test.load();}
+    unsigned append_eof(bool index_only)const{return (!append_fault_idle_only.load()||index_only)?append_eof_for_test.load():0;}
 #else
     static constexpr bool force_reopen(){return false;}
     static constexpr bool deny_navigation(){return false;}
     static constexpr bool skip_indexed(){return false;}
-    static constexpr bool skip_append(){return false;}
-    static constexpr unsigned append_eof(){return 0;}
+    static constexpr bool skip_append(bool){return false;}
+    static constexpr unsigned append_eof(bool){return 0;}
 #endif
     std::atomic<bool> append_pts_fault{false};
     mutable std::mutex append_fault_mutex;
@@ -457,7 +458,7 @@ struct NativeEngine::Impl {
         navigation_disabled.assign(paths.size(),0);
         navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);origin_reopens.store(0);origin_seals.store(0);indexed_gap_reads.store(0);
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
-        force_origin_reopen.store(false);deny_navigation_for_test.store(false);skip_indexed_for_test.store(false);skip_append_for_test.store(false);append_eof_for_test.store(0);
+        force_origin_reopen.store(false);deny_navigation_for_test.store(false);skip_indexed_for_test.store(false);skip_append_for_test.store(false);append_eof_for_test.store(0);append_fault_idle_only.store(false);
 #endif
         append_pts_fault.store(false);append_fault_reason.clear();
         std::vector<double> rates;
@@ -1282,8 +1283,8 @@ struct NativeEngine::Impl {
                     const bool origin=from_origin[i];
                     position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
-                    if(skip_append()&&i==0&&frame)frame=dec[i]->next();
-                    if(append_eof()==1&&i==0)frame=nullptr;
+                    if(skip_append(index_only)&&i==0&&frame)frame=dec[i]->next();
+                    if(append_eof(index_only)==1&&i==0)frame=nullptr;
                     if(origin_required())require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
                     check_append_pts(i,n,pts);
@@ -1299,7 +1300,7 @@ struct NativeEngine::Impl {
                     if(verify_end(n,i)){
                         if(!mailbox->current(request.generation)&&!complete_row)return false;
                         const bool extra=dec[i]->next()!=nullptr;
-                        require(!extra&&!(append_eof()==2&&i==0),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                        require(!extra&&!(append_eof(index_only)==2&&i==0),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     }
 
                 }
@@ -1732,11 +1733,11 @@ void ProbeAccess::cancel_test_finish(NativeEngine& e){
     e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
 }
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
-void ProbeAccess::append_eof_for_test(NativeEngine& e,unsigned mode){
-    auto& i=*e.impl_;i.check_owner();require(mode<=2,"TEST_EOF_MODE");i.append_eof_for_test.store(mode);
+void ProbeAccess::append_eof_for_test(NativeEngine& e,unsigned mode,bool idle_only){
+    auto& i=*e.impl_;i.check_owner();require(mode<=2,"TEST_EOF_MODE");i.append_fault_idle_only.store(idle_only);i.append_eof_for_test.store(mode);
 }
-void ProbeAccess::skip_append_for_test(NativeEngine& e,bool enabled){
-    auto& i=*e.impl_;i.check_owner();i.skip_append_for_test.store(enabled);
+void ProbeAccess::skip_append_for_test(NativeEngine& e,bool enabled,bool idle_only){
+    auto& i=*e.impl_;i.check_owner();i.append_fault_idle_only.store(idle_only);i.skip_append_for_test.store(enabled);
 }
 void ProbeAccess::deny_navigation_for_test(NativeEngine& e,bool enabled){
     auto& i=*e.impl_;i.check_owner();i.deny_navigation_for_test.store(enabled);
