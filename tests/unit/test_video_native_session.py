@@ -466,6 +466,19 @@ class SessionTests(unittest.TestCase):
             "NAV_SEEK_OVERSHOT_OR_UNINDEXED src=3 target=362 expected_pts=153600 actual_pts=154112",
         )
 
+    def test_strict_origin_gap_is_distinct_from_indexed_read_error(self):
+        self.open()
+        self.lib.status.state = State.FAULTED
+        self.lib.status.error = (
+            b"NAV_INDEX_ORIGIN_DISCONTINUITY src=1 target=362 "
+            b"expected_pts=1085621 actual_pts=1085621"
+        )
+        self.assertEqual(
+            self.session.snapshot().error,
+            "NAV_INDEX_ORIGIN_DISCONTINUITY src=1 target=362 "
+            "expected_pts=1085621 actual_pts=1085621",
+        )
+
     def test_seek_recovery_completion_preserves_known_decoder_cause(self):
         self.open()
         req = self.session.submit(Command.SEEK, 6)

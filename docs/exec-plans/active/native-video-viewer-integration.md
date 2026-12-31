@@ -1724,3 +1724,13 @@ origin on low-memory GPUs. No claim of Fast Seek qualification or
 elimination of initial verification latency. New mixed-source regression
 forces secondary GPU budget denial, exact target after missing known
 predecessor, and strict single-source gap refusal without new index rows.
+
+Indexed-read/origin-seal owner pin: native
+`207ec33e24387c13da82f327d1b95cb51371d519`, immutable artifact
+`d2930e0784c701ea6541779b78e022ebc0b5577e`, DLL SHA256
+`64d0dfacef3e9b1f1173a92a0d1997b3b9ec2a4648e9d6aa331bec47d7383d67`.
+Windows native CI push 52929963865 passed and published. Mixed four-source
+no-spare recovery observed `origin_seals=1`, `indexed_gap_reads=4`,
+no rejected reasons and completed EOF; strict gap test refused append.
+Local Python video tests 61 passed including distinct strict origin
+error parsing. Actual D3D11VA owner reproduction remains required.
