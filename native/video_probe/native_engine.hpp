@@ -15,6 +15,7 @@ struct EngineOptions {
     int index_seconds=10; // zero: bounded full clip, single progressive source only
     unsigned cache_mib=128;
     bool preview=false;
+    bool phone_compare=false; // ordinal comparison with shortest playable source
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
     bool idle_index=false; // opt-in paused-only contiguous decoder warmup

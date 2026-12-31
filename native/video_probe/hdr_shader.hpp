@@ -52,8 +52,15 @@ float4 PS(Vertex v) : SV_Target {
     if(rotation==1)source_uv=float2(1-v.uv.y,v.uv.x);
     else if(rotation==2)source_uv=1-v.uv;
     else if(rotation==3)source_uv=float2(v.uv.y,1-v.uv.x);
-    float y_code=YPlane.Sample(LinearClamp,clamp(source_uv*luma_scale+luma_offset,luma_min,luma_max))*65535.0/64.0;
-    float2 uv_code=UVPlane.Sample(LinearClamp,clamp(source_uv*chroma_scale+chroma_offset,chroma_min,chroma_max))*65535.0/64.0;
+    float code_scale=reserved>0 ? reserved : 65535.0/64.0;
+    float y_code=YPlane.Sample(LinearClamp,clamp(source_uv*luma_scale+luma_offset,luma_min,luma_max))*code_scale;
+    float2 uv_code=UVPlane.Sample(LinearClamp,clamp(source_uv*chroma_scale+chroma_offset,chroma_min,chroma_max))*code_scale;
+    if(transfer==2) {
+        float scale=reserved>0 ? 1 : 4;
+        float y=full_range ? y_code/(255*scale+(scale-1)) : (y_code-16*scale)/(219*scale);
+        float2 uv=(uv_code-128*scale)/(full_range ? 255*scale+(scale-1) : 224*scale);
+        return float4(saturate(float3(y+1.5748*uv.y,y-.187324*uv.x-.468124*uv.y,y+1.8556*uv.x)),1);
+    }
     float y=full_range ? y_code/1023 : (y_code-64)/876;
     float2 uv=(uv_code-512)/(full_range ? 1023 : 896);
     float3 nits=display_nits(float3(y+1.4746*uv.y,y-.1645531268*uv.x-.5713531268*uv.y,y+1.8814*uv.x));

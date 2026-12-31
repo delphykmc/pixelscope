@@ -5,6 +5,7 @@
 #include "native_engine_probe_access.hpp"
 #include "nstream_renderer.hpp"
 #include "hdr_renderer.hpp"
+#include "phone_comparison.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
 #include "alignment.hpp"
@@ -139,14 +140,15 @@ static int64_t checked_pts(AVFrame* f,const Diagnostics& d){
     require(f->best_effort_timestamp!=AV_NOPTS_VALUE,"NAV_MISSING_PTS");
     return f->best_effort_timestamp;
 }
-// SW fixture proof of visible 8-bit luma identity only; no GPU readback.
+// SW fixture proof of visible 8/10-bit luma identity only; no GPU readback.
 static uint64_t luma_hash(AVFrame* f){
-    require(f->format==AV_PIX_FMT_YUV420P&&f->data[0]&&
-            std::abs(static_cast<int64_t>(f->linesize[0]))>=f->width,"NAV_SW_LUMA_UNSUPPORTED");
+    const int bytes=f->format==AV_PIX_FMT_YUV420P10LE?2:1;
+    require((f->format==AV_PIX_FMT_YUV420P||f->format==AV_PIX_FMT_YUV420P10LE)&&f->data[0]&&
+            std::abs(static_cast<int64_t>(f->linesize[0]))>=f->width*bytes,"NAV_SW_LUMA_UNSUPPORTED");
     uint64_t h=14695981039346656037ull;
     for(int y=0;y<f->height;++y){
         const auto* row=f->data[0]+static_cast<ptrdiff_t>(y)*f->linesize[0];
-        for(int x=0;x<f->width;++x){h^=row[x];h*=1099511628211ull;}
+        for(int x=0;x<f->width*bytes;++x){h^=row[x];h*=1099511628211ull;}
     }
     return h;
 }
@@ -208,7 +210,7 @@ struct NativeEngine::Impl {
     EngineStateMachine state;
     NavReport r;
     bool diag_interactive=false,diag_playback=false;
-    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,fast_full_clip=false,idle_index=false;
+    bool hw=false,render=false,pending=false,clock_started=false,full_clip=false,phone_compare=false,fast_full_clip=false,idle_index=false;
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
     bool shadow_enabled=false,fast_preview=false;
@@ -262,6 +264,12 @@ struct NativeEngine::Impl {
     std::unique_ptr<probe::hdr::Renderer> hdr_renderer;
     std::optional<probe::hdr::InputColor> hdr_color;
     std::optional<probe::hdr::FrameInfo> first_hdr;
+    std::vector<probe::hdr::Source> phone_sources;
+    std::vector<bool> phone_eof;
+    bool origin_required()const{return fast_full_clip||phone_compare;}
+    bool verify_end(size_t ordinal,size_t stream)const{
+        return ordinal+1==total_sets&&(fast_full_clip||(phone_compare&&phone_eof.at(stream)));
+    }
     bool renderer_attached()const{return bool(renderer)||bool(hdr_renderer);}
     std::unique_ptr<probe::SessionQueue<NavResult>> mailbox;
     std::unique_ptr<probe::FrameCache<FrameSet>> cache;
@@ -332,7 +340,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;fast_preview=false;source_lock.reset();provisional_position.reset();preview_seed_texture.reset();hdr_color.reset();first_hdr.reset();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;fast_preview=false;source_lock.reset();provisional_position.reset();preview_seed_texture.reset();hdr_color.reset();first_hdr.reset();phone_sources.clear();phone_eof.clear();total_sets=0;
         aligned_count=0;aligned_start={};aligned_seed_seconds={};
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
@@ -345,7 +353,10 @@ struct NativeEngine::Impl {
         hw=opts.mode!=DecodeMode::software;render=opts.mode==DecodeMode::render;
         r.mode=render?"render":hw?"hw":"sw";r.stage="open";
         require(!paths.empty()&&paths.size()<=4,"NAV_STREAM_COUNT");
-        full_clip=opts.index_seconds==0;
+        phone_compare=opts.phone_compare;
+        full_clip=opts.index_seconds==0&&!phone_compare;
+        require(!phone_compare||(opts.progressive&&paths.size()>=2&&!opts.cold_seek_fast_preview&&
+            !opts.cold_seek_shadow&&opts.frame_offsets.empty()),"PHONE_COMPARISON_SCOPE");
         idle_index=opts.idle_index&&opts.progressive;
         fast_preview=opts.cold_seek_fast_preview;
         provisional_position.reset();preview_seed_texture.reset();verified_render_ready.store(false);preview_render_disabled.store(false);
@@ -375,19 +386,49 @@ struct NativeEngine::Impl {
             open_checkpoint(opts.open_cancel);
             r.active_input=static_cast<int>(i);
             auto attr=GetFileAttributesW(paths[i].c_str());require(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY),"NAV_INPUT_NOT_FILE");
-            r.inputs[i].diag.allow_vfr=full_clip;
-            dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,aligned?0:r.requested_seconds,r.inputs[i].diag,
+            r.inputs[i].diag.allow_vfr=full_clip||phone_compare;
+            dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,aligned||phone_compare?0:r.requested_seconds,r.inputs[i].diag,
                 hw&&i?dec.front()->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,
-                opts.progressive&&paths.size()==1));
+                opts.progressive&&(paths.size()==1||phone_compare)));
             rates.push_back(r.inputs[i].diag.fps);
         }
         r.active_input=-1;r.stage="index";
         const auto& first=r.inputs.front().diag;
-        if(first.hdr_preview)hdr_color=probe::hdr::stream_color(*dec.front()->stream()->codecpar);
-        for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
-        probe::NStreamTimeline timeline(rates,full_clip);
+        if(first.hdr_preview&&!phone_compare)hdr_color=probe::hdr::stream_color(*dec.front()->stream()->codecpar);
+        if(!phone_compare)for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
+        probe::NStreamTimeline timeline(rates,full_clip||phone_compare,phone_compare);
         size_t expected=0;
-        if(full_clip){
+        if(phone_compare){
+            std::vector<size_t> counts;
+            for(size_t i=0;i<dec.size();++i){
+                r.active_input=static_cast<int>(i);
+                const auto& d=r.inputs[i].diag;
+                require(std::isfinite(d.duration_s)&&d.duration_s>0&&d.duration_s<=600,"PHONE_COMPARISON_DURATION_LIMIT_OR_UNKNOWN");
+                auto count=dec[i]->predicted_playable_count();
+                if(!count){
+                    size_t decoded=0;
+                    probe::Timeline timing(d.fps,true);
+                    const std::function<void()> checkpoint=[&]{open_checkpoint(opts.open_cancel);};
+                    while(auto* frame=dec[i]->next(&checkpoint)){
+                        const auto pts=checked_pts(frame,d);
+                        require(++decoded<=18000&&timing.accept(pts*av_q2d(dec[i]->stream()->time_base))<=600,
+                            "PHONE_COMPARISON_DECODE_LIMIT");
+                    }
+                    require(decoded>0,"PHONE_COMPARISON_EMPTY");
+                    count=decoded;
+                    // Preserve the common device; reopen rather than treating a seek
+                    // after EOF as proof of the decoder's first presented frame.
+                    Diagnostics fresh;fresh.allow_vfr=true;
+                    auto replacement=std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,0,fresh,
+                        hw?dec[i]->device_ref():nullptr,hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0,true);
+                    dec[i]=std::move(replacement);
+                    r.inputs[i].diag=std::move(fresh);
+                }
+                counts.push_back(*count);
+            }
+            const auto plan=probe::phone_comparison_plan(counts,first.fps,opts.index_seconds);
+            expected=plan.sets;phone_eof=plan.eof_at_end;r.active_input=-1;
+        }else if(full_clip){
             // MP4 sample-table count is only the bounded upper limit. Full clip
             // predicts using an edit-aware index only when complete; EOF verifies it.
             const auto count=dec.front()->stream()->nb_frames;
@@ -439,7 +480,7 @@ struct NativeEngine::Impl {
         }
         if(opts.progressive)progressive=std::make_unique<probe::ProgressiveIndex>(rates,expected,
             full_clip?first.duration_s:aligned?static_cast<double>(expected)/first.fps:opts.index_seconds,
-            full_clip,prediction.value_or(0),aligned);
+            full_clip,prediction.value_or(0),aligned,phone_compare);
         const auto begin=Clock::now();
         std::vector<double> normalized(paths.size());
         const auto initial=progressive?size_t{1}:expected;
@@ -456,7 +497,7 @@ struct NativeEngine::Impl {
                         open_checkpoint(opts.open_cancel);
                         auto* before=dec[i]->next();
                         const auto pts=checked_pts(before,in.diag);
-                        validate_progressive_frame(before);
+                        validate_progressive_frame(before,i);
                         skipped->accept(pts*av_q2d(dec[i]->stream()->time_base));
                     }
                 }
@@ -470,7 +511,7 @@ struct NativeEngine::Impl {
                     }
                     require(r.indexed<expected,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 }
-                if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                if(origin_required())require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 const auto pts=checked_pts(frame,in.diag);
                 if(fast_preview&&render&&r.indexed==0&&i==0){
                     auto* tex=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
@@ -493,7 +534,16 @@ struct NativeEngine::Impl {
                             in.diag.rotation=*q==3?-90.0:90.0*(*q);
                         }
                     }
-                    if(r.indexed==0&&hdr_color){
+                    if(r.indexed==0&&phone_compare&&render){
+                        auto color=probe::hdr::stream_color(*dec[i]->stream()->codecpar,!in.diag.hdr_preview);
+                        color.rotation=in.diag.rotation_quarters;
+                        if(color.range==AVCOL_RANGE_UNSPECIFIED)
+                            color.range=frame->color_range==AVCOL_RANGE_UNSPECIFIED?AVCOL_RANGE_MPEG:frame->color_range;
+                        if(color.chroma==AVCHROMA_LOC_UNSPECIFIED)
+                            color.chroma=frame->chroma_location==AVCHROMA_LOC_UNSPECIFIED?AVCHROMA_LOC_LEFT:frame->chroma_location;
+                        auto info=probe::hdr::inspect_frame(*frame,color,dec.front()->gpu()->device);
+                        phone_sources.push_back({static_cast<UINT>(frame->width),static_cast<UINT>(frame->height),color,info});
+                    }else if(r.indexed==0&&hdr_color){
                         hdr_color->rotation=in.diag.rotation_quarters;
                         // Resolve absent stream metadata once from the first frame;
                         // reject later explicit conflicts instead of changing preview.
@@ -502,16 +552,16 @@ struct NativeEngine::Impl {
                         if(hdr_color->chroma==AVCHROMA_LOC_UNSPECIFIED)
                             hdr_color->chroma=frame->chroma_location==AVCHROMA_LOC_UNSPECIFIED?AVCHROMA_LOC_LEFT:frame->chroma_location;
                         first_hdr=probe::hdr::inspect_frame(*frame,*hdr_color,dec.front()->gpu()->device);
-                    }else validate_progressive_frame(frame);
+                    }else validate_progressive_frame(frame,i);
                     row[i]={pts,normalized[i],hw?0:in.luma.back(),frame_duration(frame,i)};
                 }
             }
             if(full_clip&&r.playable_sets)break;
             timeline.accept(normalized);
-            const bool final=fast_full_clip&&total_sets==1;
-            if(final){
+            const bool final=origin_required()&&total_sets==1;
+            if(final)for(size_t i=0;i<dec.size();++i)if(verify_end(0,i)){
                 open_checkpoint(opts.open_cancel);
-                require(!dec.front()->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                 open_checkpoint(opts.open_cancel);
             }
             if(progressive)progressive->append(r.indexed,row,final);
@@ -537,7 +587,7 @@ struct NativeEngine::Impl {
         mailbox=std::make_unique<probe::SessionQueue<NavResult>>(r.queue_depth);
         cache=std::make_unique<probe::FrameCache<FrameSet>>(2,uint64_t(r.cache_mib)*1024*1024);
         position.resize(paths.size());from_origin.resize(paths.size(),false);
-        if(progressive&&(!full_clip||(fast_full_clip&&total_sets>1))){
+        if(progressive&&(!origin_required()||total_sets>1)&&(!full_clip||fast_full_clip)){
             for(size_t i=0;i<paths.size();++i){position[i]=0;from_origin[i]=true;}
         }
         worker_progress.store(0);observed_worker_progress=0;
@@ -548,13 +598,21 @@ struct NativeEngine::Impl {
         const double duration=frame->duration*av_q2d(dec[stream]->stream()->time_base);
         return std::isfinite(duration)&&duration>0?duration:0;
     }
-    void validate_progressive_frame(AVFrame* f)const{
+    void validate_progressive_frame(AVFrame* f,size_t i)const{
         if(!render)return;
+        if(phone_compare){
+            const auto& source=phone_sources.at(i);
+            const auto info=probe::hdr::inspect_frame(*f,source.input,dec.front()->gpu()->device);
+            require(info.format==source.first.format&&info.texture_width==source.first.texture_width&&
+                info.texture_height==source.first.texture_height&&f->width==static_cast<int>(source.width)&&
+                f->height==static_cast<int>(source.height),"PHONE_TEXTURE_CHANGED");
+            return;
+        }
         if(hdr_color){probe::hdr::inspect_frame(*f,*hdr_color,dec.front()->gpu()->device);return;}
         require(f->color_trc!=AVCOL_TRC_SMPTE2084&&f->color_trc!=AVCOL_TRC_ARIB_STD_B67,"NAV_UNSUPPORTED_HDR");
         require(f->colorspace==AVCOL_SPC_BT709||f->colorspace==AVCOL_SPC_UNSPECIFIED,"NAV_UNSUPPORTED_MATRIX");
         require(f->color_primaries==AVCOL_PRI_BT709||f->color_primaries==AVCOL_PRI_UNSPECIFIED,"NAV_UNSUPPORTED_PRIMARIES");
-        const auto& d=r.inputs.front().diag;
+        const auto& d=r.inputs[i].diag;
         require(frame_rotation_matches(*f,d.rotation_quarters,d.phone_preview),"NAV_UNSUPPORTED_DISPLAY_MATRIX");
     }
     // Exact target resolution shared by progressive and pre-indexed paths.
@@ -570,7 +628,7 @@ struct NativeEngine::Impl {
         const size_t limit=total_sets+18000;
         const bool forward=position[i]&&*position[i]<target&&target-*position[i]<=30
             &&(!require_origin||from_origin[i]);
-        const int begin=(require_origin&&!forward)||(fast_full_clip&&target==0)?2:forward?0:1;
+        const int begin=(require_origin&&!forward)||(origin_required()&&target==0)?2:forward?0:1;
         const char* reason="NAV_SEEK_WORK_LIMIT";
         // 0: trusted short forward continuation. 1: ordinary keyframe seek.
         // 2: replay the verified prefix from the earliest seekable DTS.
@@ -589,7 +647,7 @@ struct NativeEngine::Impl {
                 auto* frame=dec[i]->next();
                 if(!frame){reason="NAV_EARLY_EOF";break;}
                 const auto pts=checked_pts(frame,in.diag);++result.decoded;++worker_progress;
-                if(progressive)validate_progressive_frame(frame);
+                if(progressive)validate_progressive_frame(frame,i);
                 if(hold_after_decode.load()){
                     held_generation.store(request.generation);
                     while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
@@ -654,7 +712,7 @@ struct NativeEngine::Impl {
             while(auto* f=candidate.next(&checkpoint,&observe)){
                 checkpoint();
                 const auto pts=checked_pts(f,r.inputs[0].diag);
-                validate_progressive_frame(f);
+                validate_progressive_frame(f,0);
                 require(f->decode_error_flags==0,"COLD_DECODE_ERROR");
                 if(!guard->frame(pts))continue;
                 std::optional<ShadowEvidence> evidence;
@@ -713,7 +771,7 @@ struct NativeEngine::Impl {
         // A partially indexed full clip must re-establish its origin cursor
         // during prefill, not replay the entire verified prefix mid-play at
         // the frontier. Cache hits do not reposition a decoder.
-        const bool origin_play=request.paced&&fast_full_clip&&progressive->size()<total_sets;
+        const bool origin_play=request.paced&&origin_required()&&progressive->size()<total_sets;
         if(!index_only&&!origin_play&&!hold_after_decode.load())result.set=cache->get(target);
         result.cache_hit=bool(result.set);
         if(result.cache_hit){
@@ -739,26 +797,25 @@ struct NativeEngine::Impl {
                     if(!mailbox->current(request.generation))return false;
                     // New rows must originate from a contiguous decode from the
                     // seed, not a potentially incomplete open-GOP seek landing.
-                    if((position[i]!=std::optional<size_t>{n-1}||(fast_full_clip&&!from_origin[i]))&&
-                       !resolve_existing(i,n-1,request,result,fast_full_clip))return false;
+                    if((position[i]!=std::optional<size_t>{n-1}||(origin_required()&&!from_origin[i]))&&
+                       !resolve_existing(i,n-1,request,result,origin_required()))return false;
                     if(!mailbox->current(request.generation))return false;
                     const bool origin=from_origin[i];
                     position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
-                    if(fast_full_clip)require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                    if(origin_required())require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
-                    validate_progressive_frame(frame);
+                    validate_progressive_frame(frame,i);
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     if(n==target&&!index_only)retain(*set,frame,cacheable);
-                    require(!fast_full_clip||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
-                    const bool final=fast_full_clip&&n+1==total_sets;
-                    if(final){
+                    require(!origin_required()||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
+                    if(verify_end(n,i)){
                         if(!mailbox->current(request.generation))return false;
                         require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     }
 
                 }
-                const bool final=fast_full_clip&&n+1==total_sets;
+                const bool final=origin_required()&&n+1==total_sets;
                 // The idle request owns exactly one contiguous row. In the opt-in
                 // single-source full-clip lane, a complete non-final row remains
                 // authoritative even if a foreground command preempts publication.
@@ -779,7 +836,7 @@ struct NativeEngine::Impl {
                 if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
                     shadow_map.reset();
                 }
-                if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=fast_full_clip;}
+                if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=origin_required();}
             }
         }
         if(shadow&&set){
@@ -801,7 +858,7 @@ struct NativeEngine::Impl {
         const auto test_limit=idle_test_limit.load();
         if(!n||n>=total_sets||(test_limit&&n>=test_limit))return {};
         for(size_t i=0;i<dec.size();++i)
-            if(position[i]!=std::optional<size_t>{n-1}||(fast_full_clip&&!from_origin[i]))return {};
+            if(position[i]!=std::optional<size_t>{n-1}||(origin_required()&&!from_origin[i]))return {};
         return n;
     }
     void enable_idle(){
@@ -870,7 +927,9 @@ struct NativeEngine::Impl {
         const auto& first=r.inputs.front().diag;
         r.stage="renderer_setup";
         UINT vendor=0,adapter=0,streams=0,states=0;
-        if(hdr_color){
+        if(phone_compare){
+            hdr_renderer=std::make_unique<probe::hdr::Renderer>(dec.front()->gpu(),hwnd,phone_sources);
+        }else if(hdr_color){
             require(first_hdr.has_value(),"HDR_FIRST_FRAME_MISSING");
             hdr_renderer=std::make_unique<probe::hdr::Renderer>(dec.front()->gpu(),hwnd,first.width,first.height,*hdr_color,*first_hdr);
         }else renderer=std::make_unique<NRenderer>(dec.front()->gpu(),hwnd,first.width,first.height,first.fps,
@@ -937,7 +996,7 @@ struct NativeEngine::Impl {
             else {
                 if(render){
                     std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
-                    if(hdr_renderer){hdr_renderer->draw(*frames.at(0));hdr_renderer->present(paced);}
+                    if(hdr_renderer){hdr_renderer->draw(frames);hdr_renderer->present(paced);}
                     else{renderer->draw(frames,static_cast<UINT>(r.accepted+r.cold_preview_presented));renderer->present(paced);}
                     ++r.accepted_present;
                     if(fast_preview)verified_render_ready.store(true);
@@ -974,7 +1033,7 @@ struct NativeEngine::Impl {
         if(state.state()!=EngineState::playing)return .01;
         if(!pending){
             auto tail=period;
-            if(full_clip){
+            if(full_clip||phone_compare){
                 const auto sample=progressive->at(range_end,0);
                 if(sample.duration_seconds>0)tail=sample.duration_seconds;
 
@@ -995,7 +1054,7 @@ struct NativeEngine::Impl {
         const double elapsed=seconds(epoch);
         if(!deadline){
             if(mailbox->failed()){accept(true,false);return 0;}
-            require(full_clip?request_live():elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
+            require((full_clip||phone_compare)?request_live():elapsed-(desired-play_start)*period<30,"NAV_PLAYBACK_TIMEOUT");
             ++r.play_empty_waits;return .001;
         }
         const double target=*deadline;
@@ -1004,7 +1063,7 @@ struct NativeEngine::Impl {
             ++r.play_empty_waits;require(elapsed-target<30,"NAV_PLAYBACK_TIMEOUT");return .001;
         }
         bool late=elapsed-target>=period;
-        if(full_clip){
+        if(full_clip||phone_compare){
             // A camera timestamp gap is not an engine drop. Drop only when
             // the next actual frame deadline is already due. Last frame held.
             const auto next=relative_time(desired+1,play_start);
@@ -1076,7 +1135,17 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.idle_index_pending=i.idle_index&&s.state==EngineState::paused&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load()
         &&(!i.fast_preview||!s.provisional_position||s.indexed_sets<*s.provisional_position);
     s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
-    if(!i.r.inputs.empty()){auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);s.width=extent.width;s.height=extent.height;s.fps=d.fps;}
+    if(!i.r.inputs.empty()){
+        auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);
+        s.width=extent.width;s.height=extent.height;s.fps=d.fps;
+        if(i.phone_compare&&!i.phone_sources.empty()){
+            std::vector<probe::DisplayExtent> extents;
+            for(const auto& source:i.phone_sources)
+                extents.push_back(probe::display_extent(source.width,source.height,source.input.rotation));
+            const auto layout=probe::phone_layout(extents);
+            s.width=layout.cell_width*layout.columns;s.height=layout.cell_height*layout.rows;
+        }
+    }
     return s;
 }
 std::string NativeEngine::diagnostics_json()const{

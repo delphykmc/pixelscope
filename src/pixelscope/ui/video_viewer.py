@@ -41,7 +41,7 @@ _ARCHIVE_ENV = "PIXELSCOPE_FFMPEG_ARCHIVE"
 _SEEK_PROGRESS_DELAY_S = 0.25
 _SOURCE_HINT = (
     "One source: Full clip (up to 600 s / 18,000 frames), HDR-to-SDR preview. "
-    "For 2–4 same-size SDR 30/29.97 fps sources, set a positive Range."
+    "For 2–4 phone videos use Phone comparison; otherwise set a positive SDR Range."
 )
 
 
@@ -137,6 +137,7 @@ class VideoViewer(QMainWindow):
         self._playback: Playback | None = None
         self._paths: tuple[str, ...] = ()
         self._seconds = 0
+        self._phone_comparison = False
         self._frame_offsets: tuple[int, ...] | None = None
         self._fast_preview = False
         self._hwnd = 0
@@ -162,6 +163,12 @@ class VideoViewer(QMainWindow):
         self.manual_alignment = QCheckBox("Manual frame alignment")
         self.manual_alignment.setToolTip("Set source offsets before opening 2–4 SDR videos")
         toolbar.addWidget(self.manual_alignment)
+        self.phone_compare = QCheckBox("Phone comparison")
+        self.phone_compare.setToolTip(
+            "Compare 2–4 sources by frame ordinal; shortest source ends playback. "
+            "Range is a nominal frame budget; HDR is shown as an SDR preview."
+        )
+        toolbar.addWidget(self.phone_compare)
         self.fast_seek = QCheckBox("Fast seek (preview)")
         self.fast_seek.setToolTip(
             "Experimental: single Full clip only. Unverified frames are marked; "
@@ -265,6 +272,7 @@ class VideoViewer(QMainWindow):
                 paths
                 and not self._window_close
                 and self.manual_alignment.isChecked()
+                and not self.phone_compare.isChecked()
                 and len(paths) > 1
                 and self.prefix.value() > 0
             ):
@@ -339,12 +347,15 @@ class VideoViewer(QMainWindow):
             or self._diagnostic_future is not None
         ):
             return
+        compare = len(paths) > 1 and frame_offsets is None and (
+            seconds == 0 or self.phone_compare.isChecked()
+        )
         if (
             not 1 <= len(paths) <= 4
             or not 0 <= seconds <= 600
-            or (seconds == 0 and len(paths) != 1)
+            or (seconds == 0 and len(paths) != 1 and not compare)
         ):
-            self._error = "Full clip is single-source only; set a 1–600 s Range for 2–4 videos."
+            self._error = "Choose 1–4 videos and a Range of 0–600 seconds."
             self._refresh()
             return
         if frame_offsets is not None:
@@ -371,6 +382,7 @@ class VideoViewer(QMainWindow):
         self._archive = archive
         self._paths, self._seconds = paths, seconds
         self._frame_offsets = frame_offsets
+        self._phone_comparison = compare
         self._fast_preview = self.fast_seek.isChecked() and seconds == 0 and len(paths) == 1
         if len(paths) == 1:
             scope = "Full clip" if seconds == 0 else f"First {seconds} s"
@@ -387,7 +399,12 @@ class VideoViewer(QMainWindow):
                 f"{location}: {PureWindowsPath(path).name}"
                 for location, path in zip(locations[: len(paths)], paths, strict=True)
             )
-            if frame_offsets is None:
+            if compare:
+                scope = "Common full range" if seconds == 0 else f"Up to {seconds} s nominal"
+                self.sources.setText(
+                    f"{scope} · frame ordinal comparison (not time aligned) · HDR SDR preview\n{order}"
+                )
+            elif frame_offsets is None:
                 self.sources.setText(
                     f"First {seconds} s • Each source starts at its first frame "
                     f"(no content alignment)\n{order}"
@@ -438,6 +455,7 @@ class VideoViewer(QMainWindow):
             self._hwnd,
             self._frame_offsets,
             fast_preview=self._fast_preview,
+            **({"phone_compare": True} if self._phone_comparison else {}),
         )
         if playback.closing or playback.faulted:
             self.viewport.surface.hide()
@@ -521,11 +539,12 @@ class VideoViewer(QMainWindow):
                         self._seconds,
                         self._archive,
                         self._diagnostic_cancel,
+                        **({"phone_comparison": True} if self._phone_comparison else {}),
                     )
             else:
                 snap = playback.snapshot
                 if snap is not None and snap.width and snap.height:
-                    aspect = snap.width / snap.height * (2 if len(self._paths) == 2 else 1)
+                    aspect = snap.width / snap.height * (2 if len(self._paths) == 2 and not self._phone_comparison else 1)
                     self.viewport.set_aspect(aspect)
         self._refresh()
         if self._future is None and self._playback is None and self._diagnostic_future is None:
@@ -583,6 +602,7 @@ class VideoViewer(QMainWindow):
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
         self.prefix.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.phone_compare.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
         self.manual_alignment.setEnabled(
             not busy and not self._window_close and not self._fatal_runtime
         )

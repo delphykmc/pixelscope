@@ -116,6 +116,25 @@ class PreviewFake(Fake):
         return self.pv_get_status(handle, output)
 
 
+class PhoneComparisonTests(unittest.TestCase):
+    def test_optional_export_and_common_count(self):
+        paths = (r"C:\a.mp4", r"C:\b.mp4")
+        lib = Fake()
+        session = Session(lib)
+        with self.assertRaisesRegex(VideoError, "PHONE_COMPARISON_RUNTIME_UNAVAILABLE"):
+            session.open(paths, seconds=0, phone_compare=True)
+        lib.pv_submit_open_phone_compare = lib.pv_submit_open_progressive
+        req = session.open(paths, seconds=0, phone_compare=True)
+        self.assertIsNotNone(req)
+        lib.complete(req.id)
+        session.poll()
+        self.assertEqual(session.snapshot().expected_sets, 30)
+        self.assertEqual(lib.container_queries, 0)
+        lib.status.indexed_sets = 31
+        with self.assertRaisesRegex(VideoError, "ABI_PHONE_COUNT"):
+            session.snapshot()
+
+
 class FastPreviewTests(unittest.TestCase):
     def test_legacy_opt_in_rejected_without_admission(self):
         lib = Fake()

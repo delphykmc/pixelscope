@@ -62,7 +62,7 @@ def stream_bounds(info: dict[str, Any]) -> tuple[int, int, int, Fraction]:
     stream = streams[0]
     if stream.get("codec_name") not in ("h264", "hevc"):
         raise Ineligible("UNSUPPORTED_CODEC")
-    if stream.get("field_order") != "progressive":
+    if stream.get("field_order") not in (None, "unknown", "progressive"):
         raise Ineligible("FIELD_ORDER_UNVERIFIED")
     count = integer(stream, "nb_frames")
     start = integer(stream, "start_pts")
@@ -154,10 +154,12 @@ def build_candidate(
     )
 
 
-def verify_decoded(candidate: Candidate, frames: list[dict[str, Any]]) -> dict[str, Any]:
+def verify_decoded(candidate: Candidate, frames: list[dict[str, Any]], *, require_progressive=False) -> dict[str, Any]:
     """Compare *every* presentation ordinal to sequential SW decoder output."""
     if len(frames) > MAX_SAMPLES:
         raise Ineligible("DECODED_FRAME_LIMIT")
+    if require_progressive and any(integer(frame, "interlaced_frame") != 0 for frame in frames):
+        raise Ineligible("INTERLACED_DECODED_FRAME")
     actual = tuple(integer(frame, "best_effort_timestamp") for frame in frames)
     mismatch = next(
         (i for i, (p, a) in enumerate(zip(candidate.pts, actual, strict=False)) if p != a),
@@ -227,6 +229,7 @@ def audit(ffprobe: Path, source: Path, timeout: float, verify: bool) -> dict[str
             timeout,
         )
         count, _, _, _ = stream_bounds(info)
+        result["field_order"] = info["streams"][0].get("field_order", "unknown")
         result["container_samples"] = count
         pack, result["packet_scan_ms"] = probe(
             ffprobe,
@@ -249,9 +252,9 @@ def audit(ffprobe: Path, source: Path, timeout: float, verify: bool) -> dict[str
         )
         if verify:
             decoded, result["sequential_decode_ms"] = probe(
-                ffprobe, source, "frame=best_effort_timestamp", timeout
+                ffprobe, source, "frame=best_effort_timestamp,interlaced_frame", timeout
             )
-            result.update(verify_decoded(candidate, decoded.get("frames", [])))
+            result.update(verify_decoded(candidate, decoded.get("frames", []), require_progressive=True))
             if not result["decoded_pts_match"]:
                 result["candidate_eligible"] = False
                 result["reason"] = "DECODED_PRESENTATION_MISMATCH"

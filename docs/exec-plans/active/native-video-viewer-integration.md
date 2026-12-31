@@ -1401,3 +1401,86 @@ acceptance, display/navigation timings, pre-PLAY prefix, verified
 first-play delay, drops and destruction. Physical GPU evidence and
 the owner suite remain the merge gate; do not promote this build to a
 production release or merge the stack before they pass.
+
+### V03d1 — unequal smartphone comparison (new owner requirement)
+
+Keep the original positive SDR CFR lane, and add a separate additive v1
+OPEN export for 2–4 phone sources. In Viewer, Full clip with multiple
+inputs selects the common range automatically; select Phone comparison
+for a positive Range. A positive Range in this mode is an upper nominal
+reference-frame budget, not a VFR wall-clock cutoff. The common range is
+the minimum playable ordinal count, capped by that budget: every
+comparison set contains one real output frame per source, with no invented
+frames or source holds. Playback is paced by source 1 PTS; other sources'
+PTS may differ (this is not timestamp or content alignment). The existing
+manual frame alignment remains a separate SDR CFR mode.
+
+Per-source edit-aware count predictions are checked against actual output;
+if no prediction is available, bounded cancellable decode-to-EOF counts
+the actual frames before reopening that source on the shared D3D device.
+A limiting source must reach EOF before the final set is committed.
+A count disagreement faults rather than silently truncating. Up to 600 s,
+18,000 frames per source, 1–120 fps, H.264/HEVC progressive output and
+4K dimensions. Mixed HLG/PQ and supported BT.709 SDR, independent rotation,
+and aspect-preserving GPU-local P010/NV12 shader tiles share one DXGI swap
+chain. The comparison composition is bounded to 3840 pixels per axis;
+this is an SDR display preview, not HDR-native color measurement or
+full-resolution pixel inspection. No audio synchronization. GPU
+qualification, including performance on GTX 1650 and weaker GPU, is pending.
+Existing CFR renderer and single Full clip mode remain separate.
+
+### V03d2 — local proof navigation and playback (architecture review / next implementation)
+
+Owner review evidence (actual Windows, previous integrated pin):
+- 65 s SDR far verified seek 6.5 s; fast 0.16 s.
+- M2(1) HDR far verified seek 1.86 s; fast fell back (far_provisional=false).
+- After far seek (~1463/1950), backward seek ~78 ms; then first Present
+  at ordinal 100/975/1400 took 0.45/4.3/6.3 s respectively. After full index
+  or direct seek ~16 ms. HW mode did not reproduce this render-path delay.
+- Fast preview step 140–157 ms (new codec per candidate); fast-to-Play
+  still waits ~4.3 s for origin reconciliation.
+
+Diagnostic packet map now permits unknown field order as a candidate; actual
+decoded frame must be progressive (oracle checks interlaced_frame, native
+checked_pts rejects AV_FRAME_FLAG_INTERLACED). Diagnostic eligibility alone
+does not prove the native map eligible; retain native rejection reasons.
+
+Implement a three-level identity model, not a weaker prefix check:
+1. predicted ordinal: metadata/sample-map candidate; never accepted as proof.
+2. locally verified ordinal: bounded keyframe/GOP decode with packet/source
+   identity, exact presentation PTS/order and progressive output; only publish
+   after all sources' local evidence agrees. Keep persistent bounded decoder
+   context for nearby navigation instead of per-step codec creation. Render
+   and playback use this local evidence, not global prefix completion.
+3. globally verified ordinal: independently maintained contiguous index
+   and decoder EOF count; background work cancellable, lower priority, bounded
+   resources. Disagreement invalidates local evidence and falls back to the
+   authoritative sequential path; never silently relabel displayed frames.
+
+Current origin-aware prefill intentionally replays from origin when the
+prefix is incomplete; this explains a plausible position-proportional
+cost but does not establish why HW/render differ. Instrument decode,
+origin replay, queue prefill, first accepted Present, and index frontier
+separately before changing authority. In particular, do not merely move
+the prefill stall to the first unindexed row. Do not loosen exact identity,
+disable regression checks, or present predicted frames as locally verified.
+
+Proposed owner latency gates (same 65 s 4K SDR and M2 clips, GPU/driver noted):
+- Fast eligible far seek p95 <= 250 ms; warm exact seek p95 <= 100 ms.
+- First accepted Present after verified/local seek p95 <= 300 ms for
+  single stream, <= 500 ms for multi (report p50/p95/max); no position-
+  proportional prefix replay and no mid-play frontier stall.
+- Repeated adjacent step p95 <= 100 ms after warm-up; measure PREV too.
+- 60 s 1–4 SDR 4K30 no drops regression; measure distinct mixed phone
+  inputs separately rather than assert unmeasured 4K HDR throughput.
+- Viewer-level deterministic seeded random seek/play/pause regression,
+  plus explicit far 1463 -> back 100/975/1400 -> PLAY sequence at incomplete,
+  then complete index; verify accepted ordinal, first real Present, no
+  false READY/ENDED, cancellation and fault fallback. Include HDR edit-list,
+  VFR, mixed lengths and cold/near-GOP/warm timing buckets. No GPU-qualified
+  claim until actual owner Windows runs; retain exact artifact pin gate.
+
+V03d1 is a draft implementation; V03d2 local-proof/PLAY decoupling and
+latency instrumentation remain open. Do not merge or repin the owner
+runtime until a matching source-qualified candidate has passed CI and
+actual Windows owner tests.

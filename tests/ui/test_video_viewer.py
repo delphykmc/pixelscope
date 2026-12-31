@@ -402,7 +402,7 @@ def test_failed_open_hides_surface_until_destroy_then_reports_metadata(qtbot, mo
             viewer._tick()
 
 
-def test_full_clip_default_and_multi_requires_prefix(qtbot):
+def test_full_clip_default_supports_multi_comparison(qtbot, monkeypatch):
     from pixelscope.ui.video_viewer import VideoViewer
 
     viewer = VideoViewer()
@@ -411,8 +411,10 @@ def test_full_clip_default_and_multi_requires_prefix(qtbot):
     qtbot.addWidget(viewer)
     assert viewer.prefix.value() == 0
     assert viewer.prefix.specialValueText() == "Full clip"
+    monkeypatch.delenv("PIXELSCOPE_VIDEO_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("PIXELSCOPE_FFMPEG_ARCHIVE", raising=False)
     viewer.open_paths(("C:\\a.mp4", "C:\\b.mp4"), 0)
-    assert "Full clip is single-source only" in viewer.status.text()
+    assert "Configure" in viewer.status.text()
     assert viewer._future is None
     assert viewer._playback is None
     assert viewer.open_button.isEnabled()
