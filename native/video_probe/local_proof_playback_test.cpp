@@ -25,9 +25,50 @@ template<class F>static void wait(NativeEngine& e,F done){
 static void seek(NativeEngine& e,size_t n){
     e.seek(n);wait(e,[&](const EngineSnapshot& s){return s.state==EngineState::paused&&s.position==n;});
 }
+static void multi(int argc,wchar_t** argv){
+    EngineOptions opts;opts.mode=DecodeMode::software;opts.progressive=true;opts.phone_compare=true;
+    opts.idle_index=true;opts.local_proof_playback=true;
+    for(int i=1;i<argc;++i)opts.inputs.emplace_back(argv[i]);
+    for(int duration:{0,1}){
+        opts.index_seconds=duration;
+        NativeEngine e;e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+        const auto count=e.snapshot().expected_sets;
+        check(count>=24,"LOCAL_MULTI_COUNT");const auto target=count*3/4;
+        seek(e,target);
+        auto s=e.snapshot();
+        check(s.indexed_sets==1&&s.locally_verified_position&&s.locally_verified_sets==1,"LOCAL_MULTI_ATOMIC_SEEK");
+        seek(e,target-1);
+        check(e.snapshot().locally_verified_position,"LOCAL_MULTI_BACK");
+        e.play();wait(e,[](const EngineSnapshot& st){return st.play_accepted>=1;});
+        s=e.snapshot();
+        check(s.position==target&&s.indexed_sets==1&&s.locally_verified_position,"LOCAL_MULTI_FIRST");
+        wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});
+        s=e.snapshot();
+        check(s.position==count-1&&s.play_accepted==count-target&&s.locally_verified_position&&
+              s.indexed_sets==1&&metric(e,"request_decode_work")==0&&
+              metric(e,"navigation_codec_opens")==opts.inputs.size(),"LOCAL_MULTI_END");
+        ProbeAccess::limit_idle_for_test(e,0);seek(e,count-1);
+        s=e.snapshot();const auto accepted=s.accepted,gen=s.generation;
+        wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets&&st.locally_verified_sets==0;});
+        s=e.snapshot();
+        check(s.position==count-1&&!s.locally_verified_position&&s.accepted==accepted&&s.generation==gen&&
+              metric(e,"idle_index_failures")==0,"LOCAL_MULTI_RECONCILE");
+        std::cout<<e.diagnostics_json()<<'\n';e.close();
+        // Deterministically preempt after the first stream's origin decode.
+        e.open(opts);ProbeAccess::limit_idle_for_test(e,1);seek(e,target);
+        ProbeAccess::arm_idle_preempt(e);ProbeAccess::limit_idle_for_test(e,0);e.play();
+        wait(e,[&](const EngineSnapshot& st){return st.state==EngineState::playing&&ProbeAccess::idle_preempt_held(e);});
+        seek(e,target-2);
+        s=e.snapshot();
+        check(s.position==target-2&&s.indexed_sets>=2&&metric(e,"idle_preempted_rows")==1,"LOCAL_MULTI_MID_ROW_PREEMPT");
+        wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets&&st.locally_verified_sets==0;});
+        check(metric(e,"idle_index_failures")==0,"LOCAL_MULTI_PREEMPT_RECONCILE");e.close();
+    }
+}
 int wmain(int argc,wchar_t** argv){
     try{
-        check(argc==2,"usage: probe_local_proof_playback_test video");
+        check(argc>=2&&argc<=5,"usage: probe_local_proof_playback_test video [video ...]");
+        if(argc>2){multi(argc,argv);return 0;}
         EngineOptions opts;opts.inputs={argv[1]};opts.mode=DecodeMode::software;
         opts.progressive=true;opts.index_seconds=0;opts.cold_seek_fast_preview=true;
         opts.idle_index=true;opts.local_proof_playback=true;

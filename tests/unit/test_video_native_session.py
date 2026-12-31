@@ -135,6 +135,53 @@ class PhoneComparisonTests(unittest.TestCase):
             session.snapshot()
 
 
+class LocalProofFake(Fake):
+    def __init__(self):
+        super().__init__()
+        self.marker = 0
+        self.local_sets = 0
+
+    def pv_submit_open_local_proof(self, handle, options, output):
+        return self.pv_submit_open_progressive(handle, options, output)
+
+    def pv_get_status_with_local_proof(self, handle, output, marker, count):
+        marker._obj.value = self.marker
+        count._obj.value = self.local_sets
+        return self.pv_get_status(handle, output)
+
+
+class LocalProofTests(unittest.TestCase):
+    def test_missing_exports_fail_before_open(self):
+        lib = Fake()
+        with self.assertRaisesRegex(VideoError, "LOCAL_PROOF_RUNTIME_UNAVAILABLE"):
+            Session(lib).open([r"C:\a.mp4"], seconds=0, local_proof=True)
+        self.assertFalse(lib.requests)
+
+    def test_multi_local_position_then_global_reconciliation(self):
+        lib = LocalProofFake()
+        session = Session(lib)
+        req = session.open([r"C:\a.mp4", r"C:\b.mp4"], seconds=0,
+                           phone_compare=True, local_proof=True)
+        lib.complete(req.id)
+        session.poll()
+        self.assertEqual(session.snapshot().expected_sets, 30)
+        lib.status.state = State.PAUSED
+        lib.status.has_position, lib.status.position = 1, 20
+        lib.marker, lib.local_sets = 1, 1
+        snap = session.snapshot()
+        self.assertEqual((snap.position, snap.indexed_sets, snap.locally_verified_position), (20, 1, True))
+        self.assertIsNone(snap.provisional_position)
+        self.assertIsNotNone(session.submit(Command.PLAY))
+        lib.status.state, lib.status.position = State.ENDED, 29
+        self.assertTrue(session.snapshot().locally_verified_position)
+        lib.marker = 0
+        with self.assertRaisesRegex(VideoError, "ABI_PHONE_COUNT"):
+            session.snapshot()
+        lib.status.indexed_sets, lib.local_sets = 30, 0
+        self.assertFalse(session.snapshot().locally_verified_position)
+        self.assertEqual(session.snapshot().position, 29)
+
+
 class FastPreviewTests(unittest.TestCase):
     def test_legacy_opt_in_rejected_without_admission(self):
         lib = Fake()

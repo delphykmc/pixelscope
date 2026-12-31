@@ -41,6 +41,7 @@ class Playback:
         # Observational host timings only; playback scheduling remains native.
         self._open_started = 0.0
         self._play_started: float | None = None
+        self._play_present_baseline = 0
         self.open_ms: float | None = None
         self.first_present_ms: float | None = None
 
@@ -68,12 +69,18 @@ class Playback:
         *,
         fast_preview: bool = False,
         phone_compare: bool = False,
+        local_proof: bool = False,
     ) -> None:
         self._open_started = perf_counter()
         self.open_failed = True
         self.fast_preview = fast_preview
         try:
-            if phone_compare:
+            if local_proof:
+                self.pending = self.session.open(
+                    paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd,
+                    phone_compare=phone_compare, local_proof=True,
+                )
+            elif phone_compare:
                 self.pending = self.session.open(
                     paths,
                     seconds=seconds,
@@ -137,8 +144,12 @@ class Playback:
         if self.pending is None:
             # No admission means no request debt. User can retry.
             return
-        if command == Command.PLAY and self.first_present_ms is None:
+        if command == Command.PLAY:
             self._play_started = perf_counter()
+            self._play_present_baseline = s.play_presented
+            self.first_present_ms = None
+        elif command in (Command.PAUSE, Command.STOP, Command.SEEK):
+            self._play_started = None
         if command == Command.SEEK:
             self.seek_target = ordinal
             self._seek_generation = s.generation
@@ -225,7 +236,7 @@ class Playback:
             return
         s = self.session.snapshot()
         self.snapshot = s
-        if self._play_started is not None and s.play_presented > 0:
+        if self._play_started is not None and s.play_presented > self._play_present_baseline:
             self.first_present_ms = (perf_counter() - self._play_started) * 1000
             self._play_started = None
         if s.state in (State.FAULTED, State.STOPPED, State.SHUTTING_DOWN):
@@ -259,6 +270,8 @@ class Playback:
                 self.last_seek_kind = self._seek_kind
                 if s.provisional_position is not None:
                     self.last_seek_kind += ", preview"
+                elif s.locally_verified_position:
+                    self.last_seek_kind += ", local proof"
                 self._seek_started = None
 
         # OPEN only seeds the index and attaches the renderer. A single exact

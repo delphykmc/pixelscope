@@ -1,4 +1,4 @@
-"""Owner-only real Qt + pinned D3D11 DLL fast-seek smoke; use a long eligible MP4."""
+"""Owner-only real Qt + pinned D3D11 DLL fast-seek smoke; use 1–4 distinct eligible MP4 sources."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def require(condition, code):
         raise VideoError(code)
 
 
-def run(app, viewer, video, report):
+def run(app, viewer, videos, report, seconds=0):
     def wait(predicate, timeout=60):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -28,13 +28,15 @@ def run(app, viewer, video, report):
             time.sleep(0.002)
         raise VideoError("FAST_SEEK_SMOKE_TIMEOUT")
 
+    viewer.phone_compare.setChecked(len(videos)>1)
+    viewer.prefix.setValue(seconds)
     viewer.fast_seek.setChecked(True)
     viewer.show()
     start = time.monotonic()
-    viewer.open_paths((str(video),), 0)
+    viewer.open_paths(tuple(str(video) for video in videos), seconds)
     seed = wait(lambda s: s.state == State.PAUSED and s.position == 0)
     require(seed.provisional_position is None, "FAST_SEEK_SEED_NOT_VERIFIED")
-    require(seed.expected_sets is not None and seed.expected_sets >= 120, "CLIP_TOO_SHORT")
+    require(seed.expected_sets is not None and seed.expected_sets >= 30, "CLIP_TOO_SHORT")
     report["first_frame_ms"] = (time.monotonic() - start) * 1000
     target = seed.expected_sets * 3 // 4
     report["target"] = target
@@ -51,40 +53,56 @@ def run(app, viewer, video, report):
     report["seek_ms"] = latency
     report["seek_indexed"] = far.indexed_sets
     report["seek_verified_position"] = far.position
-    report["seek_provisional_position"] = far.provisional_position
+    report["seek_locally_verified"] = far.locally_verified_position
     # An ordinary verified fallback is safe, but is not proof of GPU fast seek.
-    require(far.provisional_position == target, "FAST_SEEK_NO_PROVISIONAL_PRESENT")
-    require(far.position == seed.position, "FAST_SEEK_VERIFIED_POSITION_CHANGED")
+    require(far.position == target and far.provisional_position is None, "LOCAL_SEEK_POSITION")
+    require(far.locally_verified_position and far.indexed_sets <= target, "LOCAL_SEEK_FELL_BACK")
     prior, latency = seek_to(target - 1, viewer.previous_button.click)
     report["previous_ms"] = latency
-    report["previous_provisional"] = prior.provisional_position is not None
+    report["previous_local"] = prior.locally_verified_position
     after, latency = seek_to(target, viewer.next_button.click)
     report["next_ms"] = latency
 
     report["before_play_indexed"] = after.indexed_sets
-    report["before_play_provisional"] = after.provisional_position is not None
+    report["before_play_local"] = after.locally_verified_position
     start = time.monotonic()
     viewer.play_button.click()
     playing = wait(
         lambda s: s.state in (State.PLAYING, State.ENDED)
         and s.provisional_position is None
         and s.position is not None
-        and s.position >= target
+        and s.position >= target + 1
         and s.play_presented > after.play_presented
     )
-    report["first_verified_play_ms"] = (time.monotonic() - start) * 1000
+    report["first_present_ms"] = (time.monotonic() - start) * 1000
     report["play_presented"] = playing.play_presented
     report["play_dropped"] = playing.play_dropped
-    require(playing.position < playing.indexed_sets, "FAST_SEEK_PLAY_NOT_VERIFIED")
+    report["play_indexed"] = playing.indexed_sets
+    report["play_local"] = playing.locally_verified_position
+    require(playing.locally_verified_position or playing.position < playing.indexed_sets, "LOCAL_PLAY_NOT_PROVEN")
+    report["first_present_target_met"] = report["first_present_ms"] <= (300 if len(videos)==1 else 500)
+    # User sequence: select a distant frame while playing, then resume.
+    back = max(2, seed.expected_sets // 2)
+    moved, latency = seek_to(back, lambda: viewer.timeline.setValue(back))
+    report["back_seek_ms"] = latency
+    start = time.monotonic()
+    viewer.play_button.click()
+    resumed = wait(lambda s: s.state in (State.PLAYING, State.ENDED) and s.play_presented > moved.play_presented)
+    report["resume_first_present_ms"] = (time.monotonic()-start)*1000
+    report["resume_indexed"] = resumed.indexed_sets
+    report["resume_target_met"] = report["resume_first_present_ms"] <= (300 if len(videos)==1 else 500)
     viewer.stop_button.click()
     stopped = wait(lambda s: s.state == State.READY and s.position is None)
-    require(stopped.provisional_position is None, "FAST_SEEK_STOP_STALE_PREVIEW")
+    require(stopped.provisional_position is None and not stopped.locally_verified_position, "LOCAL_STOP_STALE_POSITION")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument("--video", type=Path, nargs="+", required=True)
+    parser.add_argument("--range", type=int, default=0, dest="seconds")
     args = parser.parse_args()
+    if not 1 <= len(args.video) <= 4 or (len(args.video)==1 and args.seconds != 0):
+        parser.error("Use one Full clip or 2–4 comparison sources")
     # QApplication first, then load through the ordinary pinned Viewer runtime.
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -96,7 +114,7 @@ def main():
     viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     report = {"pass": False}
     try:
-        run(app, viewer, args.video.resolve(), report)
+        run(app, viewer, [p.resolve() for p in args.video], report, args.seconds)
         report["pass"] = True
     except VideoError as exc:
         report["error"] = exc.code

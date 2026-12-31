@@ -63,6 +63,8 @@ class Snapshot:
     alignment_starts: tuple[int, ...] = ()
     alignment_seed_pts: tuple[float, ...] = ()
     provisional_position: int | None = None
+    locally_verified_position: bool = False
+    locally_verified_sets: int = 0
 
     @property
     def display_position(self) -> int | None:
@@ -160,6 +162,7 @@ class Session:
         self._full_clip = False
         self._phone_compare = False
         self._fast_preview = False
+        self._local_proof = False
         self._aligned_offsets: tuple[int, ...] | None = None
         self._alignment_starts: tuple[int, ...] = ()
         self._alignment_seed_pts: tuple[float, ...] = ()
@@ -217,6 +220,7 @@ class Session:
         frame_offsets: tuple[int, ...] | None = None,
         fast_preview: bool = False,
         phone_compare: bool = False,
+        local_proof: bool = False,
     ) -> Request | None:
         """Submit progressive OPEN. None means backpressure, not accepted."""
         self._guard()
@@ -245,13 +249,24 @@ class Session:
             and isinstance(preview, bool)
             and isinstance(fast_preview, bool)
             and isinstance(phone_compare, bool)
+            and isinstance(local_proof, bool)
             and (bool(hwnd) == (mode == a.Mode.RENDER))
         ):
             raise ValueError("invalid OPEN options")
+        if local_proof:
+            if fast_preview or frame_offsets is not None or (
+                not phone_compare and (seconds != 0 or len(path_tuple) != 1)
+            ):
+                raise ValueError("Local proof requires a single Full clip or Phone comparison")
+            if not all(
+                callable(getattr(self._lib, name, None))
+                for name in ("pv_submit_open_local_proof", "pv_get_status_with_local_proof")
+            ):
+                raise a.VideoError("LOCAL_PROOF_RUNTIME_UNAVAILABLE")
         if phone_compare:
             if len(path_tuple) < 2 or frame_offsets is not None or fast_preview:
                 raise ValueError("Phone comparison requires 2–4 sources without manual alignment")
-            if not callable(getattr(self._lib, "pv_submit_open_phone_compare", None)):
+            if not local_proof and not callable(getattr(self._lib, "pv_submit_open_phone_compare", None)):
                 raise a.VideoError("PHONE_COMPARISON_RUNTIME_UNAVAILABLE")
         if fast_preview:
             if seconds != 0 or len(path_tuple) != 1 or frame_offsets is not None:
@@ -274,7 +289,9 @@ class Session:
             opts.paths[index] = path
         if frame_offsets is None:
             submit_open = (
-                self._lib.pv_submit_open_phone_compare
+                self._lib.pv_submit_open_local_proof
+                if local_proof
+                else self._lib.pv_submit_open_phone_compare
                 if phone_compare
                 else self._lib.pv_submit_open_fast_preview
                 if fast_preview
@@ -299,6 +316,7 @@ class Session:
             self._full_clip = seconds == 0 and not phone_compare
             self._phone_compare = phone_compare
             self._fast_preview = fast_preview
+            self._local_proof = local_proof
             self._aligned_offsets = frame_offsets
             self._alignment_starts = ()
             self._alignment_seed_pts = ()
@@ -380,6 +398,7 @@ class Session:
                 self._full_clip = False
                 self._phone_compare = False
                 self._fast_preview = False
+                self._local_proof = False
                 self._aligned_offsets = None
                 self._alignment_starts = ()
                 self._alignment_seed_pts = ()
@@ -400,7 +419,16 @@ class Session:
         self._guard()
         s = a.abi(a.Status)
         has_preview, preview_ordinal = a.U32(), a.U64()
-        if self._fast_preview:
+        has_local, local_sets = a.U32(), a.U64()
+        if self._local_proof:
+            a.check(
+                self._call(
+                    "STATUS_LOCAL", self._lib.pv_get_status_with_local_proof,
+                    self._handle, c.byref(s), c.byref(has_local), c.byref(local_sets),
+                ),
+                "STATUS_LOCAL",
+            )
+        elif self._fast_preview:
             a.check(
                 self._call(
                     "STATUS_PREVIEW",
@@ -504,8 +532,13 @@ class Session:
             )
             and not (
                 1 <= s.indexed_sets <= expected
-                and (state != a.State.ENDED or s.indexed_sets == expected)
-                and (not s.has_position or s.position < s.indexed_sets)
+                and (
+                    state != a.State.ENDED or s.indexed_sets == expected
+                    or (self._local_proof and has_local.value == 1 and s.position == expected - 1)
+                )
+                and (not s.has_position or s.position < s.indexed_sets or (
+                    self._local_proof and has_local.value == 1 and s.position < expected
+                ))
             )
         ):
             raise a.VideoError(
@@ -515,6 +548,14 @@ class Session:
                 if self._full_clip
                 else "ABI_ALIGNED_COUNT"
             )
+        if has_local.value not in (0, 1) or (
+            has_local.value and (
+                not self._local_proof or expected is None or not s.has_position
+                or not s.indexed_sets <= s.position < expected or not local_sets.value
+                or state not in (a.State.SEEKING, a.State.PAUSED, a.State.PLAYING, a.State.ENDED, a.State.FAULTED)
+            )
+        ) or local_sets.value > (expected or 18000):
+            raise a.VideoError("ABI_LOCAL_PROOF_POSITION")
         if has_preview.value and (
             not self._fast_preview
             or expected is None
@@ -552,6 +593,8 @@ class Session:
             self._alignment_starts if expected is not None else (),
             self._alignment_seed_pts if expected is not None else (),
             preview_ordinal.value if has_preview.value else None,
+            bool(has_local.value),
+            local_sets.value,
         )
 
     def request_shutdown(self) -> None:

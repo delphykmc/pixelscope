@@ -849,9 +849,9 @@ def test_fast_preview_open_is_explicit_and_full_clip_only(
     try:
         viewer.show()
         viewer.open_paths(("C:\\a.mp4",), seconds)
-        assert viewer._playback.fast_preview == expect_preview
+        assert not viewer._playback.fast_preview
         kwargs = session.open.call_args.kwargs
-        assert kwargs.get("fast_preview", False) == expect_preview
+        assert kwargs.get("local_proof", False) == expect_preview
         assert kwargs["seconds"] == seconds
         assert not viewer.fast_seek.isEnabled()
     finally:

@@ -19,7 +19,7 @@ struct EngineOptions {
     bool progressive=false; // positive prefix: seed then grow; full clip: seal at EOF
     const std::atomic<bool>* open_cancel=nullptr; // borrowed for synchronous open only
     bool idle_index=false; // opt-in paused-only contiguous decoder warmup
-    bool local_proof_playback=false; // experimental SW-only C++ opt-in, no legacy ABI exposure
+    bool local_proof_playback=false; // opt-in local proof for full clip / phone ordinal comparison
     bool cold_seek_fast_preview=false; // C++ opt-in: provisional, never a verified ordinal
     bool cold_seek_shadow=false; // diagnostic C++ only: no provisional publication
     unsigned cold_seek_packet_cap=256; // diagnostic budget, 1..256

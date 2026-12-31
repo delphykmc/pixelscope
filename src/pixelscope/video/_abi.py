@@ -183,6 +183,14 @@ def bind(lib: Any) -> Any:
         for name, args in optional.items():
             fn = getattr(lib, name)
             fn.argtypes, fn.restype = args, U32
+    local = {
+        "pv_submit_open_local_proof": [PTR, c.POINTER(Open), c.POINTER(U64)],
+        "pv_get_status_with_local_proof": [PTR, c.POINTER(Status), c.POINTER(U32), c.POINTER(U64)],
+    }
+    if all(callable(getattr(lib, name, None)) for name in local):
+        for name, args in local.items():
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, U32
     phone_open = getattr(lib, "pv_submit_open_phone_compare", None)
     if callable(phone_open):
         phone_open.argtypes, phone_open.restype = [PTR, c.POINTER(Open), c.POINTER(U64)], U32

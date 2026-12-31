@@ -1614,3 +1614,40 @@ ordinary verified playback and preemption. Actual CFR/VFR SW tests cover
 progress during PLAY with a cold far seek, no new generation or origin
 foreground work, end reconciliation, and preempting an in-flight spare
 row. Owner GPU latency/throughput and multi-source proof remain gates.
+
+### V03d5 GPU/phone local proof and Viewer integration candidate
+
+Stacked on V03d4. Fast seek uses a separate additive v1 local-proof OPEN
+and atomic status export; legacy preview and ordinary OPEN remain intact.
+Supported scope: single Full clip or 2–4 Phone comparison streams, common
+ordinal range, independent color/rotation and actual source PTS. A positive
+ordinary CFR Range/manual alignment is unchanged; enable Phone comparison
+for fast multi-source ordinal inspection. Candidate eligibility is per
+source (locked local file, MP4 sample map/demux count/time base, actual
+seed); every source must qualify before all-member local publication.
+Each lane reuses the resource-admitted secondary decoder and guards packet
+and frame identity; limiting source actual EOF is checked, full-clip
+edit tail normalized by the existing contract. GPU textures must match
+the original seed/device/format/slice; no GPU readback. All members are
+retained as a single non-cacheable frame set and row; one failed member
+discards the entire candidate. Draw failure before Present disables local
+render and retries the exact authoritative path. Present failure faults.
+GPU budget failure or metadata/packet rejection falls back to verified
+decode; no promise that 4x4K accelerated local proof fits GTX1650 VRAM.
+
+Cooperative spare origin rows continue while local PLAY is active. An
+in-flight idle row finishes all source members, including required final
+EOF, on generation preemption, without presentation. A global mismatch
+faults; paused/ended bridge polling delivers this fault or progress.
+The Viewer indicates local position separately, allows immediate PLAY,
+reports each resume's first accepted Present latency, and never hides
+global fallback. Shutdown clears local status. No legacy status struct
+layout change and no relaxed DLL hash checks.
+
+Portable and SW tests: 1/2/4 distinct unequal sources, mixed VFR/HLG,
+full and bounded comparison, atomic fourth-member conflict, local seek/
+back/PLAY, exact EOF reconciliation, mid-row cancellation, bridge shutdown.
+Owner smoke uses the same Fast seek option on real Qt/D3D11 and reports
+far seek, adjacent steps, first Present and seek-while-playing resume
+latency; a verified fallback is not evidence of GPU local proof. Actual
+Windows owner performance/compatibility remains the merge gate.

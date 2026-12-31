@@ -263,6 +263,14 @@ struct NativeEngine::Impl {
         FileGuard(const FileGuard&)=delete;
         FileGuard& operator=(const FileGuard&)=delete;
     } source_lock;
+    struct LocalLane{
+        std::optional<probe::mp4::Map> map;
+        std::unique_ptr<probe::mp4::CandidateGuard> guard;
+        std::optional<D3D11_TEXTURE2D_DESC> seed_texture;
+    };
+    std::vector<LocalLane> local_lanes;
+    bool local_eligible=false;
+    std::string local_ineligible_reason;
     unsigned shadow_cap=256;
     std::optional<probe::mp4::Map> shadow_map;
     std::unique_ptr<probe::mp4::CandidateGuard> candidate_guard;
@@ -360,7 +368,7 @@ struct NativeEngine::Impl {
         std::exception_ptr error;
         if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
         renderer.reset();hdr_renderer.reset();cache.reset();mailbox.reset();
-        candidate_guard.reset();navigation_dec.clear();navigation_position.clear();navigation_origin.clear();navigation_disabled.clear();navigation_locks.clear();input_paths.clear();
+        candidate_guard.reset();local_lanes.clear();local_eligible=false;local_ineligible_reason.clear();navigation_dec.clear();navigation_position.clear();navigation_origin.clear();navigation_disabled.clear();navigation_locks.clear();input_paths.clear();
         // Flip-model swap-chain destruction may be deferred by the immediate
         // context. Clear/flush after releasing views/chain, before reopening
         // the same borrowed HWND with a new device.
@@ -388,7 +396,7 @@ struct NativeEngine::Impl {
             !opts.cold_seek_shadow&&opts.frame_offsets.empty()),"PHONE_COMPARISON_SCOPE");
         idle_index=opts.idle_index&&opts.progressive;
         fast_preview=opts.cold_seek_fast_preview;
-        require(!opts.local_proof_playback||(fast_preview&&full_clip&&paths.size()==1&&opts.idle_index&&!hw),
+        require(!opts.local_proof_playback||(opts.progressive&&opts.idle_index&&(full_clip||phone_compare)&&!opts.cold_seek_shadow),
             "LOCAL_PROOF_SCOPE");
         local_proof_fault.store(false);
         provisional_position.reset();preview_seed_texture.reset();verified_render_ready.store(false);preview_render_disabled.store(false);
@@ -441,8 +449,8 @@ struct NativeEngine::Impl {
         if(!phone_compare)for(auto& in:r.inputs)require(in.diag.width==first.width&&in.diag.height==first.height,"NAV_DIMENSIONS_MISMATCH");
         probe::NStreamTimeline timeline(rates,full_clip||phone_compare,phone_compare);
         size_t expected=0;
+        std::vector<size_t> counts;
         if(phone_compare){
-            std::vector<size_t> counts;
             for(size_t i=0;i<dec.size();++i){
                 r.active_input=static_cast<int>(i);
                 const auto& d=r.inputs[i].diag;
@@ -498,10 +506,31 @@ struct NativeEngine::Impl {
             ?dec.front()->predicted_playable_count():std::nullopt;
         fast_full_clip=prediction.has_value();
         total_sets=prediction.value_or(expected);
-        if(opts.local_proof_playback)local_proof=std::make_unique<probe::LocalProofIndex>(total_sets);
+        if(opts.local_proof_playback){
+            local_proof=std::make_unique<probe::LocalProofIndex>(total_sets,paths.size());
+            local_lanes.resize(paths.size());local_eligible=true;local_ineligible_reason.clear();
+            require(opts.cold_seek_packet_cap>0&&opts.cold_seek_packet_cap<=256,"LOCAL_PACKET_BUDGET");
+            if(!phone_compare)counts={total_sets};
+            for(size_t i=0;i<paths.size();++i){
+                open_checkpoint(opts.open_cancel);
+                try{
+                    require(navigation_locks[i]&&navigation_locks[i]->same(paths[i]),"LOCAL_SOURCE_LOCK");
+                    auto map=probe::mp4::read_map(std::filesystem::path(paths[i]));
+                    const auto* stream=dec[i]->stream();
+                    require(navigation_locks[i]->same(paths[i])&&(phone_compare||fast_full_clip)&&stream->nb_frames>0&&map.samples.size()==static_cast<size_t>(stream->nb_frames)&&
+                        map.presentation.size()==counts[i]&&total_sets<=map.presentation.size()&&
+                        stream->time_base.num==1&&stream->time_base.den>0&&uint32_t(stream->time_base.den)==map.timescale&&
+                        stream->start_time==0&&stream->duration>0&&uint64_t(stream->duration)==map.duration&&
+                        map.codec==r.inputs[i].diag.codec,"LOCAL_METADATA_MISMATCH");
+                    local_lanes[i].map=std::move(map);
+                }catch(const std::exception&){
+                    local_eligible=false;local_ineligible_reason="LOCAL_METADATA_INELIGIBLE";break;
+                }
+            }
+        }
         shadow_enabled=opts.cold_seek_shadow;
         shadow_cap=opts.cold_seek_packet_cap;
-        if(shadow_enabled||fast_preview){
+        if(shadow_enabled||(fast_preview&&!local_proof)){
             require(full_clip&&opts.progressive&&paths.size()==1&&shadow_cap>0&&shadow_cap<=256,"COLD_SHADOW_SCOPE");
             // Candidate parser failures are diagnostic fallback, not open failures.
             try{
@@ -560,6 +589,17 @@ struct NativeEngine::Impl {
                 if(fast_preview&&render&&r.indexed==0&&i==0){
                     auto* tex=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
                     if(tex){D3D11_TEXTURE2D_DESC desc{};tex->GetDesc(&desc);preview_seed_texture=desc;}
+                }
+                if(local_proof&&r.indexed==0&&local_eligible){
+                    auto& lane=local_lanes[i];
+                    if(!lane.map||pts!=lane.map->samples[lane.map->presentation[0].sample].pts){
+                        local_eligible=false;local_ineligible_reason="LOCAL_SEED_MISMATCH";
+                    }
+                    if(hw){
+                        auto* tex=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+                        if(tex){D3D11_TEXTURE2D_DESC desc{};tex->GetDesc(&desc);lane.seed_texture=desc;}
+                        else {local_eligible=false;local_ineligible_reason="LOCAL_SEED_TEXTURE";}
+                    }
                 }
                 normalized[i]=static_cast<double>(pts)*av_q2d(dec[i]->stream()->time_base);
                 if(aligned&&r.indexed==0){
@@ -740,7 +780,14 @@ struct NativeEngine::Impl {
            FAILED(budget_adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))
             return dec.size()==1;
         const auto& d=r.inputs[i].diag;
-        const auto estimate=uint64_t(d.width)*d.height*3*32+128ull*1024*1024;
+        uint64_t estimate=uint64_t(d.width)*d.height*3*32+128ull*1024*1024;
+        if(i<local_lanes.size()&&local_lanes[i].seed_texture){
+            const auto& seed=*local_lanes[i].seed_texture;
+            const auto pixels=uint64_t(seed.Width)*seed.Height;
+            if(seed.Format==DXGI_FORMAT_NV12||seed.Format==DXGI_FORMAT_P010)
+                estimate=(seed.Format==DXGI_FORMAT_NV12?((pixels*3+1)/2):pixels*3)*
+                    (uint64_t(seed.ArraySize)+2)+128ull*1024*1024;
+        }
         return info.Budget>info.CurrentUsage&&info.Budget-info.CurrentUsage>=estimate;
     }
     Decoder& navigation_decoder(size_t i){
@@ -765,6 +812,7 @@ struct NativeEngine::Impl {
     }
     void reset_navigation(size_t i,bool disable=false){
         if(i==0)candidate_guard.reset();
+        if(i<local_lanes.size())local_lanes[i].guard.reset();
         navigation_position[i].reset();navigation_origin[i]=0;navigation_dec[i].reset();
         if(disable)navigation_disabled[i]=1;
     }
@@ -781,6 +829,7 @@ struct NativeEngine::Impl {
         if(preserve&&!navigation_disabled[i]&&navigation_locks[i]){
             try{
                 if(i==0)candidate_guard.reset();
+                if(i<local_lanes.size())local_lanes[i].guard.reset();
                 auto& decoder=navigation_decoder(i);
                 auto* frame=resolve_existing_on(i,target,request,result,decoder,navigation_position[i],navigation_origin[i],false);
                 if(frame)++navigation_reads;
@@ -910,6 +959,92 @@ struct NativeEngine::Impl {
         result.shadow_ms=seconds(start)*1000;
         return proof;
     }
+    // Prove every member of a comparison set before publishing any of it.
+    // Reuse the secondary cursor per source; no additional decoder ownership.
+    bool local_candidate(const probe::NavRequest& request,NavResult& result){
+        result.shadow_attempted=true;
+        const auto start=Clock::now();
+        if(!local_eligible){result.shadow_reason=local_ineligible_reason;return false;}
+        auto set=std::make_shared<FrameSet>();
+        probe::IndexedRow row{};
+        bool continuations=true;
+        size_t current=0;
+        try{
+            require(local_eligible,"LOCAL_METADATA_INELIGIBLE");
+            size_t checkpoints=0;
+            const std::function<void()> checkpoint=[&]{
+                require(mailbox->current(request.generation),"LOCAL_CANCELLED");
+                require(seconds(start)<15.0&&++checkpoints<=500000,"LOCAL_WORK_LIMIT");
+            };
+            for(size_t i=0;i<dec.size();++i){
+                current=i;result.input=static_cast<int>(i);checkpoint();
+                auto& lane=local_lanes[i];
+                require(lane.map&&navigation_locks[i]&&!navigation_disabled[i],"LOCAL_SOURCE_UNAVAILABLE");
+                auto& candidate=navigation_decoder(i);
+                navigation_position[i].reset();navigation_origin[i]=0;
+                const bool continuation=lane.guard&&lane.guard->can_advance(request.ordinal);
+                size_t base=0;
+                if(continuation){base=lane.guard->packets();lane.guard->advance(request.ordinal,shadow_cap);}
+                else{
+                    continuations=false;
+                    lane.guard=std::make_unique<probe::mp4::CandidateGuard>(*lane.map,request.ordinal,shadow_cap);
+                    require(candidate.seek_to_pts(lane.guard->anchor_dts()),"LOCAL_KEY_SEEK_FAILED");
+                }
+                auto& guard=*lane.guard;
+                const std::function<void(const AVPacket&)> observe=[&](const AVPacket& p){
+                    guard.packet(p.pts,p.dts,p.pos,p.size,bool(p.flags&AV_PKT_FLAG_KEY),
+                        bool(p.flags&AV_PKT_FLAG_DISCARD),bool(p.flags&AV_PKT_FLAG_CORRUPT));
+                };
+                bool found=false;
+                while(auto* f=candidate.next(&checkpoint,&observe)){
+                    checkpoint();const auto pts=checked_pts(f,r.inputs[i].diag);
+                    validate_progressive_frame(f,i);require(f->decode_error_flags==0,"LOCAL_DECODE_ERROR");
+                    if(!guard.frame(pts))continue;
+                    if(hw){
+                        require(f->format==AV_PIX_FMT_D3D11&&lane.seed_texture,"LOCAL_TEXTURE");
+                        auto* texture=reinterpret_cast<ID3D11Texture2D*>(f->data[0]);
+                        require(texture,"LOCAL_TEXTURE");
+                        D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
+                        const auto& seed=*lane.seed_texture;
+                        ComPtr<ID3D11Device> device;texture->GetDevice(&device);
+                        require(device.Get()==dec.front()->gpu()->device&&
+                            reinterpret_cast<uintptr_t>(f->data[1])<desc.ArraySize&&
+                            desc.Width==seed.Width&&desc.Height==seed.Height&&desc.Format==seed.Format&&
+                            desc.MipLevels==seed.MipLevels&&desc.SampleDesc.Count==seed.SampleDesc.Count&&
+                            desc.BindFlags==seed.BindFlags,"LOCAL_TEXTURE_MISMATCH");
+                    }
+                    bool cacheable=false;retain(*set,f,cacheable);
+                    row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(f),frame_duration(f,i)};
+                    if(verify_end(request.ordinal,i))
+                        require(!candidate.next(&checkpoint,&observe),"LOCAL_EOF_MISMATCH");
+                    if(full_clip&&request.ordinal+1==total_sets)
+                        row[i].duration_seconds=progressive->local_final_tail(request.ordinal,row[i]);
+                    found=true;break;
+                }
+                result.shadow_packets+=guard.packets()-base;
+                require(found,"LOCAL_TARGET_NOT_DECODED");
+            }
+            if(hold_after_decode.load()){
+                held_generation.store(request.generation);
+                while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+            }
+            checkpoint();
+        }catch(const std::exception& e){
+            set.reset(); // release all retained GPU surfaces before destroying the codecs
+            const std::string why=e.what();
+            result.shadow_reason=!local_eligible?local_ineligible_reason:why;
+            const bool resource=why=="NAV_CURSOR_GPU_BUDGET"||why=="NAV_CURSOR_SOURCE_UNAVAILABLE"||why=="NAV_CURSOR_SOURCE_MISMATCH";
+            if(resource){local_eligible=false;local_ineligible_reason=why;}
+            for(size_t i=0;i<local_lanes.size();++i)if(local_lanes[i].guard||i==current)reset_navigation(i,resource&&i==current);
+            result.shadow_ms=seconds(start)*1000;
+            return false;
+        }
+        // Conflicting evidence is a fault, not an ordinary candidate rejection.
+        local_proof->put_row(request.ordinal,row);
+        set->bytes=0;result.set=std::move(set);result.locally_verified=true;
+        result.candidate_continuation=continuations;result.shadow_ms=seconds(start)*1000;
+        return true;
+    }
     // Only the existing decode worker extends the index. An unverified jump
     // advances from the contiguous frontier, not from an estimated ordinal.
     // Cancellation may leave a valid complete row committed, but never a partial row.
@@ -922,19 +1057,16 @@ struct NativeEngine::Impl {
         // Normal sequential play remains on the primary cursor. Only a
         // non-contiguous target uses sparse local proof; global reconciliation
         // remains independent and can retire that proof later.
-        const bool local_request=local_proof&&preview_eligible&&target>initial_frontier;
+        const bool local_request=local_proof&&(!render||(verified_render_ready.load()&&!preview_render_disabled.load()))&&target>initial_frontier;
         const bool preview_request=!local_proof&&!request.paced&&target>=initial_frontier;
-        if(!index_only&&(local_request||(preview_request&&(shadow_enabled||preview_eligible)))){
+        if(!index_only&&local_request){
+            if(local_candidate(request,result))return mailbox->current(request.generation);
+            if(!mailbox->current(request.generation))return false;
+        }
+        if(!index_only&&preview_request&&(shadow_enabled||preview_eligible)){
             shadow=cold_candidate(request,result);
             if(!mailbox->current(request.generation))return false;
-            if(result.provisional){
-                if(local_request){
-                    require(result.candidate_sample.has_value(),"LOCAL_PROOF_MISSING");
-                    local_proof->put(target,*result.candidate_sample);
-                    result.locally_verified=true;result.provisional=false;
-                }
-                return true;
-            }
+            if(result.provisional)return true;
         }
         if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
         // A partially indexed full clip must re-establish its origin cursor
@@ -964,14 +1096,19 @@ struct NativeEngine::Impl {
             for(size_t n=progressive->size();n<=target;++n){
                 require(n>0,"PROGRESSIVE_SEED_MISSING");
                 probe::IndexedRow row{};
+                // A spare multi-source row must be atomic even if a new
+                // generation arrives between sources. Before first decode
+                // it is cancellable; afterwards finish the bounded row and
+                // (if limiting tail) actual EOF without publication.
+                const bool complete_idle_row=index_only&&origin_required()&&(local_proof||n+1<total_sets);
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
-                    if(!mailbox->current(request.generation))return false;
+                    if(!mailbox->current(request.generation)&&!(complete_idle_row&&i>0))return false;
                     // New rows must originate from a contiguous decode from the
                     // seed, not a potentially incomplete open-GOP seek landing.
                     if((position[i]!=std::optional<size_t>{n-1}||(origin_required()&&!from_origin[i]))&&
                        !resolve_existing(i,n-1,request,result,origin_required()))return false;
-                    if(!mailbox->current(request.generation))return false;
+                    if(!mailbox->current(request.generation)&&!(complete_idle_row&&i>0))return false;
                     const bool origin=from_origin[i];
                     position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
@@ -981,8 +1118,13 @@ struct NativeEngine::Impl {
                     row[i]={pts,pts*av_q2d(dec[i]->stream()->time_base),hw?0:luma_hash(frame),frame_duration(frame,i)};
                     if(n==target&&!index_only)retain(*set,frame,cacheable);
                     require(!origin_required()||origin,"FULL_CLIP_INDEX_CURSOR_UNVERIFIED");
+                    if(complete_idle_row&&local_proof&&dec.size()>1&&i==0&&hold_idle_after_decode.load()){
+                        held_idle_generation.store(request.generation);
+                        while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
+                        hold_idle_after_decode.store(false);
+                    }
                     if(verify_end(n,i)){
-                        if(!mailbox->current(request.generation))return false;
+                        if(!mailbox->current(request.generation)&&!complete_idle_row)return false;
                         require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     }
 
@@ -993,7 +1135,7 @@ struct NativeEngine::Impl {
                 // authoritative even if a foreground command preempts publication.
                 // Preserve its physical decoder cursor; never publish a frame,
                 // advance a logical position, or waive actual EOF verification.
-                const bool preserve_idle=index_only&&origin_required()&&!final;
+                const bool preserve_idle=complete_idle_row;
                 if(preserve_idle&&hold_idle_after_decode.load()){
                     held_idle_generation.store(request.generation);
                     while(hold_idle_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
@@ -1003,14 +1145,24 @@ struct NativeEngine::Impl {
                 if(preempted&&!preserve_idle)return false;
                 if(local_proof&&local_proof->get(n)){
                     try{
-                        auto evidence=row[0];
-                        if(final)evidence.duration_seconds=progressive->local_final_tail(n,evidence);
-                        local_proof->check_global(n,evidence);
+                        auto evidence=row;
+                        if(final&&full_clip)evidence[0].duration_seconds=progressive->local_final_tail(n,evidence[0]);
+                        local_proof->check_global_row(n,evidence);
                     }
                     catch(...){local_proof_fault.store(true);throw;}
                 }
                 progressive->append(n,row,final);
-                if(local_proof)local_proof->retire(n);
+                if(local_proof){
+                    local_proof->retire(n);
+                    if(local_eligible)for(size_t i=0;i<local_lanes.size();++i){
+                        auto& lane=local_lanes[i];
+                        if(!lane.map||row[i].pts!=lane.map->samples[lane.map->presentation[n].sample].pts){
+                            local_eligible=false;local_ineligible_reason="LOCAL_MAP_GLOBAL_MISMATCH";
+                            if(local_proof->size()){local_proof_fault.store(true);throw std::runtime_error("LOCAL_PROOF_GLOBAL_MISMATCH");}
+                            break;
+                        }
+                    }
+                }
                 if(preempted)++idle_preempted_rows;
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
@@ -1093,8 +1245,8 @@ struct NativeEngine::Impl {
             if(work->idle){
                 idle_decode_work.fetch_add(result.decoded);
                 if(!result.error.empty()){
-                    ++idle_failures;
                     if(local_proof&&local_proof->size())local_proof_fault.store(true);
+                    ++idle_failures;
                 }
                 else if(!cancelled){++idle_rows;if(work->during_play)++idle_play_rows;}
                 continue;
@@ -1142,7 +1294,7 @@ struct NativeEngine::Impl {
             if(!result->error.empty())throw std::runtime_error(result->error);
             require(result->set&&result->set->frames.size()==r.inputs.size(),"NAV_INCOMPLETE_SET");
             r.decode_work+=result->decoded;r.origin_replay_work+=result->origin_replayed;
-            if(fast_preview&&result->shadow_attempted){
+            if((fast_preview||local_proof)&&result->shadow_attempted){
                 ++r.cold_preview_attempts;r.cold_preview_packets+=result->shadow_packets;
                 r.cold_preview_ms+=result->shadow_ms;
                 if(!result->provisional&&!result->locally_verified)++r.cold_preview_fallbacks;
@@ -1174,7 +1326,7 @@ struct NativeEngine::Impl {
                 pending=false;r.active_input=-1;
                 return true;
             }
-            if(result->shadow_attempted&&!fast_preview){
+            if(result->shadow_attempted&&!fast_preview&&!local_proof){
                 ++r.shadow_attempts;r.shadow_packets+=result->shadow_packets;r.shadow_ms+=result->shadow_ms;
                 if(result->shadow_matched)++r.shadow_matches;else ++r.shadow_fallbacks;
                 r.shadow_reason=result->shadow_reason;
@@ -1185,10 +1337,22 @@ struct NativeEngine::Impl {
             else {
                 if(render){
                     std::vector<AVFrame*> frames;for(const auto& f:result->set->frames)frames.push_back(f.get());
-                    if(hdr_renderer){hdr_renderer->draw(frames);hdr_renderer->present(paced);}
-                    else{renderer->draw(frames,static_cast<UINT>(r.accepted+r.cold_preview_presented));renderer->present(paced);}
+                    try{
+                        if(hdr_renderer)hdr_renderer->draw(frames);
+                        else renderer->draw(frames,static_cast<UINT>(r.accepted+r.cold_preview_presented));
+                    }catch(const std::exception&){
+                        if(!result->locally_verified)throw;
+                        preview_render_disabled.store(true);
+                        ++r.local_proof_fallbacks;r.cold_preview_reason="LOCAL_RENDER_FALLBACK";
+                        if(paced){--r.play_sets;finish_clock();clock_started=false;play_start=desired;}
+                        generation=mailbox->start(desired,range_end,paced,false);
+                        issued=progress_at=Clock::now();progress_count=progressive->size();
+                        observed_worker_progress=worker_progress.load();r.active_input=-1;
+                        return false;
+                    }
+                    if(hdr_renderer)hdr_renderer->present(paced);else renderer->present(paced);
                     ++r.accepted_present;
-                    if(fast_preview)verified_render_ready.store(true);
+                    if(fast_preview||local_proof)verified_render_ready.store(true);
                 }
                 if(paced){
                     ++r.play_accepted;if(render)++r.play_presented;
@@ -1347,11 +1511,14 @@ EngineSnapshot NativeEngine::snapshot()const{
         s.locally_verified_position=s.position&&*s.position>=i.progressive->size()&&i.local_proof->get(*s.position).has_value();
     }
     if(i.pending)s.target=i.desired;
-    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
+    s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;
+    if(s.locally_verified_position&&s.position&&*s.position<s.indexed_sets)s.locally_verified_position=false;
+    s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
     s.idle_index_pending=i.idle_index&&(s.state==EngineState::paused||(i.local_proof&&s.state==EngineState::ended))&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load()
         &&(!i.fast_preview||!s.provisional_position||s.indexed_sets<*s.provisional_position);
+    if(i.local_proof_fault.load()&&(s.state==EngineState::paused||s.state==EngineState::ended))s.idle_index_pending=true;
     s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
     if(!i.r.inputs.empty()){
         auto& d=i.r.inputs.front().diag;const auto extent=probe::display_extent(d.width,d.height,d.phone_preview?d.rotation_quarters:0);

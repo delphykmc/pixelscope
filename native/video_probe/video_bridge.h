@@ -93,6 +93,9 @@ PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv
  * No existing ABI struct or default OPEN behavior changes. */
 // Additive: 2–4 progressive ordinal sources; zero means common full range.
 PV_API pv_result PV_CALL pv_submit_open_phone_compare(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Local proof: single full clip or 2–4 ordinal comparison sources.
+ * Existing v1 open/status exports retain their original semantics. */
+PV_API pv_result PV_CALL pv_submit_open_local_proof(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_submit_open_fast_preview(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 /* Additive aligned progressive OPEN. offsets[i] is a signed frame offset
  * relative to source 0; source 0 must be zero. Copy count offsets during
@@ -114,6 +117,9 @@ PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status
  * preview_ordinal is zero. Never treat preview_ordinal as verified. */
 PV_API pv_result PV_CALL pv_get_status_with_preview(pv_session* session,pv_status* out_status,
     uint32_t* out_has_preview,uint64_t* out_preview_ordinal);
+/* Atomic position status with distinct local evidence, never a provisional position. */
+PV_API pv_result PV_CALL pv_get_status_with_local_proof(pv_session* session,pv_status* out_status,
+    uint32_t* locally_verified_position,uint64_t* locally_verified_sets);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);
 /* Also requests cooperative cancellation of an active OPEN between safe
  * decode/index checkpoints. Blocking driver/demux calls may still finish first. */

@@ -140,6 +140,7 @@ class VideoViewer(QMainWindow):
         self._phone_comparison = False
         self._frame_offsets: tuple[int, ...] | None = None
         self._fast_preview = False
+        self._local_proof = False
         self._hwnd = 0
         self._fatal_runtime = False
         self._cancel_load = False
@@ -169,10 +170,10 @@ class VideoViewer(QMainWindow):
             "Range is a nominal frame budget; HDR is shown as an SDR preview."
         )
         toolbar.addWidget(self.phone_compare)
-        self.fast_seek = QCheckBox("Fast seek (preview)")
+        self.fast_seek = QCheckBox("Fast seek")
         self.fast_seek.setToolTip(
-            "Experimental: single Full clip only. Unverified frames are marked; "
-            "Play verifies the target first. Requires matching candidate native runtime."
+            "Local frame proof for a single Full clip or Phone comparison (2–4 sources). "
+            "Play need not wait for the full index; unsupported sources use exact verification."
         )
         toolbar.addWidget(self.fast_seek)
         self.close_button = QPushButton("Close videos")
@@ -237,6 +238,7 @@ class VideoViewer(QMainWindow):
         self._timer = QTimer(self)
         self._timer.setInterval(15)
         self._timer.timeout.connect(self._tick)  # type: ignore[attr-defined]
+        self.phone_compare.toggled.connect(self._refresh)  # type: ignore[attr-defined]
         self.prefix.valueChanged.connect(self._refresh)  # type: ignore[attr-defined]
         self._refresh()
 
@@ -385,7 +387,8 @@ class VideoViewer(QMainWindow):
         self._paths, self._seconds = paths, seconds
         self._frame_offsets = frame_offsets
         self._phone_comparison = compare
-        self._fast_preview = self.fast_seek.isChecked() and seconds == 0 and len(paths) == 1
+        self._fast_preview = False
+        self._local_proof = self.fast_seek.isChecked() and (compare or (seconds == 0 and len(paths) == 1))
         if len(paths) == 1:
             scope = "Full clip" if seconds == 0 else f"First {seconds} s"
             self.sources.setText(
@@ -458,6 +461,7 @@ class VideoViewer(QMainWindow):
             self._hwnd,
             self._frame_offsets,
             fast_preview=self._fast_preview,
+            **({"local_proof": True} if self._local_proof else {}),
             **({"phone_compare": True} if self._phone_comparison else {}),
         )
         if playback.closing or playback.faulted:
@@ -615,13 +619,13 @@ class VideoViewer(QMainWindow):
         self.manual_alignment.setEnabled(
             not busy and not self._window_close and not self._fatal_runtime
         )
-        if not busy and self.prefix.value() > 0:
+        if not busy and self.prefix.value() > 0 and not self.phone_compare.isChecked():
             self.fast_seek.setChecked(False)
         self.fast_seek.setEnabled(
             not busy
             and not self._window_close
             and not self._fatal_runtime
-            and self.prefix.value() == 0
+            and (self.prefix.value() == 0 or self.phone_compare.isChecked())
         )
         self.close_button.setEnabled(busy and not (playback and playback.faulted))
         self.play_button.setEnabled(interactive)
@@ -643,6 +647,8 @@ class VideoViewer(QMainWindow):
             label = f"Frame {position} / {count}"
             if provisional is not None:
                 label += " · Preview (unverified)"
+            elif s.locally_verified_position:
+                label += " · Local proof"
             label += f" · verified {s.indexed_sets}"
             if s.container_sets is not None:
                 if s.indexed_sets < count:
@@ -729,7 +735,7 @@ class VideoViewer(QMainWindow):
                 if self._error == "METADATA_PREFLIGHT_REJECTED"
                 else ""
             )
-            if self._error == "FAST_PREVIEW_RUNTIME_UNAVAILABLE":
+            if self._error in ("FAST_PREVIEW_RUNTIME_UNAVAILABLE", "LOCAL_PROOF_RUNTIME_UNAVAILABLE"):
                 hint = "Disable Fast seek (preview), or use the matching candidate runtime. "
             if self._error == "PHONE_COMPARISON_RUNTIME_UNAVAILABLE":
                 hint = (
@@ -779,6 +785,8 @@ class VideoViewer(QMainWindow):
             )
             if provisional is not None:
                 metrics = "Unverified preview · " + metrics
+            elif s.locally_verified_position:
+                metrics = "Local proof · " + metrics
             elif playback and playback.fast_preview and s.state == State.READY:
                 metrics = "No active frame (last image may remain) · " + metrics
             if self._runtime_ms is not None:

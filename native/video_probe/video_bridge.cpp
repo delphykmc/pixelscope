@@ -80,7 +80,7 @@ struct pv_session{
     BridgeMailbox<Command> queue;
     pv_status status{};
     uint64_t expected_sets=0,container_sets=0;
-    uint32_t has_preview=0;uint64_t preview_ordinal=0;
+    uint32_t has_preview=0,has_local=0;uint64_t preview_ordinal=0,local_sets=0;
     unsigned aligned_count=0;
     std::array<uint64_t,4> aligned_start{};
     std::array<double,4> aligned_seed_seconds{};
@@ -102,6 +102,7 @@ struct pv_session{
         status.state=translate(s.state);status.renderer_attached=s.renderer_attached?1u:0u;
         status.has_position=s.position.has_value()?1u:0u;status.position=s.position.value_or(0);
         has_preview=s.provisional_position.has_value()?1u:0u;preview_ordinal=s.provisional_position.value_or(0);
+        has_local=s.locally_verified_position?1u:0u;local_sets=s.locally_verified_sets;
         status.has_target=s.target.has_value()?1u:0u;status.target=s.target.value_or(0);
         status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;container_sets=s.container_sets;
         aligned_count=s.aligned_count;aligned_start=s.aligned_start;aligned_seed_seconds=s.aligned_seed_seconds;
@@ -123,7 +124,7 @@ struct pv_session{
             c.open.open_cancel=&cancel_open;
             // Only the host-rendered progressive Viewer opts into idle warmup.
             // SW/HW throughput probes retain their exact original semantics.
-            c.open.idle_index=c.open.progressive&&c.open.mode==DecodeMode::render;
+            c.open.idle_index=c.open.progressive&&(c.open.mode==DecodeMode::render||c.open.local_proof_playback);
             open_checkpoint(&cancel_open);
             engine.open(c.open);
             open_checkpoint(&cancel_open);
@@ -149,7 +150,7 @@ struct pv_session{
                 if(queue.closing())break;
                 command=queue.take();sync_queue();
                 if(command&&command->kind==PV_CMD_OPEN&&status.state==PV_STATE_CLOSED)status.state=PV_STATE_OPENING;
-                if(command&&command->kind==PV_CMD_CLOSE){status.state=PV_STATE_CLOSING;has_preview=0;preview_ordinal=0;}
+                if(command&&command->kind==PV_CMD_CLOSE){status.state=PV_STATE_CLOSING;has_preview=0;preview_ordinal=0;has_local=0;local_sets=0;}
             }
             if(command){
                 uint32_t outcome=PV_DONE_OK;char reason[PV_ERROR_CAPACITY]{};
@@ -170,10 +171,12 @@ struct pv_session{
                 catch(const std::exception&){delay=-1;} // engine enters Faulted
                 const auto s=engine.snapshot();
                 std::lock_guard<std::mutex> lock(mutex);publish(s);
-            }else if(current.state==EngineState::paused){
-                // Publish real committed row counts, including the final row.
-                std::lock_guard<std::mutex> lock(mutex);publish(current);
-                if(current.idle_index_pending)delay=.1;
+            }else if(current.state==EngineState::paused||current.state==EngineState::ended){
+                // Local evidence may be reconciled (or fault) while idle/ended.
+                try{engine.tick();}catch(const std::exception&){}
+                const auto updated=engine.snapshot();
+                std::lock_guard<std::mutex> lock(mutex);publish(updated);
+                if(updated.idle_index_pending)delay=.1;
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -195,7 +198,7 @@ struct pv_session{
         if(queue.active())queue.complete(PV_DONE_FAILED,"BRIDGE_OWNER_UNEXPECTED");
         queue.shutdown();
         status.state=PV_STATE_STOPPED;status.renderer_attached=0;status.has_position=status.has_target=0;
-        status.position=status.target=0;has_preview=0;preview_ordinal=0;status.indexed_sets=0;expected_sets=0;container_sets=0;status.width=status.height=0;status.fps=0;
+        status.position=status.target=0;has_preview=0;preview_ordinal=0;has_local=0;local_sets=0;status.indexed_sets=0;expected_sets=0;container_sets=0;status.width=status.height=0;status.fps=0;
         error_text(status.error,terminal);stopped=true;sync_queue();
     }
 };
@@ -206,16 +209,17 @@ extern "C" pv_result PV_CALL pv_create(pv_session** out){
     try{*out=new pv_session;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
 static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive,
-                             const int32_t* offsets=nullptr,uint32_t count=0,bool fast_preview=false,bool phone_compare=false){
+                             const int32_t* offsets=nullptr,uint32_t count=0,bool fast_preview=false,bool phone_compare=false,bool local_proof=false){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;const auto valid=validate(options);if(valid!=PV_OK)return valid;
     if(options->reserved||options->mode>PV_MODE_RENDER||options->stream_count<1||options->stream_count>PV_MAX_STREAMS||
        (options->index_seconds==0&&(!progressive||(!phone_compare&&options->stream_count!=1)))||options->index_seconds>600||options->cache_mib>128||options->preview>1||
        (options->mode==PV_MODE_RENDER&&!options->hwnd))return PV_INVALID_ARGUMENT;
     if(phone_compare&&(!progressive||offsets||fast_preview||options->stream_count<2))return PV_INVALID_ARGUMENT;
+    if(local_proof&&(!progressive||offsets||fast_preview||(!phone_compare&&(options->stream_count!=1||options->index_seconds!=0))))return PV_INVALID_ARGUMENT;
     if(offsets&&(!progressive||count!=options->stream_count||count<2||!options->index_seconds))return PV_INVALID_ARGUMENT;
     if(fast_preview&&(!progressive||offsets||options->stream_count!=1||options->index_seconds!=0))return PV_INVALID_ARGUMENT;
     try{
-        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;c.open.phone_compare=phone_compare;c.open.cold_seek_fast_preview=fast_preview;
+        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;c.open.phone_compare=phone_compare;c.open.cold_seek_fast_preview=fast_preview;c.open.local_proof_playback=local_proof;
         if(offsets)c.open.frame_offsets.assign(offsets,offsets+count);
         c.open.mode=options->mode==PV_MODE_SW?DecodeMode::software:options->mode==PV_MODE_HW?DecodeMode::hardware:DecodeMode::render;
         c.open.index_seconds=static_cast<int>(options->index_seconds);c.open.cache_mib=options->cache_mib;c.open.preview=options->preview!=0;
@@ -236,6 +240,12 @@ extern "C" pv_result PV_CALL pv_submit_open_progressive(pv_session* s,const pv_o
 }
 extern "C" pv_result PV_CALL pv_submit_open_phone_compare(pv_session* s,const pv_open_options* options,uint64_t* id){
     return submit_open(s,options,id,true,nullptr,0,false,true);
+}
+extern "C" pv_result PV_CALL pv_submit_open_local_proof(pv_session* s,const pv_open_options* options,uint64_t* id){
+    if(!options){if(id)*id=0;return PV_INVALID_ARGUMENT;}
+    // Only read stream_count after checking the versioned options layout.
+    const auto valid=validate(options);if(valid!=PV_OK){if(id)*id=0;return valid;}
+    return submit_open(s,options,id,true,nullptr,0,false,options->stream_count>1,true);
 }
 extern "C" pv_result PV_CALL pv_submit_open_fast_preview(pv_session* s,const pv_open_options* options,uint64_t* id){
     return submit_open(s,options,id,true,nullptr,0,true);
@@ -279,6 +289,15 @@ extern "C" pv_result PV_CALL pv_get_status_with_preview(pv_session* s,pv_status*
         return PV_OK;
     }catch(...){return PV_INTERNAL;}
 }
+extern "C" pv_result PV_CALL pv_get_status_with_local_proof(pv_session* s,pv_status* out,uint32_t* has_local,uint64_t* local_sets){
+    if(!s||!has_local||!local_sets)return PV_INVALID_ARGUMENT;
+    const auto valid=validate(out);if(valid!=PV_OK)return valid;
+    try{
+        std::lock_guard<std::mutex> lock(s->mutex);
+        *out=s->status;*has_local=s->has_local;*local_sets=s->local_sets;
+        return PV_OK;
+    }catch(...){return PV_INTERNAL;}
+}
 extern "C" pv_result PV_CALL pv_poll_completion(pv_session* s,pv_completion* out){
     if(!s)return PV_INVALID_ARGUMENT;const auto valid=validate(out);if(valid!=PV_OK)return valid;
     try{std::lock_guard<std::mutex> lock(s->mutex);if(!s->queue.poll(*out))return PV_EMPTY;s->sync_queue();return PV_OK;}catch(...){return PV_INTERNAL;}
@@ -289,7 +308,7 @@ extern "C" pv_result PV_CALL pv_request_shutdown(pv_session* s){
         std::lock_guard<std::mutex> lock(s->mutex);
         if(s->stopped||s->queue.closing())return PV_OK;
         s->cancel_open.store(true,std::memory_order_release);
-        s->queue.shutdown();s->status.state=PV_STATE_SHUTTING_DOWN;s->status.has_target=0;s->status.target=0;s->has_preview=0;s->preview_ordinal=0;
+        s->queue.shutdown();s->status.state=PV_STATE_SHUTTING_DOWN;s->status.has_target=0;s->status.target=0;s->has_preview=0;s->preview_ordinal=0;s->has_local=0;s->local_sets=0;
         s->sync_queue();s->wake.notify();return PV_OK;
     }catch(...){return PV_INTERNAL;}
 }
