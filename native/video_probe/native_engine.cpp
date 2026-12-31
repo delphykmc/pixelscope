@@ -842,7 +842,9 @@ struct NativeEngine::Impl {
         // 0: trusted short forward continuation. 1: ordinary keyframe seek.
         // 2: earliest seekable DTS. 3: actual cold OPEN, not another seek.
         // Only reopen a source whose original file identity is still locked.
-        const bool can_reopen=(full_clip||phone_compare)&&navigation_locks[i];
+        // Cold origin recovery is not the optional fast-navigation lane.
+        // A share-backed source with a verified index identity may reopen.
+        const bool can_reopen=(full_clip||phone_compare)&&index_locks[i];
         const bool allow_indexed_gap=progressive&&origin_required()&&!require_origin;
         const int last=can_reopen?3:2;
         for(int attempt=begin;attempt<=last;++attempt){
@@ -855,12 +857,12 @@ struct NativeEngine::Impl {
             cursor.reset();origin_cursor=false;
             if(attempt==3){
                 try{
-                    require(navigation_locks[i]->same(input_paths[i]),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+                    require(index_locks[i]->same(input_paths[i],false),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
                     if(hw&&!navigation_gpu_budget(i,true)){reason="NAV_ORIGIN_REOPEN_GPU_BUDGET";break;}
                     Diagnostics fresh;fresh.allow_vfr=true;
                     decoder.reopen_origin(utf8(input_paths[i].c_str()),render,fresh,
                         hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0);
-                    require(navigation_locks[i]->same(input_paths[i]),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+                    require(index_locks[i]->same(input_paths[i],false),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
                     ++origin_reopens;
                 }catch(const std::exception& e){
                     reason=std::string("NAV_ORIGIN_REOPEN_FAILED:")+e.what();break;
