@@ -1557,3 +1557,33 @@ non-adjacent jump seeks the reusable codec and constructs a new guard.
 Continuation never implies global prefix acceptance. Regression checks both
 buffered and new-packet successors, reject non-adjacent/out-of-range advances,
 and require one accepted native provisional continuation without a new codec.
+
+### V03d3 native-only local-proof experiment
+
+Stacked on V03d2. Separate predicted sample map, sparse locally decoded
+proof, and authoritative contiguous prefix. A C++ opt-in experiment only:
+no C ABI, app pin, packaging, or phone comparison behavior changes.
+For eligible single-source MP4, a bounded packet/frame guard and actual
+decoded PTS prove the requested ordinal. Consecutive PLAY requests reuse
+the same candidate decoder, scheduling from actual decoded timestamps.
+Locally accepted positions carry a distinct C++ snapshot status, never
+extend global prefix or enter the authoritative frame cache. At the final
+local ordinal require decoder EOF. If candidate eligibility or bounded
+decode fails, use the existing authoritative path. A prior local/global
+identity contradiction is a session fault, not silent frame relabeling.
+
+Idle global indexing reconciles sparse rows and retires evidence after
+append; it remains paused/ended-only in this experiment, not yet
+concurrent with active PLAY. No additional persistent decoder beyond
+V03d2's secondary cursor. CFR/VFR native SW regression keeps the global
+prefix at its seed during far seek and PLAY to EOF, requires a single
+reused codec and no origin decode work, and then checks independent global
+reconciliation without another presentation. A deliberately small packet
+budget exercises verified fallback. Portable sparse proof tests check
+duplicate identity, conflicting PTS/luma and retirement.
+
+Remaining before owner validation: integrate local proof status into the
+bridge/viewer, concurrent bounded background verification, eligible phone
+multi-source ordinal maps and all-stream atomic proof, GPU/HLG render
+qualification, latency gates and explicit safe fallback behavior. No
+new owner artifact or test is requested for this isolated experiment.
