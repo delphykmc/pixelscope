@@ -124,11 +124,11 @@ class State(IntEnum):
 
 
 class VideoError(RuntimeError):
-    """Stable diagnostic code; no untrusted native text or local file paths."""
+    """Stable diagnostic code with optional trusted host-generated detail."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, detail: str = "") -> None:
         self.code = code
-        super().__init__(code)
+        super().__init__(f"{code}: {detail}" if detail else code)
 
 
 class NativeCallFault(VideoError):
@@ -153,6 +153,14 @@ def bind(lib: Any) -> Any:
             "pv_create": [c.POINTER(PTR)],
             "pv_submit_open": [PTR, c.POINTER(Open), c.POINTER(U64)],
             "pv_submit_open_progressive": [PTR, c.POINTER(Open), c.POINTER(U64)],
+            "pv_submit_open_aligned": [
+                PTR,
+                c.POINTER(Open),
+                c.POINTER(c.c_int32),
+                U32,
+                c.POINTER(U64),
+            ],
+            "pv_get_alignment_seed": [PTR, U32, c.POINTER(U64), c.POINTER(c.c_double)],
             "pv_get_expected_sets": [PTR, c.POINTER(U64)],
             "pv_get_container_sets": [PTR, c.POINTER(U64)],
             "pv_submit": [PTR, U32, U64, c.POINTER(U64)],
@@ -165,6 +173,31 @@ def bind(lib: Any) -> Any:
             fn.argtypes, fn.restype = args, U32
     except AttributeError:
         raise VideoError("ABI_EXPORT_MISSING") from None
+    # Additive exports are optional until the new runtime is pinned. Bind
+    # only when both are present; legacy runtimes retain the v1 contract.
+    optional = {
+        "pv_submit_open_fast_preview": [PTR, c.POINTER(Open), c.POINTER(U64)],
+        "pv_get_status_with_preview": [PTR, c.POINTER(Status), c.POINTER(U32), c.POINTER(U64)],
+    }
+    if all(callable(getattr(lib, name, None)) for name in optional):
+        for name, args in optional.items():
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, U32
+    local = {
+        "pv_submit_open_local_proof": [PTR, c.POINTER(Open), c.POINTER(U64)],
+        "pv_get_status_with_local_proof": [PTR, c.POINTER(Status), c.POINTER(U32), c.POINTER(U64)],
+    }
+    if all(callable(getattr(lib, name, None)) for name in local):
+        for name, args in local.items():
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, U32
+    recovery = getattr(lib, "pv_get_recovery_counts", None)
+    if callable(recovery):
+        recovery.argtypes = [PTR, c.POINTER(U64), c.POINTER(U64), c.POINTER(U64)]
+        recovery.restype = U32
+    phone_open = getattr(lib, "pv_submit_open_phone_compare", None)
+    if callable(phone_open):
+        phone_open.argtypes, phone_open.restype = [PTR, c.POINTER(Open), c.POINTER(U64)], U32
     if lib.pv_abi_version() != 1:
         raise VideoError("ABI_VERSION")
     return lib

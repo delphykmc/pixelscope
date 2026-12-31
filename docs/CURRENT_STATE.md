@@ -1,5 +1,90 @@
 # PixelScope current state
 
+### 2026-12-31 PR #318 NAS identity runtime candidate
+
+Owner reported NAV_INDEX_SOURCE_LOCK with four phone clips stored on a
+corporate network share. New candidate keeps fast navigation local-only,
+but allows the independent oracle and bounded cold origin recovery to
+use a read-locked disk source with verified SMB-compatible 128-bit or
+legacy file identity. Windows build, SW regression, Qt-host test and
+artifact publication run 52939595118 passed. Pin native `ebb05e0a299e870afada66d72864aa876b29456e`,
+artifact `d119701fc839ef71c10ce2921a481c3e75559838`, DLL SHA256
+`86af1031cdbdb11c8a5af96170e3de63a93bdfa5ed530a1c2f30ba0e16cf973f` (verified against published bytes).
+The prior exact failure stage was not observed. Actual NAS identity,
+GPU recovery and full owner pytest remain merge gates; no merge or
+performance qualification is claimed.
+
+### 2026-12-31 PR #318 recovery review candidate runtime repinned
+
+Windows candidate build and publication run 52937630106 passed after fixing
+idle-only fault-injection scheduling. The source-qualified artifact is
+`0768711c6d225f1fc1e736bd9bf267f927d03496`, artifact commit `c4177323a471bbf913de96d1d1596fb240f5db56`, DLL SHA256
+`fb3bdfec3ddd172be4d18e706fbad8aa3021116d2a3f5857c45ca727b80b9340` (verified directly against the published DLL bytes).
+The app now pins this exact artifact. The previous
+RECOVERY_COUNTERS_RUNTIME_REQUIRED owner response was caused by the historical
+runtime pin still being in use after the prior candidate CI failed, not by
+a video failure. Stage using scripts/prepare_video_owner_runtime.ps1 from
+this app checkout and repeat the four-phone recovery smoke and full pytest.
+GPU throughput, actual recovery root cause, and owner validation remain
+unqualified. Do not merge before the gates.
+
+### 2026-12-31 PR #318 additional owner architecture review — merge gate reopened
+
+The two successful four-phone recovery smokes are historical evidence, not
+closure of the underlying decoder discontinuity. Owner cross-review requested
+bounded last-resort indexed gap recovery, independent PTS validation before
+append even with Fast Seek disabled, visible recovery counters and attempt
+context, GPU budget and fault-injection isolation, Qt snapshot mock repair,
+and paused/frontier-boundary recovery smoke. Candidate changes are staged;
+Windows native CI, a new immutable DLL pin, independent re-review and owner
+Windows validation remain required. The earlier runtime pin is not evidence
+for this correction.
+
+### 2026-12-31 Issue #265 V03 cumulative Video Viewer stability checkpoint (PR #318)
+
+PR #318 is the cumulative main-target integration candidate for the linear
+review stack #296–#318. The source-tested tip is `4a486335` on
+`video/v03d5-local-proof-integration`, based on main `5802730f`.
+Preserve the stack's commit and review history with a normal merge commit;
+do not individually merge intermediate runtime pins.
+
+Owner Windows D3D11VA four-phone seek/play/pause recovery smoke (12 cycles)
+returned `pass=true` on two consecutive attempts at that tested tip.
+Independent native and cumulative-stack reviews identified no remaining
+code blocker. Five PR workflows passed at the tested tip before retargeting.
+Runtime pin remains native `207ec33e`, immutable artifact `d2930e07`,
+DLL SHA256 `64d0dfacef3e9b1f1173a92a0d1997b3b9ec2a4648e9d6aa331bec47d7383d67`.
+The main-target CI and owner Windows full pytest merge gates are tracked
+in #318. This record is not a full-suite PASS or an assertion of merge.
+Fast Seek/resume latency, prefix/origin-seal delay and distinct-source 4K30
+performance remain separate optimization/qualification work under #265;
+the runtime manifest is not GPU-qualified. No Enterprise IQA or Handoff
+changes; no change to the previously qualified standalone performance
+baseline is claimed.
+
+### 2026-12-30 Issue #265 native Video Viewer (merged) / V03a/V03b and Viewer follow-up candidates
+
+V02g12 and still-image Active ordering fix merged via #295 (`5802730f`),
+with Owner Windows full pytest and seven aggregate CI workflows PASS. Runtime
+pin remains native source `5efaa066`, artifact `91136cb5` and the exact
+verified DLL SHA256 in `src/pixelscope/video/runtime.py`. V03a candidate
+keeps the engine frozen and exposes distinct-source tile order and normalized
+first-frame alignment; actual pinned SW and Owner tests passed on #296.
+V03b native candidate adds an additive signed-frame alignment OPEN with
+bounded common overlap; Viewer candidate binds the exact new DLL and exposes
+manual OPEN-time offsets and current per-source ordinal. Native SW CI and V03b2 Owner behavior passed. V03b3 host-only candidate
+presents the initial frame set, shows actual/indeterminate progress and separates
+runtime/open/first-frame timings. The exact V03b2 DLL pin is unchanged.
+V03b3 Owner behavior passed. V03b4 reuses the verified runtime across Viewer
+recreation in one process with path/inventory/metadata/module checks, not
+repeat hashing. V03b4 Owner behavior passed. V03c1 native candidate adds cancellable paused-only
+actual contiguous index warmup; immediate unverified jumps still use sequential
+decode. Windows native SW build passed and V03c2 binds the independently verified
+new artifact; Windows GPU/owner validation remains pending. Prioritize
+fast exact random seek and paused alignment changes before HDR multi-stream. Multi-source Full clip,
+analysis and runtime installation remain follow-ups.
+See the [Viewer integration plan](exec-plans/active/native-video-viewer-integration.md).
+
 ### 2026-12-29 Issue #265 native video engine PoC (merged)
 
 Owner-reported progressive startup ~500 ms versus 20–30 s, with expected

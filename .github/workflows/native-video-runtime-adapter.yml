@@ -8,6 +8,9 @@ on:
       - 'tests/ui/test_video_viewer.py'
       - 'src/pixelscope/ui/video_viewer.py'
       - 'scripts/video_native_runtime_smoke.py'
+      - 'scripts/prepare_video_owner_runtime.ps1'
+      - 'native/video_probe/ffmpeg-lock.json'
+      - 'native/video_probe/prepare-ffmpeg.ps1'
       - '.github/workflows/native-video-runtime-adapter.yml'
   workflow_dispatch:
 
@@ -48,17 +51,22 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "$PWD/src"
-          $pin = (& python -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or -not $pin.commit -or -not $pin.path -or -not $pin.sha) { throw 'Application pin unavailable' }
+          $pin = (& python -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(source=r.BRIDGE_SOURCE_COMMIT,commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256,sdk=r.SDK_SHA256)))') | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $pin.source -or -not $pin.commit -or -not $pin.path -or -not $pin.sha -or -not $pin.sdk) { throw 'Application pin unavailable' }
           "commit=$($pin.commit)" >> $env:GITHUB_OUTPUT
           "path=$($pin.path)" >> $env:GITHUB_OUTPUT
           "sha=$($pin.sha)" >> $env:GITHUB_OUTPUT
+          "source=$($pin.source)" >> $env:GITHUB_OUTPUT
+          "sdk=$($pin.sdk)" >> $env:GITHUB_OUTPUT
+          "manifest=phone-candidates/$($pin.source)/phone-seek-candidate.json" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.pin.outputs.commit }}
           path: temp/native-video-artifacts
           persist-credentials: false
-          sparse-checkout: ${{ steps.pin.outputs.path }}
+          sparse-checkout: |
+            ${{ steps.pin.outputs.path }}
+            ${{ steps.pin.outputs.manifest }}
           sparse-checkout-cone-mode: false
       - name: Install the actual pinned Qt host
         shell: pwsh
@@ -72,13 +80,29 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02e-sdk"
           $lock = Get-Content native/video_probe/ffmpeg-lock.json -Raw | ConvertFrom-Json
           $archive = Join-Path "$env:RUNNER_TEMP/v02e-sdk" $lock.archive
+          $env:PYTHONPATH = "$PWD/src"
+          python -c "import sys; from pixelscope.video.runtime import verify_sdk_manifest; verify_sdk_manifest(sys.argv[1])" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned SDK DLL manifest mismatch' }
           $clip = Join-Path $env:RUNNER_TEMP 'v02e-smoke-30.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -itsscale 0.8 -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy $clip
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture retime failed' }
           $env:PYTHONPATH = "$PWD/src"
           $bridge = Join-Path "$PWD/temp/native-video-artifacts" '${{ steps.pin.outputs.path }}'
           if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ steps.pin.outputs.sha }}') { throw 'App pin hash mismatch' }
-          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --bridge $bridge --video $clip
+          $manifest = Get-Content (Join-Path "$PWD/temp/native-video-artifacts" '${{ steps.pin.outputs.manifest }}') -Raw | ConvertFrom-Json
+          if ($manifest.source_commit -ne '${{ steps.pin.outputs.source }}' -or $manifest.bridge_sha256 -ne '${{ steps.pin.outputs.sha }}' -or $manifest.sdk_sha256 -ne '${{ steps.pin.outputs.sdk }}' -or $manifest.gpu_qualified -ne $false) { throw 'Source-qualified artifact manifest mismatch' }
+          & ./scripts/prepare_video_owner_runtime.ps1 -Python python -Archive $archive -Bridge $bridge -RuntimeDirectory "$env:RUNNER_TEMP/v02e-runtime"
+          $stagedBridge = Join-Path "$env:RUNNER_TEMP/v02e-runtime" 'pixelscope_video_bridge.dll'
+          $stagedWrite = (Get-Item -LiteralPath $stagedBridge).LastWriteTimeUtc
+          function git { throw 'Owner runtime reuse must not invoke Git' }
+          try {
+            & ./scripts/prepare_video_owner_runtime.ps1 -Python python -Archive $archive -RuntimeDirectory "$env:RUNNER_TEMP/v02e-runtime"
+          } finally {
+            Remove-Item Function:git -ErrorAction SilentlyContinue
+          }
+          if ((Get-Item -LiteralPath $stagedBridge).LastWriteTimeUtc -ne $stagedWrite) { throw 'Runtime reuse overwrote the staged DLL' }
+          if ([IO.Path]::GetFullPath($env:PIXELSCOPE_VIDEO_RUNTIME_DIR) -ne [IO.Path]::GetFullPath("$env:RUNNER_TEMP/v02e-runtime")) { throw 'Owner runtime environment not configured' }
+          python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip
           if ($LASTEXITCODE -ne 0) { throw 'Native runtime SW smoke failed' }
           python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --video $clip --seconds 0
           if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate full-clip adapter smoke failed' }
@@ -98,5 +122,56 @@ jobs:
           if (-not $report.pass -or $report.container_sets -ne 12 -or $report.expected_sets -ne 11 -or $report.ready_indexed -ne 1 -or $report.sw_end_position -ne 10) {
             throw 'Wrong edited-clip count in Python adapter'
           }
+          # Distinct content, different lengths and a nonzero timestamp origin.
+          # No GPU performance claim: the actual pinned adapter must deliver atomic sets.
+          $sources = @()
+          $colors = @('red','green','blue','yellow')
+          for ($i=0; $i -lt 4; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03a-source-$i.mp4"
+            $duration = 2 + $i
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "color=c=$($colors[$i]):size=320x240:rate=30:duration=$duration" -c:v libopenh264 -pix_fmt yuv420p -output_ts_offset $i $file
+            if ($LASTEXITCODE -ne 0) { throw "Distinct source generation failed: $i" }
+            $start = & (Join-Path $sdk 'bin/ffprobe.exe') -v error -select_streams v:0 -show_entries stream=start_time -of default=nw=1:nk=1 $file
+            if ($LASTEXITCODE -ne 0 -or [math]::Abs([double]$start - $i) -gt 0.001) {
+              throw "Distinct source PTS origin was not preserved: $i"
+            }
+            $sources += $file
+          }
+          foreach ($count in 2..4) {
+            $videoArgs = @()
+            foreach ($source in $sources[0..($count-1)]) { $videoArgs += @('--video', $source) }
+            $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 1 --qt-first @videoArgs
+            if ($LASTEXITCODE -ne 0) { throw "Distinct-source SW smoke failed: $count" }
+            $result | Write-Host
+            $report = $result | ConvertFrom-Json
+            if (-not $report.pass -or $report.stream_count -ne $count -or
+                $report.expected_sets -ne 30 -or $report.sw_play_accepted -ne 29 -or
+                $report.sw_replay_sets -ne 30 -or $report.sw_replay_accepted -ne 30 -or
+                $report.sw_end_position -ne 29 -or $report.sw_play_dropped -ne 0) {
+              throw "Distinct-source synchronized set accounting failed: $count"
+            }
+          }
+          # Exercise the feature through the exact app pin, not only a candidate DLL.
+          $phoneArgs = @()
+          foreach ($source in $sources) { $phoneArgs += @('--video', $source) }
+          $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 0 --phone-compare --qt-first @phoneArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned unequal phone comparison API smoke failed' }
+          $result | Write-Host
+          $report = $result | ConvertFrom-Json
+          if (-not $report.pass -or -not $report.phone_compare -or $report.stream_count -ne 4 -or
+              $report.expected_sets -ne 60 -or $report.sw_end_position -ne 59 -or
+              $report.sw_replay_accepted -ne 60 -or $report.sw_play_dropped -ne 0) {
+            throw 'Pinned four-source phone comparison result mismatch'
+          }
+          # Actual aligned API from the pinned bridge, with clipped overlap.
+          $alignmentArgs = @('--video',$sources[0],'--video',$sources[1],'--video',$sources[2],'--offset','0','--offset','3','--offset=-2')
+          $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 3 --qt-first @alignmentArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Aligned Qt-first adapter smoke failed' }
+          $result | Write-Host
+          $report = $result | ConvertFrom-Json
+          if (-not $report.pass -or $report.expected_sets -ne 58 -or
+              ($report.alignment_starts -join ',') -ne '2,5,0' -or
+              $report.sw_replay_accepted -ne 58 -or $report.sw_end_position -ne 57 -or
+              $report.sw_play_dropped -ne 0) { throw 'Aligned adapter result mismatch' }
           python -c "import sys; from pixelscope.video.diagnostics import inspect_rejected_sources; result = inspect_rejected_sources((sys.argv[1],), 600, sys.argv[2]); print(result); assert 'INSUFFICIENT_CLIP_DURATION' in result" $clip $archive
           if ($LASTEXITCODE -ne 0) { throw 'Pinned ffprobe rejection diagnostics failed' }

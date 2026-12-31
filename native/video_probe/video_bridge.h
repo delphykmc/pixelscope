@@ -85,11 +85,44 @@ PV_API pv_result PV_CALL pv_submit_open(pv_session* session,const pv_open_option
  * index_seconds=0 is a bounded full clip (single source; verified decoded
  * EOF determines playable count, with bounded shortfall from container count). Positive seconds retain CFR. */
 PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Additive opt-in single-source full-clip provisional navigation.
+ * A candidate may be displayed before the contiguous index verifies it.
+ * Existing status.position remains the last verified accepted position.
+ * Call pv_get_status_with_preview for the displayed candidate atomically.
+ * Play revalidates from the candidate ordinal; fallback is normal decode.
+ * No existing ABI struct or default OPEN behavior changes. */
+// Additive: 2–4 progressive ordinal sources; zero means common full range.
+PV_API pv_result PV_CALL pv_submit_open_phone_compare(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Local proof: single full clip or 2–4 ordinal comparison sources.
+ * Existing v1 open/status exports retain their original semantics. */
+PV_API pv_result PV_CALL pv_submit_open_local_proof(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+PV_API pv_result PV_CALL pv_submit_open_fast_preview(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
+/* Additive aligned progressive OPEN. offsets[i] is a signed frame offset
+ * relative to source 0; source 0 must be zero. Copy count offsets during
+ * admission, then verify the decoded seed and every common CFR row.
+ * Positive Range is capped by the estimated common overlap. Existing ABI
+ * structs, old OPEN symbols and zero-offset legacy behavior are unchanged. */
+PV_API pv_result PV_CALL pv_submit_open_aligned(pv_session* session,const pv_open_options* options,
+    const int32_t* offsets,uint32_t count,uint64_t* out_request_id);
+/* Actual selected seed PTS (seconds in that source's stream time base) and
+ * zero-based source ordinal. Available only after successful aligned OPEN. */
+PV_API pv_result PV_CALL pv_get_alignment_seed(pv_session* session,uint32_t stream,uint64_t* out_source_ordinal,double* out_pts_seconds);
 PV_API pv_result PV_CALL pv_get_expected_sets(pv_session* session,uint64_t* out_expected_sets);
 /* Full clip only: original container sample-table upper bound; zero otherwise. */
 PV_API pv_result PV_CALL pv_get_container_sets(pv_session* session,uint64_t* out_container_sets);
 PV_API pv_result PV_CALL pv_submit(pv_session* session,uint32_t command,uint64_t ordinal,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_get_status(pv_session* session,pv_status* out_status);
+/* Same atomic owner snapshot as pv_get_status, with a separate provisional
+ * position. All three outputs are required. When has_preview is zero,
+ * preview_ordinal is zero. Never treat preview_ordinal as verified. */
+PV_API pv_result PV_CALL pv_get_status_with_preview(pv_session* session,pv_status* out_status,
+    uint32_t* out_has_preview,uint64_t* out_preview_ordinal);
+/* Atomic position status with distinct local evidence, never a provisional position. */
+PV_API pv_result PV_CALL pv_get_status_with_local_proof(pv_session* session,pv_status* out_status,
+    uint32_t* locally_verified_position,uint64_t* locally_verified_sets);
+/* Additive numeric recovery diagnostics, cumulative within one OPEN epoch. */
+PV_API pv_result PV_CALL pv_get_recovery_counts(pv_session* session,uint64_t* indexed_gap_reads,
+    uint64_t* origin_reopens,uint64_t* origin_seals);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);
 /* Also requests cooperative cancellation of an active OPEN between safe
  * decode/index checkpoints. Blocking driver/demux calls may still finish first. */

@@ -27,9 +27,17 @@ def require(condition, code):
         raise VideoError(code)
 
 
-def run(runtime, video, seconds):
+def run(runtime, video, seconds, additional_videos=(), frame_offsets=None, phone_compare=False):
+    videos = (video, *additional_videos)
+    require(1 <= len(videos) <= 4, "SMOKE_SOURCE_COUNT")
+    require(seconds > 0 or len(videos) == 1 or phone_compare, "SMOKE_MULTI_REQUIRES_PREFIX")
+    require(not phone_compare or len(videos) >= 2, "SMOKE_PHONE_SOURCE_COUNT")
     session = runtime.create_session()
-    results = {}
+    results = {"stream_count": len(videos), "phone_compare": phone_compare}
+
+    def open_sources(paths):
+        extra = {"phone_compare": True} if phone_compare else {}
+        return session.open(paths, seconds=seconds, frame_offsets=frame_offsets, **extra)
 
     def command(request, allowed=(Outcome.OK,), timeout=60):
         require(request is not None, "SMOKE_BUSY")
@@ -58,7 +66,7 @@ def run(runtime, video, seconds):
             initial.state == State.CLOSED and not initial.renderer_attached, "SMOKE_INITIAL_STATUS"
         )
         results["initial_state"] = initial.state.name
-        first = session.open([video], seconds=seconds)
+        first = open_sources(videos)
         command(first, timeout=660 if seconds == 0 else 60)
         ready = session.snapshot()
         require(
@@ -70,7 +78,10 @@ def run(runtime, video, seconds):
         )
         results["expected_sets"] = ready.expected_sets
         results["ready_indexed"] = ready.indexed_sets
-        if seconds == 0:
+        if frame_offsets is not None:
+            results["alignment_starts"] = ready.alignment_starts
+            results["alignment_seed_pts"] = ready.alignment_seed_pts
+        if seconds == 0 and not phone_compare:
             require(ready.container_sets is not None, "SMOKE_CONTAINER_COUNT")
             results["container_sets"] = ready.container_sets
         ordinal = min(15, ready.expected_sets - 1)
@@ -100,9 +111,33 @@ def run(runtime, video, seconds):
         )
         results["sw_end_position"] = final.position
         results["sw_presented"] = final.play_presented
+        results["sw_play_sets"] = final.play_sets
+        results["sw_play_accepted"] = final.play_accepted
+        results["sw_play_dropped"] = final.play_dropped
+        # Frame zero was already accepted by SEEK; PLAY resumes at the next
+        # frame (or replays zero for a single-frame clip).
+        resumed_sets = max(1, ready.expected_sets - 1)
+        require(
+            final.play_sets == final.play_accepted == resumed_sets and final.play_dropped == 0,
+            "SMOKE_SW_SET_ACCOUNTING",
+        )
+        if len(videos) > 1:
+            # From ENDED, a second PLAY begins at zero. Check the entire
+            # prefix independently of the prior accepted seek.
+            command(session.submit(Command.PLAY))
+            replay = wait(ended, timeout=660 if seconds == 0 else seconds + 60)
+            results["sw_replay_sets"] = replay.play_sets - final.play_sets
+            results["sw_replay_accepted"] = replay.play_accepted - final.play_accepted
+            require(
+                results["sw_replay_sets"] == results["sw_replay_accepted"] == ready.expected_sets
+                and replay.position == ready.expected_sets - 1
+                and replay.play_dropped == 0
+                and replay.play_presented == 0,
+                "SMOKE_SW_REPLAY_ACCOUNTING",
+            )
         command(session.submit(Command.CLOSE))
         require(session.snapshot().state == State.CLOSED, "SMOKE_CLOSE")
-        second = session.open([video], seconds=seconds)
+        second = open_sources(videos)
         command(second, timeout=660 if seconds == 0 else 60)
         require(second.epoch == first.epoch + 1, "SMOKE_REOPEN_EPOCH")
         command(session.submit(Command.CLOSE))
@@ -111,12 +146,13 @@ def run(runtime, video, seconds):
             Path(video).with_name("pixelscope-nonexistent-" + str(time.time_ns()) + ".mp4")
         )
         rejected = command(
-            session.open([missing], seconds=seconds), (Outcome.FAILED, Outcome.REJECTED)
+            open_sources((*videos[:-1], missing)),
+            (Outcome.FAILED, Outcome.REJECTED),
         )
         results["invalid_open_outcome"] = rejected.outcome.name
         command(session.submit(Command.CLOSE))
         # Shutdown immediately after admission: OPEN may complete or cancel.
-        pending = session.open([video], seconds=seconds)
+        pending = open_sources(videos)
         require(pending is not None, "SMOKE_BUSY")
         session.request_shutdown()
         cancelled = command(pending, (Outcome.OK, Outcome.CANCELLED))
@@ -145,10 +181,22 @@ def main():
     parser.add_argument(
         "--bridge", type=Path, help="Stage pinned bridge + SDK into a new directory"
     )
-    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument(
+        "--video",
+        type=Path,
+        action="append",
+        required=True,
+        help="Source path; repeat for up to four synchronized SDR videos",
+    )
     parser.add_argument("--seconds", type=int, default=1)
     parser.add_argument(
+        "--offset", type=int, action="append", help="One signed frame offset per source"
+    )
+    parser.add_argument(
         "--qt-first", action="store_true", help="Create QApplication before DLL load"
+    )
+    parser.add_argument(
+        "--phone-compare", action="store_true", help="Unequal-length ordinal comparison"
     )
     args = parser.parse_args()
     app = None
@@ -166,7 +214,9 @@ def main():
                 runtime = executor.submit(load_runtime, args.runtime_dir, args.archive).result()
         else:
             runtime = load_runtime(args.runtime_dir, args.archive)
-        result = run(runtime, str(args.video.absolute()), args.seconds)
+        videos = tuple(str(path.absolute()) for path in args.video)
+        offsets = None if args.offset is None else tuple(args.offset)
+        result = run(runtime, videos[0], args.seconds, videos[1:], offsets, args.phone_compare)
         if app is not None:
             result["qt_first"] = True
     except (VideoError, OSError, ValueError) as exc:

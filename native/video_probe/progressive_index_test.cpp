@@ -1,8 +1,35 @@
 #include "progressive_index.hpp"
+#include "source_file_identity.hpp"
 #include <iostream>
 #include <stdexcept>
 static void check(bool ok){if(!ok)throw std::runtime_error("progressive contract");}
 int main(){
+    using probe::CursorStep;
+    // SMB may provide an extended ID but zero/unavailable legacy file index.
+    using probe::SourceIdentityMatch;
+    probe::SourceFileIdentity a{},b{};
+    a.extended=probe::SourceFileId128{12,{1}};
+    b.extended=a.extended;
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::same);
+    a.legacy=b.legacy=probe::SourceFileId64{12,34};
+    b.extended=probe::SourceFileId128{12,{2}};
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::changed);
+    b.extended.reset();
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::same);
+    b.legacy.reset();
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::unavailable);
+    // Owner observed target PTS==actual PTS with an ordinal gap.
+    check(probe::indexed_cursor_step(360,362,false,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step(360,362,false,false)==CursorStep::invalid);
+    check(probe::indexed_cursor_step({},362,true,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step({},1,true,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step(360,363,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(360,362,false,true,0)==CursorStep::invalid);
+    check(probe::indexed_cursor_step({},362,true,false)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(362,362,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(362,361,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(361,362,false,false)==CursorStep::contiguous);
+
     probe::ProgressiveIndex index({30,30},30,1);
     for(size_t n=0;n<30;++n){
         probe::IndexedRow row{};
@@ -90,6 +117,11 @@ int main(){
     auto wrong=row;wrong[0].duration_seconds=.1;
     rejected=false;try{fast.append(10,wrong,true);}catch(const std::runtime_error&){rejected=true;}
     check(rejected&&fast.size()==10);
+    check(std::abs(fast.local_final_tail(10,row[0])-1.0/30)<1e-9);
+    rejected=false;try{fast.local_final_tail(10,wrong[0]);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
+    auto slight=row;slight[0].duration_seconds+=.002;
+    check(std::abs(fast.local_final_tail(10,slight[0])-1.0/30)<1e-9);
     fast.append(10,row,true);
     check(fast.size()==11&&fast.find(0,10)==10);
     rejected=false;try{fast.append(11,row,true);}catch(const std::logic_error&){rejected=true;}
@@ -97,5 +129,27 @@ int main(){
     probe::ProgressiveIndex fast_one({30},2,1.0/30,true,1);
     row[0]={1,0,0,1/30.0};fast_one.append(0,row,true);
     check(fast_one.size()==1);
+    // Two valid 30fps streams with millisecond timestamps, one shifted by
+    // two source frames. The old strict duration extent would reject row 29.
+    probe::ProgressiveIndex aligned({30,30},30,1,false,0,true);
+    probe::ProgressiveIndex legacy({30,30},30,1);
+    bool legacy_rejected=false;
+    for(size_t n=0;n<30;++n){
+        probe::IndexedRow shifted{};
+        const auto a=static_cast<int64_t>(std::llround((n+2)*1000.0/30));
+        const auto b=static_cast<int64_t>(std::llround(n*1000.0/30));
+        shifted[0]={a,a/1000.0,0};
+        shifted[1]={b,b/1000.0,0};
+        if(n==29){
+            auto gap=shifted;gap[0].seconds+=.1;
+            rejected=false;try{aligned.append(n,gap);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected&&aligned.size()==29);
+        }
+        aligned.append(n,shifted);
+        try{legacy.append(n,shifted);}catch(const std::runtime_error&){
+            check(n==29);legacy_rejected=true;
+        }
+    }
+    check(aligned.size()==30&&legacy_rejected&&legacy.size()==29);
     std::cout<<"progressive verified prefix/transaction/PTS contract PASS\n";
 }

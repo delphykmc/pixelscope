@@ -2,6 +2,7 @@
 #include "probe_core.hpp"
 #include "hdr_preview.hpp"
 #include "hdr_shader.hpp"
+#include "phone_comparison.hpp"
 #include <d3dcompiler.h>
 
 namespace probe::hdr {
@@ -10,20 +11,25 @@ struct InputColor {
     AVColorRange range;
     AVChromaLocation chroma;
     unsigned rotation=0;
+    bool sdr=false;
 };
-inline InputColor stream_color(const AVCodecParameters& p) {
-    require(hdr_preview_compatible(p),"HDR_COLOR_METADATA_UNSUPPORTED");
-    return {p.color_trc,p.color_range,p.chroma_location};
+inline InputColor stream_color(const AVCodecParameters& p,bool sdr=false) {
+    require(sdr||hdr_preview_compatible(p),"HDR_COLOR_METADATA_UNSUPPORTED");
+    if(sdr)require(p.color_trc==AVCOL_TRC_UNSPECIFIED||p.color_trc==AVCOL_TRC_BT709||
+        p.color_trc==AVCOL_TRC_IEC61966_2_1,"PHONE_SDR_TRANSFER_UNSUPPORTED");
+    return {p.color_trc,p.color_range,p.chroma_location,0,sdr};
 }
 struct FrameInfo {
     UINT texture_width,texture_height,slice;
     ShaderParams sampling;
+    DXGI_FORMAT format=DXGI_FORMAT_P010;
 };
 inline FrameInfo inspect_frame(const AVFrame& f,const InputColor& input,ID3D11Device* device) {
     require(f.format==AV_PIX_FMT_D3D11&&f.data[0],"HDR_HARDWARE_FRAME_REQUIRED");
-    require(f.color_trc==AVCOL_TRC_UNSPECIFIED||f.color_trc==input.transfer,"HDR_TRANSFER_CHANGED");
-    require(f.colorspace==AVCOL_SPC_UNSPECIFIED||f.colorspace==AVCOL_SPC_BT2020_NCL,"HDR_MATRIX_CHANGED");
-    require(f.color_primaries==AVCOL_PRI_UNSPECIFIED||f.color_primaries==AVCOL_PRI_BT2020,"HDR_PRIMARIES_CHANGED");
+    require(f.color_trc==AVCOL_TRC_UNSPECIFIED||f.color_trc==input.transfer||
+        (input.sdr&&input.transfer==AVCOL_TRC_UNSPECIFIED&&(f.color_trc==AVCOL_TRC_BT709||f.color_trc==AVCOL_TRC_IEC61966_2_1)),"HDR_TRANSFER_CHANGED");
+    require(f.colorspace==AVCOL_SPC_UNSPECIFIED||f.colorspace==(input.sdr?AVCOL_SPC_BT709:AVCOL_SPC_BT2020_NCL),"HDR_MATRIX_CHANGED");
+    require(f.color_primaries==AVCOL_PRI_UNSPECIFIED||f.color_primaries==(input.sdr?AVCOL_PRI_BT709:AVCOL_PRI_BT2020),"HDR_PRIMARIES_CHANGED");
     require(frame_rotation_matches(f,input.rotation,true),"HDR_ROTATION_CHANGED");
     require(!f.crop_top&&!f.crop_bottom&&!f.crop_left&&!f.crop_right,"HDR_CROP_UNSUPPORTED");
     require(f.width>0&&f.height>0&&f.width%2==0&&f.height%2==0,"HDR_VISIBLE_DIMENSIONS");
@@ -42,14 +48,15 @@ inline FrameInfo inspect_frame(const AVFrame& f,const InputColor& input,ID3D11De
     ComPtr<ID3D11Device> owner;texture->GetDevice(&owner);
     require(owner.Get()==device,"HDR_TEXTURE_DEVICE_MISMATCH");
     D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
-    require(d.Format==DXGI_FORMAT_P010&&d.MipLevels==1&&d.SampleDesc.Count==1,"HDR_P010_REQUIRED");
+    require((d.Format==DXGI_FORMAT_P010||(input.sdr&&d.Format==DXGI_FORMAT_NV12))&&d.MipLevels==1&&d.SampleDesc.Count==1,"HDR_P010_REQUIRED");
     require(d.Width%2==0&&d.Height%2==0&&slice<d.ArraySize&&static_cast<unsigned>(f.width)<=d.Width
         &&static_cast<unsigned>(f.height)<=d.Height,"HDR_TEXTURE_BOUNDS");
     auto p=sampling(f.width,f.height,d.Width,d.Height,chroma!=AVCHROMA_LOC_CENTER,chroma==AVCHROMA_LOC_TOPLEFT);
-    p.transfer=static_cast<std::uint32_t>(input.transfer==AVCOL_TRC_SMPTE2084?Transfer::pq:Transfer::hlg);
+    p.transfer=input.sdr?2u:static_cast<std::uint32_t>(input.transfer==AVCOL_TRC_SMPTE2084?Transfer::pq:Transfer::hlg);
     p.full_range=range==AVCOL_RANGE_JPEG?1u:0u;
     p.rotation=input.rotation;
-    return {d.Width,d.Height,static_cast<UINT>(slice),p};
+    p.reserved=d.Format==DXGI_FORMAT_NV12?255.f:0.f;
+    return {d.Width,d.Height,static_cast<UINT>(slice),p,d.Format};
 }
 inline ComPtr<ID3DBlob> compile_shader(const char* entry,const char* target) {
     ComPtr<ID3DBlob> code,errors;
@@ -57,12 +64,16 @@ inline ComPtr<ID3DBlob> compile_shader(const char* entry,const char* target) {
         entry,target,D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&errors);
     hr(result,"HDR_SHADER_COMPILE_FAILED");return code;
 }
-// Single source only. One reusable GPU-local P010 copy and one full-screen
-// shader pass; decoder surfaces cannot be assumed SRV-bindable.
+// One swap chain, one GPU-local scratch texture per source. Each source
+// has its own color and rotation contract; tiles preserve display aspect ratio.
+struct Source {
+    UINT width,height;
+    InputColor input;
+    FrameInfo first;
+};
 class Renderer {
     AVD3D11VADeviceContext* gpu_;
-    InputColor input_;
-    UINT width_,height_,output_width_,output_height_;
+    UINT output_width_,output_height_;
     ComPtr<IDXGISwapChain1> swap_;
     ComPtr<ID3D11RenderTargetView> output_;
     ComPtr<ID3D11VertexShader> vs_;
@@ -70,14 +81,23 @@ class Renderer {
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11Buffer> constants_;
-    ComPtr<ID3D11Texture2D> scratch_;
-    ComPtr<ID3D11ShaderResourceView> y_,uv_;
-    UINT storage_width_=0,storage_height_=0;
+    struct Tile {
+        Source source;
+        ComPtr<ID3D11Texture2D> scratch;
+        ComPtr<ID3D11ShaderResourceView> y,uv;
+        D3D11_VIEWPORT viewport{};
+    };
+    std::vector<Tile> tiles_;
 public:
     Renderer(AVD3D11VADeviceContext* gpu,HWND hwnd,UINT width,UINT height,
-             InputColor input,const FrameInfo& first):gpu_(gpu),input_(input),width_(width),height_(height){
-        const auto extent=display_extent(width_,height_,input_.rotation);
-        output_width_=extent.width;output_height_=extent.height;
+             InputColor input,const FrameInfo& first):Renderer(gpu,hwnd,std::vector<Source>{{width,height,input,first}}){}
+    Renderer(AVD3D11VADeviceContext* gpu,HWND hwnd,const std::vector<Source>& sources):gpu_(gpu){
+        require(!sources.empty()&&sources.size()<=4,"PHONE_RENDER_COUNT");
+        std::vector<DisplayExtent> extents;
+        for(const auto& source:sources)extents.push_back(display_extent(source.width,source.height,source.input.rotation));
+        const auto layout=phone_layout(extents);
+        const auto columns=layout.columns,cell_width=layout.cell_width,cell_height=layout.cell_height;
+        output_width_=cell_width*columns;output_height_=cell_height*layout.rows;
         ContextLock lock(gpu_);
         auto* device=gpu_->device;
         const auto vs=compile_shader("VS","vs_5_0"),ps=compile_shader("PS","ps_5_0");
@@ -91,15 +111,26 @@ public:
         hr(device->CreateRasterizerState(&rd,&raster_),"HDR_RASTERIZER");
         D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(ShaderParams);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         hr(device->CreateBuffer(&bd,nullptr,&constants_),"HDR_CONSTANTS");
-        D3D11_TEXTURE2D_DESC td{};td.Width=storage_width_=first.texture_width;td.Height=storage_height_=first.texture_height;
-        td.ArraySize=td.MipLevels=1;td.Format=DXGI_FORMAT_P010;td.SampleDesc.Count=1;
-        td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        hr(device->CreateTexture2D(&td,nullptr,&scratch_),"HDR_P010_COPY_TEXTURE");
-        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
-        srv.Texture2D.MipLevels=1;srv.Format=DXGI_FORMAT_R16_UNORM;
-        hr(device->CreateShaderResourceView(scratch_.Get(),&srv,&y_),"HDR_P010_Y_SRV");
-        srv.Format=DXGI_FORMAT_R16G16_UNORM;
-        hr(device->CreateShaderResourceView(scratch_.Get(),&srv,&uv_),"HDR_P010_UV_SRV");
+        for(size_t i=0;i<sources.size();++i){
+            const auto& source=sources[i];
+            Tile tile{source};
+            const auto extent=display_extent(source.width,source.height,source.input.rotation);
+            const float scale=std::min(float(cell_width)/extent.width,float(cell_height)/extent.height);
+            auto& vp=tile.viewport;
+            vp.Width=extent.width*scale;vp.Height=extent.height*scale;vp.MaxDepth=1;
+            vp.TopLeftX=float(i%columns*cell_width)+(cell_width-vp.Width)/2;
+            vp.TopLeftY=float(i/columns*cell_height)+(cell_height-vp.Height)/2;
+            D3D11_TEXTURE2D_DESC td{};td.Width=source.first.texture_width;td.Height=source.first.texture_height;
+            td.ArraySize=td.MipLevels=1;td.Format=source.first.format;td.SampleDesc.Count=1;
+            td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            hr(device->CreateTexture2D(&td,nullptr,&tile.scratch),"PHONE_COPY_TEXTURE");
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+            srv.Texture2D.MipLevels=1;srv.Format=td.Format==DXGI_FORMAT_NV12?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_R16_UNORM;
+            hr(device->CreateShaderResourceView(tile.scratch.Get(),&srv,&tile.y),"PHONE_Y_SRV");
+            srv.Format=td.Format==DXGI_FORMAT_NV12?DXGI_FORMAT_R8G8_UNORM:DXGI_FORMAT_R16G16_UNORM;
+            hr(device->CreateShaderResourceView(tile.scratch.Get(),&srv,&tile.uv),"PHONE_UV_SRV");
+            tiles_.push_back(std::move(tile));
+        }
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory2> factory;
         hr(device->QueryInterface(IID_PPV_ARGS(&dxgi)),"HDR_DXGI_DEVICE");
         hr(dxgi->GetAdapter(&adapter),"HDR_DXGI_ADAPTER");hr(adapter->GetParent(IID_PPV_ARGS(&factory)),"HDR_DXGI_FACTORY");
@@ -111,26 +142,35 @@ public:
         ComPtr<ID3D11Texture2D> back;hr(swap_->GetBuffer(0,IID_PPV_ARGS(&back)),"HDR_BACK_BUFFER");
         hr(device->CreateRenderTargetView(back.Get(),nullptr,&output_),"HDR_OUTPUT_VIEW");
     }
-    void draw(const AVFrame& frame) {
+    UINT width() const{return output_width_;}
+    UINT height() const{return output_height_;}
+    void draw(const AVFrame& frame){draw(std::vector<AVFrame*>{const_cast<AVFrame*>(&frame)});}
+    void draw(const std::vector<AVFrame*>& frames) {
+        require(frames.size()==tiles_.size(),"PHONE_RENDER_FRAME_COUNT");
         ContextLock lock(gpu_);
-        const auto info=inspect_frame(frame,input_,gpu_->device);
-        require(info.texture_width==storage_width_&&info.texture_height==storage_height_
-            &&frame.width==static_cast<int>(width_)&&frame.height==static_cast<int>(height_),"HDR_TEXTURE_CHANGED");
         auto* ctx=gpu_->device_context;
-        ID3D11ShaderResourceView* empty[2]{};
-        ctx->PSSetShaderResources(0,2,empty);
-        ctx->CopySubresourceRegion(scratch_.Get(),0,0,0,0,
-            reinterpret_cast<ID3D11Texture2D*>(frame.data[0]),info.slice,nullptr);
-        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&info.sampling,0,0);
-        D3D11_VIEWPORT vp{};vp.Width=static_cast<float>(output_width_);vp.Height=static_cast<float>(output_height_);vp.MaxDepth=1;
-        ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster_.Get());
-        ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(vs_.Get(),nullptr,0);ctx->PSSetShader(ps_.Get(),nullptr,0);
-        ctx->PSSetSamplers(0,1,sampler_.GetAddressOf());ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
-        ID3D11ShaderResourceView* views[2]{y_.Get(),uv_.Get()};ctx->PSSetShaderResources(0,2,views);
-        ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);ctx->OMSetDepthStencilState(nullptr,0);
-        ctx->OMSetRenderTargets(1,output_.GetAddressOf(),nullptr);ctx->Draw(3,0);
-        ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        const float black[4]{0,0,0,1};
+        ctx->ClearRenderTargetView(output_.Get(),black);
+        for(size_t i=0;i<frames.size();++i){
+            auto& tile=tiles_[i];const auto& frame=*frames[i];const auto& source=tile.source;
+            const auto info=inspect_frame(frame,source.input,gpu_->device);
+            require(info.texture_width==source.first.texture_width&&info.texture_height==source.first.texture_height
+                &&info.format==source.first.format&&frame.width==static_cast<int>(source.width)
+                &&frame.height==static_cast<int>(source.height),"HDR_TEXTURE_CHANGED");
+            ID3D11ShaderResourceView* empty[2]{};
+            ctx->PSSetShaderResources(0,2,empty);
+            ctx->CopySubresourceRegion(tile.scratch.Get(),0,0,0,0,
+                reinterpret_cast<ID3D11Texture2D*>(frame.data[0]),info.slice,nullptr);
+            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&info.sampling,0,0);
+            ctx->RSSetViewports(1,&tile.viewport);ctx->RSSetState(raster_.Get());
+            ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->VSSetShader(vs_.Get(),nullptr,0);ctx->PSSetShader(ps_.Get(),nullptr,0);
+            ctx->PSSetSamplers(0,1,sampler_.GetAddressOf());ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
+            ID3D11ShaderResourceView* views[2]{tile.y.Get(),tile.uv.Get()};ctx->PSSetShaderResources(0,2,views);
+            ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);ctx->OMSetDepthStencilState(nullptr,0);
+            ctx->OMSetRenderTargets(1,output_.GetAddressOf(),nullptr);ctx->Draw(3,0);
+            ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        }
     }
     void present(bool paced) {
         const auto result=swap_->Present(paced?1:0,0);

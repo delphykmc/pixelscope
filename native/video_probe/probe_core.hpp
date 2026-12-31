@@ -20,11 +20,13 @@ extern "C" {
 #include <chrono>
 #include <cstdint>
 #include <iomanip>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -199,7 +201,7 @@ public:
         }
         if (par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_HEVC) diag.reason("UNSUPPORTED_CODEC");
         if (diag.width <= 0 || diag.height <= 0 ||
-            (diag.phone_preview ? std::max(diag.width,diag.height)>3840||std::min(diag.width,diag.height)>2160
+            (allow_phone_preview ? std::max(diag.width,diag.height)>3840||std::min(diag.width,diag.height)>2160
                                 : diag.width>3840||diag.height>2160)) diag.reason("UNSUPPORTED_DIMENSIONS");
         if (!std::isfinite(diag.fps) || (diag.allow_vfr ? diag.fps < 1 || diag.fps > 120 : diag.fps < 29.9 || diag.fps > 30.1))
             diag.reason("UNSUPPORTED_NOMINAL_FPS");
@@ -284,9 +286,27 @@ public:
         if(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD)<0)return false;
         avcodec_flush_buffers(codec_.get());flushing_=false;return true;
     }
-    AVFrame* next() {
+    // A MOV timestamp seek is not equivalent to a cold demux OPEN (edit
+    // lists, discard preroll and reordered HEVC output). Replace both
+    // contexts on the exclusive decode worker, retaining the SAME device.
+    // Old AVFrame clones own their buffers independently of the old codec.
+    void reopen_origin(const std::string& path,bool render,Diagnostics& diag,int extra_hw_frames) {
+        Decoder fresh(path,hw_,render,0,diag,device_ref(),extra_hw_frames,true);
+        require(av_cmp_q(stream()->time_base,fresh.stream()->time_base)==0&&
+            stream()->codecpar->codec_id==fresh.stream()->codecpar->codec_id&&
+            stream()->codecpar->width==fresh.stream()->codecpar->width&&
+            stream()->codecpar->height==fresh.stream()->codecpar->height,
+            "NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+        format_.swap(fresh.format_);codec_.swap(fresh.codec_);
+        packet_.swap(fresh.packet_);frame_.swap(fresh.frame_);
+        std::swap(stream_,fresh.stream_);std::swap(flushing_,fresh.flushing_);
+    }
+    AVFrame* current_frame() const noexcept { return frame_.get(); }
+    AVFrame* next(const std::function<void()>* checkpoint=nullptr,
+                  const std::function<void(const AVPacket&)>* observe_packet=nullptr) {
         av_frame_unref(frame_.get());
         for (;;) {
+            if(checkpoint)(*checkpoint)();
             int result = avcodec_receive_frame(codec_.get(), frame_.get());
             if (result == 0) {
                 require(!hw_ || frame_->format == AV_PIX_FMT_D3D11, "hardware format not delivered");
@@ -297,6 +317,7 @@ public:
             if (result == AVERROR_EOF) return nullptr;
             require(result == AVERROR(EAGAIN) && !flushing_, "decoder receive failure");
             for (;;) {
+                if(checkpoint)(*checkpoint)();
                 result = av_read_frame(format_.get(), packet_.get());
                 if (result == AVERROR_EOF) {
                     av(avcodec_send_packet(codec_.get(), nullptr), "flush decoder");
@@ -305,6 +326,7 @@ public:
                 }
                 av(result, "read packet");
                 if (packet_->stream_index == stream_) {
+                    if(observe_packet)(*observe_packet)(*packet_);
                     result = avcodec_send_packet(codec_.get(), packet_.get());
                     av_packet_unref(packet_.get());
                     av(result, "send packet");

@@ -16,8 +16,12 @@ class Playback:
     drained. This controller never waits or uses a second playback clock.
     """
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, *, prime_first_frame: bool = False) -> None:
         self.session = session
+        self._prime_first_frame = prime_first_frame
+        self.fast_preview = False
+        self.priming = False
+        self.first_frame_ms: float | None = None
         self.snapshot: Snapshot | None = None
         self.pending: Request | None = None
         self.seek_target: int | None = None
@@ -37,6 +41,7 @@ class Playback:
         # Observational host timings only; playback scheduling remains native.
         self._open_started = 0.0
         self._play_started: float | None = None
+        self._play_present_baseline = 0
         self.open_ms: float | None = None
         self.first_present_ms: float | None = None
 
@@ -46,6 +51,7 @@ class Playback:
         return (
             not self.closing
             and not self.faulted
+            and not self.priming
             and self.pending is None
             and self.seek_target is None
             and s is not None
@@ -54,13 +60,63 @@ class Playback:
             and s.renderer_attached
         )
 
-    def open(self, paths: tuple[str, ...], seconds: int, hwnd: int) -> None:
+    def open(
+        self,
+        paths: tuple[str, ...],
+        seconds: int,
+        hwnd: int,
+        frame_offsets: tuple[int, ...] | None = None,
+        *,
+        fast_preview: bool = False,
+        phone_compare: bool = False,
+        local_proof: bool = False,
+    ) -> None:
         self._open_started = perf_counter()
         self.open_failed = True
+        self.fast_preview = fast_preview
         try:
-            self.pending = self.session.open(
-                paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
-            )
+            if local_proof:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    phone_compare=phone_compare,
+                    local_proof=True,
+                )
+            elif phone_compare:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    phone_compare=True,
+                )
+            elif fast_preview:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    frame_offsets=frame_offsets,
+                    fast_preview=True,
+                )
+            elif frame_offsets is None:
+                self.pending = self.session.open(
+                    paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd
+                )
+            else:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    frame_offsets=frame_offsets,
+                )
             if self.pending is None:
                 self._fail("OPEN_BUSY")
         except NativeCallFault as exc:
@@ -93,17 +149,22 @@ class Playback:
         if self.pending is None:
             # No admission means no request debt. User can retry.
             return
-        if command == Command.PLAY and s.position is None and self.first_present_ms is None:
+        if command == Command.PLAY:
             self._play_started = perf_counter()
+            self._play_present_baseline = s.play_presented
+            self.first_present_ms = None
+        elif command in (Command.PAUSE, Command.STOP, Command.SEEK):
+            self._play_started = None
         if command == Command.SEEK:
             self.seek_target = ordinal
             self._seek_generation = s.generation
             self._seek_started = perf_counter()
+            displayed = s.display_position
             direction = (
                 "previous"
-                if s.position is not None and ordinal == s.position - 1
+                if displayed is not None and ordinal == displayed - 1
                 else "next"
-                if s.position is not None and ordinal == s.position + 1
+                if displayed is not None and ordinal == displayed + 1
                 else "jump"
             )
             verified = "indexed" if ordinal < s.indexed_sets else "unverified"
@@ -115,6 +176,7 @@ class Playback:
         if not self.closing:
             self.closing_started = perf_counter()
         self.closing = True
+        self.priming = False
         self.seek_target = None
         self.snapshot = None
         try:
@@ -138,6 +200,7 @@ class Playback:
         if self.faulted:
             return
         self.faulted = True
+        self.priming = False
         self.error = code
         self.snapshot = None
         self.seek_target = None
@@ -156,6 +219,7 @@ class Playback:
             self.quarantine("NATIVE_CALL_TICK_FAULT")
 
     def _tick_native(self) -> None:
+        opened_this_tick = False
         for result in self.session.poll():
             if result.request != self.pending:
                 self.quarantine("VIEWER_COMPLETION_IDENTITY")
@@ -168,6 +232,8 @@ class Playback:
             elif not self.closing and result.request.command == Command.OPEN:
                 self.open_failed = False
                 self.open_ms = (perf_counter() - self._open_started) * 1000
+                self.priming = self._prime_first_frame
+                opened_this_tick = True
         if self.closing:
             if self._shutdown_requested and self.session.try_destroy():
                 self.destroyed = True
@@ -175,7 +241,7 @@ class Playback:
             return
         s = self.session.snapshot()
         self.snapshot = s
-        if self._play_started is not None and s.play_presented > 0:
+        if self._play_started is not None and s.play_presented > self._play_present_baseline:
             self.first_present_ms = (perf_counter() - self._play_started) * 1000
             self._play_started = None
         if s.state in (State.FAULTED, State.STOPPED, State.SHUTTING_DOWN):
@@ -193,11 +259,48 @@ class Playback:
             self.seek_target is not None
             and self.pending is None
             and s.state == State.PAUSED
-            and s.position == self.seek_target
+            and (
+                s.position == self.seek_target and s.provisional_position is None
+                if self.priming or not self.fast_preview
+                else s.display_position == self.seek_target
+            )
             and s.generation > self._seek_generation
         ):
             self.seek_target = None
+            if self.priming:
+                self.first_frame_ms = (perf_counter() - self._open_started) * 1000
+                self.priming = False
             if self._seek_started is not None:
                 self.last_seek_ms = (perf_counter() - self._seek_started) * 1000
                 self.last_seek_kind = self._seek_kind
+                if s.provisional_position is not None:
+                    self.last_seek_kind += ", preview"
+                elif s.locally_verified_position:
+                    self.last_seek_kind += ", local proof"
                 self._seek_started = None
+
+        # OPEN only seeds the index and attaches the renderer. A single exact
+        # native SEEK presents the seed before the Viewer enables interaction.
+        # Give the Viewer the OPEN snapshot for aspect/geometry before dispatch.
+        if (
+            not opened_this_tick
+            and self.priming
+            and self.seek_target is None
+            and self.pending is None
+            and s.state == State.READY
+            and s.expected_sets
+            and s.renderer_attached
+        ):
+            try:
+                self.pending = self.session.submit(Command.SEEK, 0)
+            except NativeCallFault as exc:
+                self.quarantine(exc.code)
+                return
+            except (VideoError, ValueError) as exc:
+                self._fail(exc.code if isinstance(exc, VideoError) else "FIRST_FRAME_ARGUMENT")
+                return
+            if self.pending is None:
+                self._fail("FIRST_FRAME_BUSY")
+                return
+            self.seek_target = 0
+            self._seek_generation = s.generation

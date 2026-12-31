@@ -5,6 +5,19 @@
 #include <optional>
 
 namespace probe {
+// A known indexed PTS can be read without proving every preceding ordinal.
+// Missing known rows revoke origin evidence; unknown/backwards/duplicates
+// are never accepted by this policy. New index extension requires strict
+// contiguity and a real origin, even if the wanted PTS is an exact match.
+enum class CursorStep { contiguous, indexed_gap, invalid };
+inline CursorStep indexed_cursor_step(std::optional<size_t> previous,size_t ordinal,
+                                      bool origin_attempt,bool allow_indexed_gap, size_t remaining_gap=1){
+    if(previous&&ordinal<=*previous)return CursorStep::invalid;
+    const bool gap=previous?ordinal!=*previous+1:origin_attempt&&ordinal!=0;
+    const auto missing=previous?ordinal-*previous-1:ordinal;
+    return !gap?CursorStep::contiguous:
+        allow_indexed_gap&&missing<=remaining_gap?CursorStep::indexed_gap:CursorStep::invalid;
+}
 // Exactly one producer appends complete decoded frame sets. Readers observe
 // only committed contiguous rows. No speculative packet-to-frame mapping.
 struct IndexedSample {
@@ -18,14 +31,14 @@ class ProgressiveIndex {
     mutable std::mutex mutex_;
     const size_t count_,total_,predicted_;
     const double duration_,nominal_period_;
-    const bool full_clip_;
+    const bool full_clip_,aligned_count_,ordinal_;
     NStreamTimeline timeline_;
     bool sealed_=false;
     std::vector<IndexedRow> rows_;
 public:
-    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0)
-        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),timeline_(rates,full_clip){
-        if(!total||total>18000||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
+    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0,bool aligned_count=false,bool ordinal=false)
+        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),aligned_count_(aligned_count),ordinal_(ordinal),timeline_(rates,full_clip||ordinal,ordinal){
+        if(!total||total>18000||(aligned_count&&(full_clip||count_<2))||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
         rows_.reserve(total);
     }
     size_t size()const{std::lock_guard<std::mutex> lock(mutex_);return rows_.size();}
@@ -35,6 +48,8 @@ public:
         std::vector<double> pts;pts.reserve(count_);
         for(size_t i=0;i<count_;++i){
             if(!rows_.empty()&&row[i].pts<=rows_.back()[i].pts)throw std::runtime_error("PROGRESSIVE_NON_MONOTONIC");
+            if(ordinal_&&!rows_.empty()&&row[i].seconds-rows_.front()[i].seconds>600)
+                throw std::runtime_error("PHONE_COMPARISON_PTS_LIMIT");
             pts.push_back(row[i].seconds);
         }
         // Validation must be transactional, even when a cancelled request
@@ -42,15 +57,18 @@ public:
         auto next=timeline_;const auto elapsed=next.accept(pts);
         auto committed=row;
         const bool final=predicted_&&ordinal+1==predicted_;
-        if(final!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
+        if((final||(ordinal_&&ordinal+1==total_))!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
         if(full_clip_){
             if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
-        }else if(ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
+                    // Aligned positive ranges are counted in verified CFR rows. A
+            // shifted millisecond PTS origin can round the final extent shorter
+            // than the old prefix coverage tolerance without losing any row.
+        }else if(!ordinal_&&!aligned_count_&&ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
         if(final){
             const auto first=rows_.empty()?row[0].seconds:rows_.front()[0].seconds;
             committed[0].duration_seconds=validated_tail(ordinal+1,row[0].seconds-first,row[0].duration_seconds);
         }
-        rows_.push_back(committed);timeline_=std::move(next);sealed_=final;
+        rows_.push_back(committed);timeline_=std::move(next);sealed_=final||(ordinal_&&ordinal+1==total_);
     }
     // Only call after genuine decoder EOF. The sample table is an upper bound,
     // not a promise that the edit list presents every stored sample.
@@ -80,6 +98,14 @@ private:
         return tail;
     }
 public:
+    // A candidate must obey exactly the same final extent contract as the
+    // authoritative decoder, even if its preceding rows are still sparse.
+    double local_final_tail(size_t ordinal,const IndexedSample& sample)const{
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!full_clip_||rows_.empty()||ordinal+1!=(predicted_?predicted_:total_))
+            throw std::logic_error("LOCAL_FINAL_TAIL_SCOPE");
+        return validated_tail(ordinal+1,sample.seconds-rows_.front()[0].seconds,sample.duration_seconds);
+    }
     IndexedSample at(size_t ordinal,size_t stream)const{
         std::lock_guard<std::mutex> lock(mutex_);
         if(stream>=count_)throw std::out_of_range("PROGRESSIVE_STREAM");

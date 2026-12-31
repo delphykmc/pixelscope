@@ -13,37 +13,106 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V02g12 / V02g11 native** candidate (Windows CI SW passed; physical
-GPU and owner Windows pending):
-source `5efaa066ffeb0ed9dcc438a021857c368e8c6b28`, artifact
-`91136cb5e8a8728c7e61c3120f720d8c76a3d4bb`, bridge SHA256
-`37cfefb32ae9926f51ff7a67922d45b063d868451e1eccbb26bae5bbf4f24908`.
-The binary is independently hashed from the exact Git artifact and matches its
-manifest. The prior V02g9 pin d85eb16c is owner-confirmed for /MT and M2(1)
-full-clip EOF only; neither it nor branch-tip 7e42f32e is accepted by this new
-application pin. Do not relax verification.
+Active **V03d1 phone comparison** draft checkout (native Windows CI passed;
+physical GPU, final owner tests and navigation/PLAY optimization pending):
+source `b5ba4633313d164a518f6a2e3beb697855aec557`, artifact
+`3492e825c8f541e4b684260eadfe1454f9ddfa37`, bridge SHA256
+`abff58065e41cb3c5c998fa907212df86b9dc4727235462671a22506f376be41`.
+The actual Git artifact bytes and PE export `pv_submit_open_phone_compare`
+were verified independently. The earlier V03c4j DLL does not export that
+symbol; checking Phone comparison cannot enable it. No pin bypass.
 
-From the application checkout, derive the exact artifact coordinates from its
+| Application branch | Native source (8) | Bridge SHA256 (8) |
+| --- | --- | --- |
+| `video/v03b4-runtime-reuse` (also V03b2/V03b3) | `fccdf572` | `ece410ff` |
+| `video/v03c2-viewer-idle-index`, `video/v03c3-runtime-startup` | `285e4464` | `c2e01708` |
+| `video/v03c4j-integrated-owner` | `4373db33` | `579e7bf8` |
+| `video/v03d1-phone-compare` | `b5ba4633` | `abff5806` |
+
+A bridge hash mismatch is a pin/contents mismatch, not an absolute-path error.
+V03c2 reports expected and actual SHA256 prefixes and known compatible
+application checkout hints. The hints never override full-hash verification.
+For an unrecognized hash, use the exact artifact for the imported app pin.
+Only a changed pin requires a different staged runtime; the SDK archive is
+unchanged. The V03d1 checkout uses a new pin; earlier branches retain theirs.
+
+### Integrated owner setup
+
+From the intended checkout in PowerShell, reuse the previously downloaded exact
+locked FFmpeg ZIP (no Visual Studio, CMake, or separate probe ZIP needed).
+Run in the same PowerShell process as the application:
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$archive = 'C:\deps\ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip'
+.\scripts\prepare_video_owner_runtime.ps1 -Archive $archive -Python $py
+& $py -m pixelscope
+```
+
+Change the two paths to the actual Python/ZIP locations. The helper selects
+the exact artifact commit from the imported app, verifies its hash before
+staging, verifies the staged DLL inventory/hash/PE, and sets process-local
+runtime environment variables. A fresh pin uses a fresh directory; the
+helper never overwrites an existing runtime. Reusing a verified runtime does
+not fetch Git or reopen/hash the archive; the archive is still needed for
+rejection diagnostics. Use the same PowerShell or rerun the helper in a
+new one. No system-wide environment or execution policy change.
+
+For manual fallback, derive the exact artifact coordinates from the app
 runtime module (requires only the existing Python environment):
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = "$PWD/src"
-$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
+git branch --show-current
+git rev-parse --short HEAD
+@'
+from pathlib import Path
+from pixelscope.video import runtime as r
+p = Path(r.__file__).resolve()
+print(p)
+if p != (Path.cwd() / "src/pixelscope/video/runtime.py").resolve():
+    raise RuntimeError("Runtime import does not match application checkout")
+'@ | & $py -
+if ($LASTEXITCODE -ne 0) { throw 'Python runtime import does not match this checkout' }
+$pin = (& $py -c 'import json; from pixelscope.video import runtime as r; print(json.dumps(dict(source=r.BRIDGE_SOURCE_COMMIT,commit=r.BRIDGE_ARTIFACT_COMMIT,path=r.BRIDGE_ARTIFACT_PATH,sha=r.BRIDGE_SHA256)))') | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $pin.commit) { throw 'Cannot read app runtime pin' }
+$pin | Format-List
 git fetch origin artifacts/native-video-phone-candidate
 if ($LASTEXITCODE -ne 0) { throw 'Artifact fetch failed' }
 $artifact = "$PWD/temp/phone-artifact-$($pin.commit.Substring(0,12))"
 if (-not (Test-Path $artifact)) { git worktree add --detach $artifact $pin.commit; if ($LASTEXITCODE -ne 0) { throw 'Artifact checkout failed' } }
 if ((git -C $artifact rev-parse HEAD).Trim() -ne $pin.commit) { throw 'Wrong artifact commit' }
 $bridge = Join-Path $artifact $pin.path
-if ((Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha) { throw 'Wrong bridge hash' }
+$actual = (Get-FileHash $bridge -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $pin.sha) { throw "Wrong bridge hash: expected=$($pin.sha.Substring(0,8)), actual=$($actual.Substring(0,8)); use the artifact pinned by the checkout above" }
 ```
 
 Use `$bridge` in the existing `video_native_runtime_smoke.py --bridge` staging
 command. Use a fresh runtime directory for a changed pin. The locked FFmpeg
 archive may be reused. These coordinates, not the newest artifact branch tip,
 are authoritative for the tested application branch.
+
+### V03c3 — first-use runtime preparation
+
+The V03c3 host keeps the V03c2 bridge pin and the same locked SDK. No
+re-staging is required. The exact seven FFmpeg DLL names and full SHA256
+values are source-pinned in runtime.py. The native runtime adapter CI
+compares that complete map against the independently SHA256-verified ZIP.
+Normal first-use loading checks each staged DLL's full hash, inventory,
+AMD64 PE and module collisions directly; it never reads ZIP contents.
+Archive path and metadata identity are still checked, and the same archive
+remains required by staging and rejected-source diagnostics. A bad ZIP
+cannot authorize another DLL; it is rejected when needed for those tasks.
+
+Open videos begins runtime-only verification/loading before the file
+chooser. Cancelling either file selection or manual alignment retains the
+same worker/result without creating a native video session. Accepted opens
+reuse that result; a different runtime path requires restarting PixelScope.
+Closing the Viewer drains any running worker before destruction. A failed
+prefetch is reported only when a valid open is accepted, not on dialog cancel.
+The status shows worker verification/load time separately from remaining
+runtime wait after selection (zero if preparation already completed).
 
 ## Normal playback versus cancellation
 

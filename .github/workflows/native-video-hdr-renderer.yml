@@ -7,8 +7,16 @@ on:
   push:
     branches:
       - 'video/v02g11-seek-fast-open-native'
+      - 'video/v03b1-native-alignment'
+      - 'video/v03b2-viewer-alignment'
+      - 'video/v03c1-native-idle-index'
+      - 'video/v03c4i-integrated-native'
+      - 'video/v03d1-phone-compare'
+      - 'video/v03d2-verified-cursor'
+      - 'video/v03d5-local-proof-integration'
     paths:
       - 'native/video_probe/**'
+      - '!native/video_probe/**/*.md'
       - '.github/workflows/native-video-hdr-renderer.yml'
   workflow_dispatch:
 permissions:
@@ -32,16 +40,97 @@ jobs:
           $sdk = & ./native/video_probe/prepare-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/v02g-sdk"
           cmake -S native/video_probe -B temp/hdr-engine -A x64 "-DFFMPEG_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build temp/hdr-engine --config Release --target pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_nstream_timing_test pixelscope_bridge_probe
+          cmake --build temp/hdr-engine --config Release --target probe_mp4_sample_table probe_cold_seek_identity probe_cold_seek_candidate_test probe_cold_seek_shadow_test probe_cold_seek_fast_preview_test pixelscope_video_bridge pixelscope_navigation_probe probe_hdr_preview_test probe_hdr_shader_test probe_hdr_metadata_test probe_display_rotation_test probe_progressive_index_test probe_phone_comparison_test probe_nstream_timing_test probe_session_state_test probe_idle_index_test probe_verified_cursor_test probe_local_proof_playback_test probe_local_proof_index_test pixelscope_bridge_probe
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $env:PATH = "$sdk/bin;$env:PATH"
-          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|nstream_timing)' --output-on-failure
+          ctest --test-dir temp/hdr-engine -C Release -R '^probe_(hdr_|display_rotation|progressive_index|phone_comparison|nstream_timing|session_state|cold_seek_candidate|local_proof_index)' --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'HDR contracts failed' }
+          $idleClips = @()
+          for ($i=0; $i -lt 2; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03c-idle-$i.mp4"
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=5' -vf "hue=h=$($i*90)" -c:v libopenh264 -g 15 -pix_fmt yuv420p $file
+            if ($LASTEXITCODE -ne 0) { throw 'Idle fixture generation failed' }
+            $idleClips += $file
+          }
+          $phoneShort = Join-Path $env:RUNNER_TEMP 'phone-comparison-short.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=240x320:rate=24:duration=2' -c:v libopenh264 -g 12 -pix_fmt yuv420p $phoneShort
+          if ($LASTEXITCODE -ne 0) { throw 'Unequal phone comparison fixture generation failed' }
+          python native/video_probe/phone_comparison_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --expected 48 $idleClips[0] $phoneShort
+          if ($LASTEXITCODE -ne 0) { throw 'Unequal phone comparison bridge smoke failed' }
+          $phoneThird = Join-Path $env:RUNNER_TEMP 'phone-comparison-third.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=25:duration=3' -vf 'hue=h=180' -c:v libopenh264 -g 12 -pix_fmt yuv420p $phoneThird
+          if ($LASTEXITCODE -ne 0) { throw 'Third phone fixture generation failed' }
+          $cursorProbe = "$PWD/temp/hdr-engine/Release/probe_verified_cursor_test.exe"
+          & $cursorProbe $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw 'Verified cursor single-source proof failed' }
+          & $cursorProbe $idleClips[0] $phoneShort
+          if ($LASTEXITCODE -ne 0) { throw 'Verified cursor unequal phone-source proof failed' }
+          & $cursorProbe $idleClips[0] $phoneShort $idleClips[1] $phoneThird
+          if ($LASTEXITCODE -ne 0) { throw 'Verified cursor four-source proof failed' }
+          $tableProbe = "$PWD/temp/hdr-engine/Release/probe_mp4_sample_table.exe"
+          $identityProbe = "$PWD/temp/hdr-engine/Release/probe_cold_seek_identity.exe"
+          $shadowProbe = "$PWD/temp/hdr-engine/Release/probe_cold_seek_shadow_test.exe"
+          $previewProbe = "$PWD/temp/hdr-engine/Release/probe_cold_seek_fast_preview_test.exe"
+          $localProbe = "$PWD/temp/hdr-engine/Release/probe_local_proof_playback_test.exe"
+          & $localProbe $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw 'CFR local proof playback failed' }
+          & $localProbe $idleClips[0] $phoneShort
+          if ($LASTEXITCODE -ne 0) { throw 'Dual unequal local proof failed' }
+          & $localProbe $idleClips[0] $phoneShort $idleClips[1] $phoneThird
+          if ($LASTEXITCODE -ne 0) { throw 'Four unequal local proof failed' }
+          & $localProbe --recovery $idleClips[0] $phoneShort "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4" "$PWD/native/video_probe/fixtures/hevc_hlg_main10.mp4"
+          if ($LASTEXITCODE -ne 0) { throw 'Four mixed-source pause/seek/play cold-origin recovery failed' }
+          python native/video_probe/local_proof_bridge_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" $idleClips[0] $phoneShort $idleClips[1] $phoneThird
+          if ($LASTEXITCODE -ne 0) { throw 'Local proof bridge smoke failed' }
+          python native/video_probe/test_mp4_sample_table.py --probe $tableProbe -v
+          if ($LASTEXITCODE -ne 0) { throw 'MP4 metadata-only parser contracts failed' }
+          python -m unittest discover -s native/video_probe -p 'test_cold_seek_sample_map.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'Cold-seek packet-map contracts failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'CFR MP4 table/demux/decoder oracle failed' }
+          & $identityProbe $idleClips[0] --require-all
+          if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $idleClips[0]" }
+          & $shadowProbe $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $idleClips[0]" }
+          & $previewProbe $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw "Native fast candidate preview failed: $idleClips[0]" }
+          python native/video_probe/fast_preview_bridge_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $idleClips[0] --sdk-bin "$sdk/bin"
+          if ($LASTEXITCODE -ne 0) { throw 'Fast preview bridge atomic snapshot smoke failed' }
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleClips[0] --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'CFR packet-map oracle failed' }
+          $interleaved = Join-Path $env:RUNNER_TEMP 'v03c4-interleaved.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x240:rate=30:duration=3' -f lavfi -i 'sine=frequency=400:sample_rate=48000:duration=3' -c:v libopenh264 -g 15 -c:a aac -pix_fmt yuv420p -movflags +faststart $interleaved
+          if ($LASTEXITCODE -ne 0) { throw 'Interleaved MP4 fixture failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $interleaved --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'Interleaved MP4 table/demux/decoder oracle failed' }
+          & $identityProbe $interleaved --require-all
+          if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $interleaved" }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0]
+          if ($LASTEXITCODE -ne 0) { throw 'Full clip idle-index/seek proof failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" $idleClips[0] $idleClips[1]
+          if ($LASTEXITCODE -ne 0) { throw 'Dual CFR idle-index/seek proof failed' }
           $clip = Join-Path $env:RUNNER_TEMP 'v02g-full-vfr.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $clip
           if ($LASTEXITCODE -ne 0) { throw 'VFR fixture failed' }
           python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $clip --ffprobe (Join-Path $sdk 'bin/ffprobe.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Full clip candidate SW proof failed' }
+          $idleVfr = Join-Path $env:RUNNER_TEMP 'v03c-idle-vfr.mp4'
+          & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i $idleClips[0] -map 0:v:0 -c copy -bsf:v 'setts=pts=PTS+floor(PTS*TB*2)*0.1/TB:dts=DTS+floor(DTS*TB*2)*0.1/TB' $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'Idle VFR fixture failed' }
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'VFR MP4 table/demux/decoder oracle failed' }
+          & $identityProbe $idleVfr --require-all
+          if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $idleVfr" }
+          & $shadowProbe $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $idleVfr" }
+          & $localProbe $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR local proof playback failed' }
+          & $previewProbe $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw "Native fast candidate preview failed: $idleVfr" }
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $idleVfr --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'VFR packet-map oracle failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'VFR idle-index proof failed' }
           $single = Join-Path $env:RUNNER_TEMP 'v02g-full-single.mp4'
           & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -i native/video_probe/fixtures/h264_long_gop.mp4 -map 0:v:0 -c copy -frames:v 1 $single
           if ($LASTEXITCODE -ne 0) { throw 'Single-frame fixture failed' }
@@ -57,9 +146,43 @@ jobs:
             python native/video_probe/full_clip_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --video $edited --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --removed $removed
             if ($LASTEXITCODE -ne 0) { throw "Edit-list EOF regression failed: $removed" }
           }
+          $aligned = @()
+          for ($i=0; $i -lt 3; $i++) {
+            $file = Join-Path $env:RUNNER_TEMP "v03b-source-$i.mp4"
+            $duration=2+$i
+            & (Join-Path $sdk 'bin/ffmpeg.exe') -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x240:rate=30:duration=$duration" -vf "hue=h=$($i*90)" -c:v libopenh264 -pix_fmt yuv420p -video_track_timescale 1000 -output_ts_offset $i $file
+            if ($LASTEXITCODE -ne 0) { throw "Aligned fixture generation failed: $i" }
+            $aligned += @('--video',$file)
+          }
+          python native/video_probe/alignment_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') @aligned
+          if ($LASTEXITCODE -ne 0) { throw 'Aligned seed/common prefix regression failed' }
           $fixture = "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4"
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $fixture --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list MP4 table/demux/decoder oracle failed' }
+          & $identityProbe $fixture --require-all
+          if ($LASTEXITCODE -ne 0) { throw "Cold seek SW identity failed: $fixture" }
+          & $shadowProbe $fixture
+          if ($LASTEXITCODE -ne 0) { throw "Native cold seek shadow failed: $fixture" }
+          & $previewProbe $fixture
+          if ($LASTEXITCODE -ne 0) { throw "Native fast candidate preview failed: $fixture" }
+          $hlgIdentityFixture = "$PWD/native/video_probe/fixtures/hevc_hlg_main10.mp4"
+          python native/video_probe/mp4_sample_table_audit.py --table-probe $tableProbe --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $hlgIdentityFixture --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'Main10 HLG sample-table audit failed' }
+          & $localProbe $idleVfr $phoneShort $hlgIdentityFixture $phoneThird
+          if ($LASTEXITCODE -ne 0) { throw 'Mixed VFR/Main10 HLG four-source local proof failed' }
+          $identity = & $identityProbe $hlgIdentityFixture --require-all
+          if ($LASTEXITCODE -ne 0) { throw "Main10 HLG SW identity failed: $identity" }
+          Write-Host $identity
+          $identityResult = $identity | ConvertFrom-Json
+          if (@($identityResult.trials | Where-Object { $_.matched -and $_.first_packet -gt 0 }).Count -eq 0) { throw 'Main10 HLG identity never landed beyond the first sample' }
+          python native/video_probe/cold_seek_sample_map.py --ffprobe (Join-Path $sdk 'bin/ffprobe.exe') --video $fixture --expect-match
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list packet-map oracle failed' }
           python native/video_probe/seek_stress_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" --video $fixture --fixture
           if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list seek/play/pause regression failed' }
+          & "$PWD/temp/hdr-engine/Release/probe_idle_index_test.exe" --long-gop $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'HEVC B-frame edit-list idle-index proof failed' }
+          & $cursorProbe --long-gop $idleVfr
+          if ($LASTEXITCODE -ne 0) { throw 'Long-GOP VFR verified cursor proof failed' }
       - name: Verify bridge PE direct dependencies (static CRT)
         shell: pwsh
         run: |
@@ -83,7 +206,7 @@ jobs:
           python native/video_probe/qt_first_session_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin"
           if ($LASTEXITCODE -ne 0) { throw 'Qt-first real DLL lifecycle failed' }
       - name: Stage unqualified candidate artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index' || github.ref == 'refs/heads/video/v03c4i-integrated-native' || github.ref == 'refs/heads/video/v03d1-phone-compare' || github.ref == 'refs/heads/video/v03d2-verified-cursor' || github.ref == 'refs/heads/video/v03d5-local-proof-integration')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,18 +222,18 @@ jobs:
             sdk_sha256 = $lock.sha256
             sdk_archive = $lock.archive
             gpu_qualified = $false
-            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, portable contracts'
+            windows_ci = 'static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, signed-frame alignment and common-prefix proof, idle-index and exact warm seek proof, provisional bridge SW and capped idle PLAY reconciliation, atomic local proof SW 1/2/4 source, mid-row cancellation, exact indexed gap vs strict origin, no-spare four-source seal, local ABI shutdown, portable contracts'
             crt = 'MSVC static /MT'
           }
           $manifest | ConvertTo-Json | Set-Content "$dest/phone-seek-candidate.json" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index' || github.ref == 'refs/heads/video/v03c4i-integrated-native' || github.ref == 'refs/heads/video/v03d1-phone-compare' || github.ref == 'refs/heads/video/v03d2-verified-cursor' || github.ref == 'refs/heads/video/v03d5-local-proof-integration')
         with:
           name: phone-seek-candidate
           path: temp/phone-seek-candidate/
           if-no-files-found: error
   publish-candidate:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/video/v02g11-seek-fast-open-native'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/video/v02g11-seek-fast-open-native' || github.ref == 'refs/heads/video/v03b1-native-alignment' || github.ref == 'refs/heads/video/v03b2-viewer-alignment' || github.ref == 'refs/heads/video/v03c1-native-idle-index' || github.ref == 'refs/heads/video/v03c4i-integrated-native' || github.ref == 'refs/heads/video/v03d1-phone-compare' || github.ref == 'refs/heads/video/v03d2-verified-cursor' || github.ref == 'refs/heads/video/v03d5-local-proof-integration')
     needs: candidate-build
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -131,7 +254,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          current=$(git ls-remote origin refs/heads/video/v02g11-seek-fast-open-native | cut -f1)
+          current=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
           if [ "$current" != "$GITHUB_SHA" ]; then
             echo "A newer candidate exists; refusing stale publication."
             exit 0
