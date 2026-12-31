@@ -524,6 +524,15 @@ class SessionTests(unittest.TestCase):
             "src=4 target=17999 PTS_CONTEXT_UNAVAILABLE",
         )
 
+    def test_network_source_lock_diagnostic_is_path_free(self):
+        self.open()
+        self.lib.status.state = State.FAULTED
+        error = b"NAV_INDEX_SOURCE_LOCK src=2 phase=before stage=open win32=32 drive=4"
+        self.lib.status.error = error
+        self.assertEqual(self.session.snapshot().error, error.decode("ascii"))
+        self.lib.status.error = b"NAV_INDEX_SOURCE_LOCK src=2 phase=before stage=C:\\private"
+        self.assertEqual(self.session.snapshot().error, "NAV_INDEX_SOURCE_LOCK CONTEXT_UNAVAILABLE")
+
     def test_recovery_counters_and_attempt_context(self):
         self.open()
         self.assertIsNone(self.session.snapshot().recovery_counts)

@@ -1,9 +1,23 @@
 #include "progressive_index.hpp"
+#include "source_file_identity.hpp"
 #include <iostream>
 #include <stdexcept>
 static void check(bool ok){if(!ok)throw std::runtime_error("progressive contract");}
 int main(){
     using probe::CursorStep;
+    // SMB may provide an extended ID but zero/unavailable legacy file index.
+    using probe::SourceIdentityMatch;
+    probe::SourceFileIdentity a{},b{};
+    a.extended=probe::SourceFileId128{12,{1}};
+    b.extended=a.extended;
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::same);
+    a.legacy=b.legacy=probe::SourceFileId64{12,34};
+    b.extended=probe::SourceFileId128{12,{2}};
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::changed);
+    b.extended.reset();
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::same);
+    b.legacy.reset();
+    check(probe::compare_source_identity(a,b)==SourceIdentityMatch::unavailable);
     // Owner observed target PTS==actual PTS with an ordinal gap.
     check(probe::indexed_cursor_step(360,362,false,true)==CursorStep::indexed_gap);
     check(probe::indexed_cursor_step(360,362,false,false)==CursorStep::invalid);

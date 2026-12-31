@@ -118,6 +118,18 @@ def _error(raw: bytes) -> str | None:
     if re.fullmatch(rb"[A-Z][A-Z0-9_]{2,79}", raw):
         return raw.decode("ascii")
 
+    # Keep share/identity diagnostics path-free; never forward unrestricted text.
+    if raw.startswith(b"NAV_INDEX_SOURCE_LOCK "):
+        lock = re.fullmatch(
+            rb"NAV_INDEX_SOURCE_LOCK src=([1-4]) phase=(before|after) "
+            rb"stage=(not_open|absolute|drive|open|file_type|identity_unavailable|"
+            rb"identity_changed|metadata|metadata_changed) win32=([0-9]{1,10}) drive=([0-6])",
+            raw,
+        )
+        if lock and int(lock[4]) <= 0xFFFFFFFF:
+            return raw.decode("ascii")
+        return "NAV_INDEX_SOURCE_LOCK CONTEXT_UNAVAILABLE"
+
     # V03d5 recovery errors add a fixed, numeric-only context to the token.
     # Parse the exact protocol instead of forwarding arbitrary native text.
     # The C ABI has 128 bytes including NUL: long details may be truncated.

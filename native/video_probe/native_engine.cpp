@@ -8,6 +8,7 @@
 #include "phone_comparison.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
+#include "source_file_identity.hpp"
 #include "local_proof_index.hpp"
 #include "alignment.hpp"
 #include "cold_seek_candidate.hpp"
@@ -237,29 +238,60 @@ struct NativeEngine::Impl {
     std::optional<D3D11_TEXTURE2D_DESC> preview_seed_texture;
     struct FileGuard{
         HANDLE handle=INVALID_HANDLE_VALUE;
+        mutable const char* failure="not_open";
+        mutable DWORD error=0;
+        UINT drive=DRIVE_UNKNOWN;
         ~FileGuard(){reset();}
         void reset(){if(handle!=INVALID_HANDLE_VALUE){CloseHandle(handle);handle=INVALID_HANDLE_VALUE;}}
+        bool fail(const char* stage,DWORD code=0)const{failure=stage;error=code;return false;}
         bool open(const std::wstring& path,bool local_only=true){
-            reset();
+            reset();failure="not_open";error=0;drive=DRIVE_UNKNOWN;
             std::error_code ec;
             const auto absolute=std::filesystem::absolute(std::filesystem::path(path),ec);
-            if(ec)return false;
+            if(ec)return fail("absolute",static_cast<DWORD>(ec.value()));
             const auto root=absolute.root_path();
-            const auto kind=GetDriveTypeW(root.c_str());
-            if(kind!=DRIVE_FIXED&&kind!=DRIVE_REMOVABLE&&(local_only||kind!=DRIVE_REMOTE))return false;
+            drive=GetDriveTypeW(root.c_str());
+            // Fast navigation remains local-only. The verification handle
+            // may be share-backed: UNC root_path() may contain only the
+            // server, not the share, so the classifier cannot reject it.
+            if(local_only&&drive!=DRIVE_FIXED&&drive!=DRIVE_REMOVABLE)return fail("drive");
             handle=CreateFileW(absolute.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-            if(handle==INVALID_HANDLE_VALUE)return false;
-            if(GetFileType(handle)!=FILE_TYPE_DISK){reset();return false;}
-            return true;
+            if(handle==INVALID_HANDLE_VALUE)return fail("open",GetLastError());
+            SetLastError(ERROR_SUCCESS);
+            if(GetFileType(handle)!=FILE_TYPE_DISK){const auto code=GetLastError();reset();return fail("file_type",code);}
+            failure="ok";return true;
+        }
+        static probe::SourceFileIdentity identity(HANDLE value){
+            probe::SourceFileIdentity result;
+            FILE_ID_INFO full{};
+            if(GetFileInformationByHandleEx(value,FileIdInfo,&full,sizeof(full))){
+                probe::SourceFileId128 id;id.volume=full.VolumeSerialNumber;
+                std::copy_n(full.FileId.Identifier,id.id.size(),id.id.begin());
+                if(std::any_of(id.id.begin(),id.id.end(),[](uint8_t b){return b!=0;}))result.extended=id;
+            }
+            BY_HANDLE_FILE_INFORMATION legacy{};
+            if(GetFileInformationByHandle(value,&legacy)&&(legacy.nFileIndexHigh||legacy.nFileIndexLow)){
+                result.legacy=probe::SourceFileId64{legacy.dwVolumeSerialNumber,
+                    (uint64_t(legacy.nFileIndexHigh)<<32)|legacy.nFileIndexLow};
+            }
+            return result;
         }
         bool same(const std::filesystem::path& path,bool local_only=true)const{
             if(handle==INVALID_HANDLE_VALUE)return false;
-            FileGuard other;if(!other.open(path.wstring(),local_only))return false;
-            BY_HANDLE_FILE_INFORMATION a{},b{};
-            return GetFileInformationByHandle(handle,&a)&&GetFileInformationByHandle(other.handle,&b)&&
-                (a.nFileIndexHigh||a.nFileIndexLow)&&a.dwVolumeSerialNumber==b.dwVolumeSerialNumber&&a.nFileIndexHigh==b.nFileIndexHigh&&
-                a.nFileIndexLow==b.nFileIndexLow&&a.nFileSizeHigh==b.nFileSizeHigh&&a.nFileSizeLow==b.nFileSizeLow&&
-                CompareFileTime(&a.ftLastWriteTime,&b.ftLastWriteTime)==0;
+            FileGuard other;if(!other.open(path.wstring(),local_only))return fail(other.failure,other.error);
+            const auto match=probe::compare_source_identity(identity(handle),identity(other.handle));
+            if(match==probe::SourceIdentityMatch::unavailable)return fail("identity_unavailable");
+            if(match==probe::SourceIdentityMatch::changed)return fail("identity_changed");
+            LARGE_INTEGER a{},b{};FILETIME at{},bt{};
+            if(!GetFileSizeEx(handle,&a)||!GetFileSizeEx(other.handle,&b)||
+               !GetFileTime(handle,nullptr,nullptr,&at)||!GetFileTime(other.handle,nullptr,nullptr,&bt))
+                return fail("metadata",GetLastError());
+            if(a.QuadPart!=b.QuadPart||CompareFileTime(&at,&bt)!=0)return fail("metadata_changed");
+            failure="ok";error=0;return true;
+        }
+        std::string diagnostic(size_t i,const char* phase)const{
+            return "NAV_INDEX_SOURCE_LOCK src="+std::to_string(i+1)+" phase="+phase+
+                " stage="+failure+" win32="+std::to_string(error)+" drive="+std::to_string(drive);
         }
         FileGuard()=default;
         FileGuard(const FileGuard&)=delete;
@@ -474,7 +506,7 @@ struct NativeEngine::Impl {
                 // original single-cursor behavior.
                 if(lock->open(paths[i]))navigation_locks[i]=std::move(lock);
                 auto index_lock=std::make_unique<FileGuard>();
-                if(index_lock->open(paths[i],false))index_locks[i]=std::move(index_lock);
+                index_lock->open(paths[i],false);index_locks[i]=std::move(index_lock);
             }
             r.inputs[i].diag.allow_vfr=full_clip||phone_compare;
             dec.push_back(std::make_unique<Decoder>(utf8(paths[i].c_str()),hw,render,aligned||phone_compare?0:r.requested_seconds,r.inputs[i].diag,
@@ -553,7 +585,7 @@ struct NativeEngine::Impl {
             append_pts.resize(paths.size());
             for(size_t i=0;i<paths.size();++i){
                 open_checkpoint(opts.open_cancel);
-                require(index_locks[i]&&index_locks[i]->same(paths[i],false),"NAV_INDEX_SOURCE_LOCK");
+                if(!index_locks[i]->same(paths[i],false))throw std::runtime_error(index_locks[i]->diagnostic(i,"before"));
                 const auto* stream=dec[i]->stream();
                 auto& pts=append_pts[i];
                 std::optional<probe::mp4::Map> map;
@@ -575,7 +607,7 @@ struct NativeEngine::Impl {
                         pts.push_back(value);
                     }
                 }
-                require(index_locks[i]->same(paths[i],false),"NAV_INDEX_SOURCE_LOCK");
+                if(!index_locks[i]->same(paths[i],false))throw std::runtime_error(index_locks[i]->diagnostic(i,"after"));
                 require(!pts.empty()&&
                     (phone_compare?pts.size()==counts[i]:fast_full_clip?pts.size()==total_sets:
                         pts.size()<=expected&&expected-pts.size()<=2),

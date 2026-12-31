@@ -1808,3 +1808,22 @@ this app checkout and repeat the four-phone recovery smoke and full pytest.
 GPU throughput, actual recovery root cause, and owner validation remain
 unqualified. Do not merge before the gates.
 
+
+### Network share source identity compatibility correction
+
+Owner reported NAV_INDEX_SOURCE_LOCK on real phone files on corporate NAS
+after repin a45a3541. Exact failing Win32 subcondition was not captured in the
+old token. The independent append PTS oracle no longer rejects disk files
+based on GetDriveTypeW(root_path), which is unsuitable for UNC server-only
+roots; local-only fast-navigation eligibility is unchanged. For source
+identity prefer the full 128-bit FILE_ID_INFO (including volume), fall back
+to valid legacy file index only when both extended IDs are not available,
+and reject a proven mismatch or missing identity. Preserve read-only share
+lock and separately compare size and last-write time before/after the oracle.
+Errors report source number, before/after phase, stage, Win32 code and drive
+type without exposing the path. No relaxation of PTS/EOF or source identity
+requirements. Unit tests cover extended ID, legacy fallback, mismatch and
+unavailable ID, and path-free diagnostic parsing. Real NAS compatibility
+needs owner validation; some servers may still not provide stable IDs or
+permit a read-only share lock. Do not claim root cause confirmed before
+observing the actual network result.
