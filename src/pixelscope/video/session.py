@@ -158,6 +158,7 @@ class Session:
         self._expected: int | None = None
         self._container: int | None = None
         self._full_clip = False
+        self._phone_compare = False
         self._fast_preview = False
         self._aligned_offsets: tuple[int, ...] | None = None
         self._alignment_starts: tuple[int, ...] = ()
@@ -215,6 +216,7 @@ class Session:
         hwnd: int = 0,
         frame_offsets: tuple[int, ...] | None = None,
         fast_preview: bool = False,
+        phone_compare: bool = False,
     ) -> Request | None:
         """Submit progressive OPEN. None means backpressure, not accepted."""
         self._guard()
@@ -237,14 +239,20 @@ class Session:
         mode = a.Mode(mode)
         if not (
             _integer(seconds, 0, 600)
-            and (seconds != 0 or len(path_tuple) == 1)
+            and (seconds != 0 or len(path_tuple) == 1 or phone_compare)
             and _integer(cache_mib, 0, 128)
             and _integer(hwnd, 0, 2**64 - 1)
             and isinstance(preview, bool)
             and isinstance(fast_preview, bool)
+            and isinstance(phone_compare, bool)
             and (bool(hwnd) == (mode == a.Mode.RENDER))
         ):
             raise ValueError("invalid OPEN options")
+        if phone_compare:
+            if len(path_tuple) < 2 or frame_offsets is not None or fast_preview:
+                raise ValueError("Phone comparison requires 2–4 sources without manual alignment")
+            if not callable(getattr(self._lib, "pv_submit_open_phone_compare", None)):
+                raise a.VideoError("PHONE_COMPARISON_RUNTIME_UNAVAILABLE")
         if fast_preview:
             if seconds != 0 or len(path_tuple) != 1 or frame_offsets is not None:
                 raise ValueError("Fast preview requires a single full clip")
@@ -266,7 +274,9 @@ class Session:
             opts.paths[index] = path
         if frame_offsets is None:
             submit_open = (
-                self._lib.pv_submit_open_fast_preview
+                self._lib.pv_submit_open_phone_compare
+                if phone_compare
+                else self._lib.pv_submit_open_fast_preview
                 if fast_preview
                 else self._lib.pv_submit_open_progressive
             )
@@ -286,7 +296,8 @@ class Session:
             self._opened = False
             self._expected = None
             self._container = None
-            self._full_clip = seconds == 0
+            self._full_clip = seconds == 0 and not phone_compare
+            self._phone_compare = phone_compare
             self._fast_preview = fast_preview
             self._aligned_offsets = frame_offsets
             self._alignment_starts = ()
@@ -367,6 +378,7 @@ class Session:
                 self._opened, self._expected = False, None
                 self._container = None
                 self._full_clip = False
+                self._phone_compare = False
                 self._fast_preview = False
                 self._aligned_offsets = None
                 self._alignment_starts = ()
@@ -480,7 +492,7 @@ class Session:
         # Full-clip bounds can be predicted from the edit-aware demux index.
         # Native publishes the last verified row only after decoder EOF.
         if (
-            (self._full_clip or self._aligned_offsets is not None)
+            (self._full_clip or self._phone_compare or self._aligned_offsets is not None)
             and expected is not None
             and state
             in (
@@ -496,7 +508,13 @@ class Session:
                 and (not s.has_position or s.position < s.indexed_sets)
             )
         ):
-            raise a.VideoError("ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT")
+            raise a.VideoError(
+                "ABI_PHONE_COUNT"
+                if self._phone_compare
+                else "ABI_FULL_CLIP_COUNT"
+                if self._full_clip
+                else "ABI_ALIGNED_COUNT"
+            )
         if has_preview.value and (
             not self._fast_preview
             or expected is None

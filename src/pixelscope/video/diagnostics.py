@@ -29,7 +29,13 @@ def _token(value: object) -> str:
     return s if re.fullmatch(r"[a-zA-Z0-9_.-]{1,40}", s) else "unknown"
 
 
-def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool = False) -> str:
+def describe_metadata(
+    data: dict[str, Any],
+    seconds: int,
+    *,
+    phone_preview: bool = False,
+    phone_comparison: bool = False,
+) -> str:
     streams = data.get("streams", [])
     if len(streams) != 1:
         return "No unique video stream; metadata check inconclusive."
@@ -50,8 +56,8 @@ def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool
     width, height = (max(w, h), min(w, h)) if phone_preview else (w, h)
     if not (0 < width <= 3840 and 0 < height <= 2160):
         reasons.append("UNSUPPORTED_DIMENSIONS")
-    full_clip = phone_preview and seconds == 0
-    low, high = (1, 120) if full_clip else (29.9, 30.1)
+    full_clip = phone_preview and seconds == 0 and not phone_comparison
+    low, high = (1, 120) if full_clip or phone_comparison else (29.9, 30.1)
     if rates and all(not low <= r <= high for r in rates):
         reasons.append("UNSUPPORTED_NOMINAL_FPS")
     if full_clip:
@@ -59,7 +65,7 @@ def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool
             reasons.append("FULL_CLIP_DURATION_LIMIT_OR_UNKNOWN")
         if not 0 < _number(s.get("nb_frames")) <= 18000:
             reasons.append("FULL_CLIP_FRAME_COUNT_LIMIT_OR_UNKNOWN")
-    if duration > 0 and duration + 0.05 < seconds:
+    if not phone_comparison and duration > 0 and duration + 0.05 < seconds:
         reasons.append("INSUFFICIENT_CLIP_DURATION (reduce Prefix)")
     if s.get("field_order") not in (None, "unknown", "progressive"):
         reasons.append("INTERLACED")
@@ -98,7 +104,12 @@ def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool
 
 
 def inspect_rejected_sources(
-    paths: tuple[str, ...], seconds: int, archive: str, cancel: Event | None = None
+    paths: tuple[str, ...],
+    seconds: int,
+    archive: str,
+    cancel: Event | None = None,
+    *,
+    phone_comparison: bool = False,
 ) -> str:
     """Run the exact pinned SDK's ffprobe in isolation; return path-free observations."""
     try:
@@ -155,7 +166,10 @@ def inspect_rejected_sources(
                     )
                     detail = (
                         describe_metadata(
-                            json.loads(result.stdout), seconds, phone_preview=len(paths) == 1
+                            json.loads(result.stdout),
+                            seconds,
+                            phone_preview=len(paths) == 1 or phone_comparison,
+                            phone_comparison=phone_comparison,
                         )
                         if result.returncode == 0
                         else "Metadata read failed."

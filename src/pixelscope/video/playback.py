@@ -67,12 +67,22 @@ class Playback:
         frame_offsets: tuple[int, ...] | None = None,
         *,
         fast_preview: bool = False,
+        phone_compare: bool = False,
     ) -> None:
         self._open_started = perf_counter()
         self.open_failed = True
         self.fast_preview = fast_preview
         try:
-            if fast_preview:
+            if phone_compare:
+                self.pending = self.session.open(
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
+                    phone_compare=True,
+                )
+            elif fast_preview:
                 self.pending = self.session.open(
                     paths,
                     seconds=seconds,

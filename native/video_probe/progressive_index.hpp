@@ -18,13 +18,13 @@ class ProgressiveIndex {
     mutable std::mutex mutex_;
     const size_t count_,total_,predicted_;
     const double duration_,nominal_period_;
-    const bool full_clip_,aligned_count_;
+    const bool full_clip_,aligned_count_,ordinal_;
     NStreamTimeline timeline_;
     bool sealed_=false;
     std::vector<IndexedRow> rows_;
 public:
-    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0,bool aligned_count=false)
-        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),aligned_count_(aligned_count),timeline_(rates,full_clip){
+    ProgressiveIndex(const std::vector<double>& rates,size_t total,double duration,bool full_clip=false,size_t predicted=0,bool aligned_count=false,bool ordinal=false)
+        :count_(rates.size()),total_(total),predicted_(predicted),duration_(duration),nominal_period_(rates.empty()?0:1/rates.front()),full_clip_(full_clip),aligned_count_(aligned_count),ordinal_(ordinal),timeline_(rates,full_clip||ordinal,ordinal){
         if(!total||total>18000||(aligned_count&&(full_clip||count_<2))||(predicted&&(!full_clip||predicted>total||total-predicted>2)))throw std::invalid_argument("PROGRESSIVE_INDEX_LIMIT");
         rows_.reserve(total);
     }
@@ -35,6 +35,8 @@ public:
         std::vector<double> pts;pts.reserve(count_);
         for(size_t i=0;i<count_;++i){
             if(!rows_.empty()&&row[i].pts<=rows_.back()[i].pts)throw std::runtime_error("PROGRESSIVE_NON_MONOTONIC");
+            if(ordinal_&&!rows_.empty()&&row[i].seconds-rows_.front()[i].seconds>600)
+                throw std::runtime_error("PHONE_COMPARISON_PTS_LIMIT");
             pts.push_back(row[i].seconds);
         }
         // Validation must be transactional, even when a cancelled request
@@ -42,18 +44,18 @@ public:
         auto next=timeline_;const auto elapsed=next.accept(pts);
         auto committed=row;
         const bool final=predicted_&&ordinal+1==predicted_;
-        if(final!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
+        if((final||(ordinal_&&ordinal+1==total_))!=eof_verified)throw std::runtime_error("FULL_CLIP_EOF_UNVERIFIED");
         if(full_clip_){
             if(elapsed>600||row[0].duration_seconds>600)throw std::runtime_error("FULL_CLIP_PTS_LIMIT");
                     // Aligned positive ranges are counted in verified CFR rows. A
             // shifted millisecond PTS origin can round the final extent shorter
             // than the old prefix coverage tolerance without losing any row.
-        }else if(!aligned_count_&&ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
+        }else if(!ordinal_&&!aligned_count_&&ordinal+1==total_&&!next.covered(duration_))throw std::runtime_error("PROGRESSIVE_INDEX_INCOMPLETE");
         if(final){
             const auto first=rows_.empty()?row[0].seconds:rows_.front()[0].seconds;
             committed[0].duration_seconds=validated_tail(ordinal+1,row[0].seconds-first,row[0].duration_seconds);
         }
-        rows_.push_back(committed);timeline_=std::move(next);sealed_=final;
+        rows_.push_back(committed);timeline_=std::move(next);sealed_=final||(ordinal_&&ordinal+1==total_);
     }
     // Only call after genuine decoder EOF. The sample table is an upper bound,
     // not a promise that the edit list presents every stored sample.

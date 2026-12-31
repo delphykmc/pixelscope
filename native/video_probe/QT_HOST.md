@@ -13,31 +13,32 @@ is a build-publication channel, not an application release channel. Do not use
 its latest DLL or mix an SDK/runtime staged for another application revision.
 Native-only probe instructions below may refer to historical moving artifacts.
 
-Active **V03c4j / reviewed V03c4i native** integrated candidate (Windows
-candidate build passed; physical GPU and owner Windows pending): source
-`4373db3363d09a835d2fba42b9a777cb74d55e20`, artifact
-`f074f17324996c723e1ee860c120921013af5a76`, bridge SHA256
-`579e7bf87d58e2581ca36fee2eded1703816bdf4ae224cade62dd85d78bd2a03`.
-The exact Git artifact binary was independently hashed and matches its
-manifest. V03b2 and V03c2 remain valid for their earlier application
-checkouts but are not accepted by V03c4j. Do not relax verification.
+Active **V03d1 phone comparison** draft checkout (native Windows CI passed;
+physical GPU, final owner tests and navigation/PLAY optimization pending):
+source `b5ba4633313d164a518f6a2e3beb697855aec557`, artifact
+`3492e825c8f541e4b684260eadfe1454f9ddfa37`, bridge SHA256
+`abff58065e41cb3c5c998fa907212df86b9dc4727235462671a22506f376be41`.
+The actual Git artifact bytes and PE export `pv_submit_open_phone_compare`
+were verified independently. The earlier V03c4j DLL does not export that
+symbol; checking Phone comparison cannot enable it. No pin bypass.
 
 | Application branch | Native source (8) | Bridge SHA256 (8) |
 | --- | --- | --- |
 | `video/v03b4-runtime-reuse` (also V03b2/V03b3) | `fccdf572` | `ece410ff` |
 | `video/v03c2-viewer-idle-index`, `video/v03c3-runtime-startup` | `285e4464` | `c2e01708` |
 | `video/v03c4j-integrated-owner` | `4373db33` | `579e7bf8` |
+| `video/v03d1-phone-compare` | `b5ba4633` | `abff5806` |
 
 A bridge hash mismatch is a pin/contents mismatch, not an absolute-path error.
 V03c2 reports expected and actual SHA256 prefixes and known compatible
 application checkout hints. The hints never override full-hash verification.
 For an unrecognized hash, use the exact artifact for the imported app pin.
 Only a changed pin requires a different staged runtime; the SDK archive is
-unchanged. The V03c4j integrated checkout uses a new pin; earlier branches retain theirs.
+unchanged. The V03d1 checkout uses a new pin; earlier branches retain theirs.
 
 ### Integrated owner setup
 
-From the V03c4j checkout in PowerShell, reuse the previously downloaded exact
+From the intended checkout in PowerShell, reuse the previously downloaded exact
 locked FFmpeg ZIP (no Visual Studio, CMake, or separate probe ZIP needed).
 Run in the same PowerShell process as the application:
 

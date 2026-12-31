@@ -206,15 +206,16 @@ extern "C" pv_result PV_CALL pv_create(pv_session** out){
     try{*out=new pv_session;return PV_OK;}catch(...){return PV_INTERNAL;}
 }
 static pv_result submit_open(pv_session* s,const pv_open_options* options,uint64_t* id,bool progressive,
-                             const int32_t* offsets=nullptr,uint32_t count=0,bool fast_preview=false){
+                             const int32_t* offsets=nullptr,uint32_t count=0,bool fast_preview=false,bool phone_compare=false){
     if(!s||!id)return PV_INVALID_ARGUMENT;*id=0;const auto valid=validate(options);if(valid!=PV_OK)return valid;
     if(options->reserved||options->mode>PV_MODE_RENDER||options->stream_count<1||options->stream_count>PV_MAX_STREAMS||
-       (options->index_seconds==0&&(!progressive||options->stream_count!=1))||options->index_seconds>600||options->cache_mib>128||options->preview>1||
+       (options->index_seconds==0&&(!progressive||(!phone_compare&&options->stream_count!=1)))||options->index_seconds>600||options->cache_mib>128||options->preview>1||
        (options->mode==PV_MODE_RENDER&&!options->hwnd))return PV_INVALID_ARGUMENT;
+    if(phone_compare&&(!progressive||offsets||fast_preview||options->stream_count<2))return PV_INVALID_ARGUMENT;
     if(offsets&&(!progressive||count!=options->stream_count||count<2||!options->index_seconds))return PV_INVALID_ARGUMENT;
     if(fast_preview&&(!progressive||offsets||options->stream_count!=1||options->index_seconds!=0))return PV_INVALID_ARGUMENT;
     try{
-        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;c.open.cold_seek_fast_preview=fast_preview;
+        Command c;c.kind=PV_CMD_OPEN;c.hwnd=options->hwnd;c.open.progressive=progressive;c.open.phone_compare=phone_compare;c.open.cold_seek_fast_preview=fast_preview;
         if(offsets)c.open.frame_offsets.assign(offsets,offsets+count);
         c.open.mode=options->mode==PV_MODE_SW?DecodeMode::software:options->mode==PV_MODE_HW?DecodeMode::hardware:DecodeMode::render;
         c.open.index_seconds=static_cast<int>(options->index_seconds);c.open.cache_mib=options->cache_mib;c.open.preview=options->preview!=0;
@@ -232,6 +233,9 @@ extern "C" pv_result PV_CALL pv_submit_open(pv_session* s,const pv_open_options*
 }
 extern "C" pv_result PV_CALL pv_submit_open_progressive(pv_session* s,const pv_open_options* options,uint64_t* id){
     return submit_open(s,options,id,true);
+}
+extern "C" pv_result PV_CALL pv_submit_open_phone_compare(pv_session* s,const pv_open_options* options,uint64_t* id){
+    return submit_open(s,options,id,true,nullptr,0,false,true);
 }
 extern "C" pv_result PV_CALL pv_submit_open_fast_preview(pv_session* s,const pv_open_options* options,uint64_t* id){
     return submit_open(s,options,id,true,nullptr,0,true);

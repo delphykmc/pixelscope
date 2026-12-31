@@ -91,6 +91,8 @@ PV_API pv_result PV_CALL pv_submit_open_progressive(pv_session* session,const pv
  * Call pv_get_status_with_preview for the displayed candidate atomically.
  * Play revalidates from the candidate ordinal; fallback is normal decode.
  * No existing ABI struct or default OPEN behavior changes. */
+// Additive: 2–4 progressive ordinal sources; zero means common full range.
+PV_API pv_result PV_CALL pv_submit_open_phone_compare(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 PV_API pv_result PV_CALL pv_submit_open_fast_preview(pv_session* session,const pv_open_options* options,uint64_t* out_request_id);
 /* Additive aligned progressive OPEN. offsets[i] is a signed frame offset
  * relative to source 0; source 0 must be zero. Copy count offsets during

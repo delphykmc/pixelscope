@@ -39,6 +39,21 @@ def fixture():
 
 
 class SampleMapTests(unittest.TestCase):
+    def test_unknown_field_order_requires_progressive_decoded_evidence(self):
+        info, packets = fixture()
+        info["streams"][0]["field_order"] = "unknown"
+        candidate = build_candidate(info, packets)
+        frames = [{"best_effort_timestamp": i, "interlaced_frame": 0} for i in range(6)]
+        self.assertTrue(
+            verify_decoded(candidate, frames, require_progressive=True)["decoded_pts_match"]
+        )
+        frames[2]["interlaced_frame"] = 1
+        with self.assertRaisesRegex(Ineligible, "INTERLACED_DECODED_FRAME"):
+            verify_decoded(candidate, frames, require_progressive=True)
+        info["streams"][0]["field_order"] = "tt"
+        with self.assertRaisesRegex(Ineligible, "FIELD_ORDER_UNVERIFIED"):
+            build_candidate(info, packets)
+
     def test_b_frames_tail_edit_and_exact_oracle(self):
         info, packets = fixture()
         candidate = build_candidate(info, packets)
