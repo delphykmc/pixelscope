@@ -68,7 +68,7 @@ struct NavReport {
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
     uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0;
-    uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0;
+    uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0,idle_play_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
     uint64_t local_proof_accepted=0,local_proof_fallbacks=0,local_proof_continuations=0;
@@ -130,7 +130,7 @@ struct NavReport {
            <<",\"navigation_cursor_fallbacks\":"<<navigation_fallbacks
            <<",\"origin_replay_work\":"<<origin_replay_work;
         out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
-                 <<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
+                 <<",\"idle_play_rows\":"<<idle_play_rows<<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
                  <<",\"seek_latency_p95_ms\":"<<q(.95)<<",\"seek_latency_p99_ms\":"<<q(.99)<<",\"seek_latency_max_ms\":"<<q(1)
                  <<",\"active_input_index\":"<<active_input<<",\"rejected_reasons\":[";
@@ -301,7 +301,7 @@ struct NativeEngine::Impl {
     std::vector<std::optional<size_t>> navigation_position;
     std::vector<uint8_t> navigation_origin, navigation_disabled;
     std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0};
-    std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0};
+    std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0},idle_play_rows{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
     std::atomic<uint64_t> held_generation{0},held_idle_generation{0};
@@ -319,7 +319,7 @@ struct NativeEngine::Impl {
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
         r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();
-        r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();
+        r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();r.idle_play_rows=idle_play_rows.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
     }
@@ -399,7 +399,7 @@ struct NativeEngine::Impl {
             // A writer or replaceable source is ineligible, not a failed open.
             if(!source_lock.open(paths[0]))r.cold_preview_reason="COLD_SOURCE_LOCK_UNAVAILABLE";
         }
-        idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_preempted_rows.store(0);idle_test_limit.store(0);hold_idle_after_decode.store(false);held_idle_generation.store(0);
+        idle_rows.store(0);idle_decode_work.store(0);idle_failures.store(0);idle_preempted_rows.store(0);idle_play_rows.store(0);idle_test_limit.store(0);hold_idle_after_decode.store(false);held_idle_generation.store(0);
         require(opts.index_seconds>=0&&opts.index_seconds<=600,"NAV_INVALID_DURATION");
         require(!full_clip||(opts.progressive&&paths.size()==1),"FULL_CLIP_SINGLE_PROGRESSIVE_ONLY");
         const bool aligned=!opts.frame_offsets.empty();
@@ -1096,13 +1096,14 @@ struct NativeEngine::Impl {
                     ++idle_failures;
                     if(local_proof&&local_proof->size())local_proof_fault.store(true);
                 }
-                else if(!cancelled)++idle_rows;
+                else if(!cancelled){++idle_rows;if(work->during_play)++idle_play_rows;}
                 continue;
             }
             if(cancelled){mailbox->abandon();continue;}
             result.service_ms=seconds(started)*1000;
             const bool failed=!result.error.empty();
-            mailbox->publish(request->generation,std::move(result),failed);
+            const bool locally_proven=result.locally_verified;
+            mailbox->publish(request->generation,std::move(result),failed,locally_proven);
         }
     }
     void attach(void* native){
@@ -1127,7 +1128,7 @@ struct NativeEngine::Impl {
         // Validate transitions before changing a live generation.
         if(paced)state.play();else state.seek();
         finish_clock();
-        desired=first;range_end=last;generation=mailbox->start(first,last,paced);
+        desired=first;range_end=last;generation=mailbox->start(first,last,paced,bool(local_proof));
         issued=Clock::now();progress_at=issued;progress_count=progressive?progressive->size():0;observed_worker_progress=worker_progress.load();pending=true;clock_started=false;play_start=first;++r.requests;
         if(paced){first_play_accept_pending=true;r.play_first_accept_ms=r.play_first_present_ms=0;}
         r.stage=paced?"playback":"navigation";
