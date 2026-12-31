@@ -314,19 +314,26 @@ struct NativeEngine::Impl {
     std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0},origin_reopens{0},origin_seals{0},indexed_gap_reads{0};
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
     std::atomic<bool> force_origin_reopen{false},deny_navigation_for_test{false},skip_indexed_for_test{false},skip_append_for_test{false};
+    std::atomic<unsigned> append_eof_for_test{0};
     bool force_reopen()const{return force_origin_reopen.load();}
     bool deny_navigation()const{return deny_navigation_for_test.load();}
     bool skip_indexed()const{return skip_indexed_for_test.load();}
     bool skip_append()const{return skip_append_for_test.load();}
+    unsigned append_eof()const{return append_eof_for_test.load();}
 #else
     static constexpr bool force_reopen(){return false;}
     static constexpr bool deny_navigation(){return false;}
     static constexpr bool skip_indexed(){return false;}
     static constexpr bool skip_append(){return false;}
+    static constexpr unsigned append_eof(){return 0;}
 #endif
     std::atomic<bool> append_pts_fault{false};
     mutable std::mutex append_fault_mutex;
     std::string append_fault_reason;
+    void remember_append_fault(const std::string& reason){
+        std::lock_guard<std::mutex> lock(append_fault_mutex);
+        if(!append_pts_fault.load()){append_fault_reason=reason;append_pts_fault.store(true);}
+    }
     void check_append_fault()const{
         if(append_pts_fault.load()){
             std::lock_guard<std::mutex> lock(append_fault_mutex);
@@ -450,7 +457,7 @@ struct NativeEngine::Impl {
         navigation_disabled.assign(paths.size(),0);
         navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);origin_reopens.store(0);origin_seals.store(0);indexed_gap_reads.store(0);
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
-        force_origin_reopen.store(false);deny_navigation_for_test.store(false);skip_indexed_for_test.store(false);skip_append_for_test.store(false);
+        force_origin_reopen.store(false);deny_navigation_for_test.store(false);skip_indexed_for_test.store(false);skip_append_for_test.store(false);append_eof_for_test.store(0);
 #endif
         append_pts_fault.store(false);append_fault_reason.clear();
         std::vector<double> rates;
@@ -570,7 +577,8 @@ struct NativeEngine::Impl {
                 require(index_locks[i]->same(paths[i],false),"NAV_INDEX_SOURCE_LOCK");
                 require(!pts.empty()&&
                     (phone_compare?pts.size()==counts[i]:fast_full_clip?pts.size()==total_sets:
-                        pts.size()<=expected&&expected-pts.size()<=2),"NAV_INDEX_ORACLE_COUNT");
+                        pts.size()<=expected&&expected-pts.size()<=2),
+                    full_clip?"FULL_CLIP_FRAME_COUNT_MISMATCH":"NAV_INDEX_ORACLE_COUNT");
             }
         }
         if(opts.local_proof_playback){
@@ -751,13 +759,12 @@ struct NativeEngine::Impl {
         if(append_pts.empty())return;
         const auto& expected=append_pts.at(i);
         if(ordinal>=expected.size()||pts!=expected[ordinal]){
-            std::lock_guard<std::mutex> lock(append_fault_mutex);
-            append_fault_reason="NAV_INDEX_SAMPLE_PTS_MISMATCH src="+std::to_string(i+1)+
+            const auto reason="NAV_INDEX_SAMPLE_PTS_MISMATCH src="+std::to_string(i+1)+
                 " target="+std::to_string(ordinal)+" expected_pts="+
                 (ordinal<expected.size()?std::to_string(expected[ordinal]):"none")+
                 " actual_pts="+std::to_string(pts);
-            append_pts_fault.store(true);
-            throw std::runtime_error(append_fault_reason);
+            remember_append_fault(reason);
+            throw std::runtime_error(reason);
         }
     }
     double frame_duration(const AVFrame* frame,size_t stream)const{
@@ -1276,6 +1283,7 @@ struct NativeEngine::Impl {
                     position[i].reset();from_origin[i]=false;
                     auto* frame=dec[i]->next();
                     if(skip_append()&&i==0&&frame)frame=dec[i]->next();
+                    if(append_eof()==1&&i==0)frame=nullptr;
                     if(origin_required())require(frame,"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     const auto pts=checked_pts(frame,r.inputs[i].diag);++result.decoded;++worker_progress;
                     check_append_pts(i,n,pts);
@@ -1290,7 +1298,8 @@ struct NativeEngine::Impl {
                     }
                     if(verify_end(n,i)){
                         if(!mailbox->current(request.generation)&&!complete_row)return false;
-                        require(!dec[i]->next(),"FULL_CLIP_FRAME_COUNT_MISMATCH");
+                        const bool extra=dec[i]->next()!=nullptr;
+                        require(!extra&&!(append_eof()==2&&i==0),"FULL_CLIP_FRAME_COUNT_MISMATCH");
                     }
 
                 }
@@ -1412,6 +1421,12 @@ struct NativeEngine::Impl {
             if(work->idle){
                 idle_decode_work.fetch_add(result.decoded);
                 if(!result.error.empty()){
+                    // An independent expected row/tail mismatch is fatal even
+                    // with no local proof. Do not park silently on a corrupt prefix.
+                    if(!append_pts.empty()&&(result.error=="FULL_CLIP_FRAME_COUNT_MISMATCH"||
+                       result.error.find("NAV_INDEX_SAMPLE_PTS_MISMATCH")==0||
+                       result.error=="FULL_CLIP_EOF_UNVERIFIED"))
+                        remember_append_fault(result.error);
                     if(local_proof&&local_proof->size())local_proof_fault.store(true);
                     ++idle_failures;
                 }
@@ -1717,6 +1732,9 @@ void ProbeAccess::cancel_test_finish(NativeEngine& e){
     e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
 }
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
+void ProbeAccess::append_eof_for_test(NativeEngine& e,unsigned mode){
+    auto& i=*e.impl_;i.check_owner();require(mode<=2,"TEST_EOF_MODE");i.append_eof_for_test.store(mode);
+}
 void ProbeAccess::skip_append_for_test(NativeEngine& e,bool enabled){
     auto& i=*e.impl_;i.check_owner();i.skip_append_for_test.store(enabled);
 }

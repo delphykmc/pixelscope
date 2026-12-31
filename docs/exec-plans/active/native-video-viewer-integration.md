@@ -1779,3 +1779,17 @@ a boundary was actually exercised. The old DLL cannot qualify this smoke.
 Full owner pytest is still required; no claim of defect root cause or final
 resolution until new runtime Windows validation. Performance qualification
 remains a later separate task.
+
+Independent re-review found an idle EOF/count error could still park indexing
+without surfacing the original fault when no sparse local proof existed.
+The correction latches the original count/EOF or sample-PTS mismatch and
+schedules owner fault delivery, even when Fast Seek is disabled. Injected
+idle skipped output, early EOF, and extra tail regressions assert an unchanged
+committed index and visible fault. Initial Windows candidate CI compiled and
+ran multiple native regressions but rejected the changed error token on the
+three-sample edit-list shortfall case; retain the established
+FULL_CLIP_FRAME_COUNT_MISMATCH diagnostic for that full-clip failure.
+The reported owner smoke frontier is a sampled position, not a guaranteed
+native execution frontier; the three counters are diagnostic observations,
+not evidence of GPU pixel equivalence. Re-review found no other code blocker;
+new Windows CI, artifact pin and owner validation remain required.

@@ -173,6 +173,27 @@ static void recovery(int argc,wchar_t** argv){
     check(rejected&&e.snapshot().indexed_sets==prefix&&e.snapshot().state==EngineState::faulted,
           "RECOVERY_APPEND_GAP_MUST_NOT_COMMIT");
     e.close();
+
+    // Idle verification must report the original mismatch, even with no
+    // sparse local proof. Cover a skipped output, early EOF, and extra tail.
+    opts.idle_index=true;
+    for(unsigned mode=0;mode<3;++mode){
+        e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+        seek(e,mode==2?e.snapshot().expected_sets-2:back);
+        const auto committed=e.snapshot().indexed_sets;
+        if(mode==0)ProbeAccess::skip_append_for_test(e,true);
+        else ProbeAccess::append_eof_for_test(e,mode);
+        ProbeAccess::limit_idle_for_test(e,0);
+        rejected=false;
+        try{wait(e,[](const EngineSnapshot&){return false;});}
+        catch(const std::runtime_error& err){
+            rejected=std::string(err.what()).find(mode==0?"NAV_INDEX_SAMPLE_PTS_MISMATCH":
+                "FULL_CLIP_FRAME_COUNT_MISMATCH")!=std::string::npos;
+        }
+        check(rejected&&e.snapshot().indexed_sets==committed&&e.snapshot().state==EngineState::faulted,
+              "RECOVERY_IDLE_ORACLE_FAULT_MUST_SURFACE");
+        e.close();
+    }
 }
 int wmain(int argc,wchar_t** argv){
     try{

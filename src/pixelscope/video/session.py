@@ -167,7 +167,7 @@ def _error(raw: bytes) -> str | None:
             tail = b" src=" + context[1] + b" target=" + context[2] + b" " + tail[context.end() :]
         fields = re.fullmatch(
             rb" src=([1-4]) target=([0-9]{1,5}) "
-            rb"expected_pts=(-?[0-9]{1,19}) actual_pts=(none|-?[0-9]{1,19})",
+            rb"expected_pts=(none|-?[0-9]{1,19}) actual_pts=(none|-?[0-9]{1,19})",
             tail,
         )
         if fields and len(raw) < 127:
@@ -179,7 +179,7 @@ def _error(raw: bytes) -> str | None:
             ):
                 return (
                     f"{label} src={int(source)} target={int(target)}{extra} "
-                    f"expected_pts={int(expected)} actual_pts={actual.decode('ascii')}"
+                    f"expected_pts={expected.decode('ascii')} actual_pts={actual.decode('ascii')}"
                 )
         # No partial timestamps: a truncated number can be misleading.
         # The source and ordinal may still be complete, delimited fields.

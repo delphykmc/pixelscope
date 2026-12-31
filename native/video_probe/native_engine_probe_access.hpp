@@ -5,6 +5,7 @@ namespace pixelscope::video {
 // has no way to park a decoder or override the playback range.
 struct ProbeAccess {
 #ifdef PIXELSCOPE_RECOVERY_TEST_HOOKS
+    static void append_eof_for_test(NativeEngine&,unsigned mode);
     static void skip_append_for_test(NativeEngine&,bool enabled);
     static void deny_navigation_for_test(NativeEngine&,bool enabled);
     static void skip_indexed_for_test(NativeEngine&,bool enabled);
