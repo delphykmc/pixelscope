@@ -1673,3 +1673,14 @@ PTS/luma/source identity and format errors remain fatal. Four mixed
 sources (CFR, unequal rate, HEVC B/edit list, HLG Main10) exercise the
 owner sequence and inject seek rejection, then verify recovered output
 and resumed playback to EOF. New DLL must be separately pinned after CI.
+
+Recovery owner pin: native source `0c33b5d9f070151ace2d5533424f5d02416971db`,
+artifact `3aa23728558e4f9d3dcea84b5f1dd3dedcfc4bef`, DLL SHA256
+`95c2213001a07a92219ca9fa29b2128322396a32804fc402194395289cb51686`.
+Native push run 52921571121 passed, including four mixed-source recovery
+with `origin_reopens=4`, no rejected reasons, and exact EOF. The manifest
+is explicitly not GPU-qualified. Owner smoke
+`scripts/video_fast_seek_owner_smoke.py --video <1–4 source paths> --recovery-cycles 12`
+allows exact verified fallback and records each seek and first resumed
+Present latency plus native error detail on failure. This is a stability
+gate separate from the existing default fast-proof/performance smoke.

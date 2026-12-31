@@ -21,16 +21,19 @@ from ._abi import VideoError, bind
 from .session import NativeFaultLatch, Session
 
 BRIDGE_NAME = "pixelscope_video_bridge.dll"
-# V03d5 local-proof /MT candidate; Windows SW CI passed, owner GPU pending.
-BRIDGE_SOURCE_COMMIT = "8fcf5ec742fe532237e5fc136117f710e66133b2"
-BRIDGE_ARTIFACT_COMMIT = "81d3c0ef84df1ef4da39e2199563052865e0df7f"
+# V03d5 exact seek-recovery /MT candidate; Windows SW CI passed, owner GPU pending.
+BRIDGE_SOURCE_COMMIT = "0c33b5d9f070151ace2d5533424f5d02416971db"
+BRIDGE_ARTIFACT_COMMIT = "3aa23728558e4f9d3dcea84b5f1dd3dedcfc4bef"
 BRIDGE_ARTIFACT_PATH = f"phone-candidates/{BRIDGE_SOURCE_COMMIT}/{BRIDGE_NAME}"
-BRIDGE_SHA256 = "0c3befde76904974cd1da6673abf8513af87f850f308f66aa3b36163dbe33ac0"
+BRIDGE_SHA256 = "95c2213001a07a92219ca9fa29b2128322396a32804fc402194395289cb51686"
 # Diagnostic hints only: never use this table to accept an unpinned DLL.
 # Full hashes identify known candidates; prefixes are for display only.
 _BRIDGE_CHECKOUT_HINTS = {
+    "95c2213001a07a92219ca9fa29b2128322396a32804fc402194395289cb51686": (
+        "video/v03d5-local-proof-integration (V03d5 seek recovery native pin)"
+    ),
     "0c3befde76904974cd1da6673abf8513af87f850f308f66aa3b36163dbe33ac0": (
-        "video/v03d5-local-proof-integration (V03d5 native pin)"
+        "video/v03d5-local-proof-integration before seek recovery (V03d5 initial pin)"
     ),
     "abff58065e41cb3c5c998fa907212df86b9dc4727235462671a22506f376be41": (
         "video/v03d1-phone-compare (V03d1 native pin)"

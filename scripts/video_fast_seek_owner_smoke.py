@@ -15,7 +15,7 @@ def require(condition, code):
         raise VideoError(code)
 
 
-def run(app, viewer, videos, report, seconds=0):
+def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
     def wait(predicate, timeout=60):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -48,6 +48,57 @@ def run(app, viewer, videos, report, seconds=0):
         snap = wait(lambda s: s.state == State.PAUSED and s.display_position == ordinal)
         require(viewer.timeline.value() == ordinal, "FAST_SEEK_TIMELINE_POSITION")
         return snap, (time.monotonic() - start) * 1000
+
+    if recovery_cycles:
+        # Stability test, not fast-seek qualification. A verified fallback
+        # must remain operable so we deliberately do not require local proof.
+        report["recovery"] = []
+        report["expected_sets"] = seed.expected_sets
+
+        def play_pause(snap, item):
+            item["stage"] = "resume"
+            start = time.monotonic()
+            viewer.play_button.click()
+            playing = wait(
+                lambda s: s.state == State.PLAYING
+                and s.play_presented > snap.play_presented
+                and s.position is not None
+                and s.position < seed.expected_sets - 1
+            )
+            item["resume_ms"] = (time.monotonic() - start) * 1000
+            require(playing.position > snap.position, "RECOVERY_RESUME_POSITION")
+            item["presented_position"] = playing.position
+            item["play_dropped"] = playing.play_dropped
+            item["stage"] = "pause"
+            viewer.play_button.click()
+            return wait(lambda s: s.state == State.PAUSED)
+
+        report["initial_play"] = {}
+        paused = play_pause(seed, report["initial_play"])
+        for cycle in range(recovery_cycles):
+            # Alternate far/near positions, with enough tail to observe PLAY.
+            ordinal = seed.expected_sets * (3 if cycle % 2 == 0 else 1) // 4
+            if paused.position == ordinal:
+                ordinal += 1
+            item = {"cycle": cycle + 1, "target": ordinal, "stage": "seek"}
+            report["recovery"].append(item)
+            snap, latency = seek_to(
+                ordinal, lambda ordinal=ordinal: viewer.timeline.setValue(ordinal)
+            )
+            require(
+                snap.position == ordinal and snap.provisional_position is None, "RECOVERY_POSITION"
+            )
+            item.update(
+                seek_ms=latency,
+                indexed_sets=snap.indexed_sets,
+                local=snap.locally_verified_position,
+            )
+            paused = play_pause(snap, item)
+            item["stage"] = "complete"
+        report["completed_cycles"] = len(report["recovery"])
+        viewer.stop_button.click()
+        wait(lambda s: s.state == State.READY and s.position is None)
+        return
 
     far, latency = seek_to(target, lambda: viewer.timeline.setValue(target))
     report["seek_ms"] = latency
@@ -108,7 +159,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video", type=Path, nargs="+", required=True)
     parser.add_argument("--range", type=int, default=0, dest="seconds")
+    parser.add_argument(
+        "--recovery-cycles",
+        type=int,
+        default=0,
+        help="Repeat pause/seek/play even when exact verification falls back (1–30 cycles)",
+    )
     args = parser.parse_args()
+    if not 0 <= args.recovery_cycles <= 30:
+        parser.error("Recovery cycles must be between 0 and 30")
     if not 1 <= len(args.video) <= 4 or (len(args.video) == 1 and args.seconds != 0):
         parser.error("Use one Full clip or 2–4 comparison sources")
     # QApplication first, then load through the ordinary pinned Viewer runtime.
@@ -122,10 +181,18 @@ def main():
     viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     report = {"pass": False}
     try:
-        run(app, viewer, [p.resolve() for p in args.video], report, args.seconds)
+        run(
+            app,
+            viewer,
+            [p.resolve() for p in args.video],
+            report,
+            args.seconds,
+            args.recovery_cycles,
+        )
         report["pass"] = True
     except VideoError as exc:
         report["error"] = exc.code
+        report["error_detail"] = str(exc)
     finally:
         viewer.close_videos()
         end = time.monotonic() + 60
