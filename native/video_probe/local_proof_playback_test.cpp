@@ -117,6 +117,48 @@ static void recovery(int argc,wchar_t** argv){
     e.play();wait(e,[](const EngineSnapshot& s){return s.state==EngineState::ended;});
     check(e.snapshot().position==count-1&&e.snapshot().indexed_sets==count,"RECOVERY_EOF");
     std::cout<<e.diagnostics_json()<<'\n';e.close();
+
+    // Resource-limited owner: deny every extra decoder. A far seek extends
+    // the real prefix, a backward seek must preserve the real origin and
+    // seal the remaining rows before touching any primary cursor.
+    e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+    ProbeAccess::deny_navigation_for_test(e,true);
+    seek(e,far);
+    check(e.snapshot().indexed_sets==far+1,"RECOVERY_NO_SPARE_PREFIX");
+    seek(e,back);
+    check(e.snapshot().indexed_sets==count&&metric(e,"origin_seals")==1&&
+          metric(e,"navigation_codec_opens")==0,"RECOVERY_NO_SPARE_SEAL");
+    // Inject a missing indexed predecessor on a genuine cold decode.
+    // Exact target PTS/luma must succeed across all lanes, without claiming
+    // new origin proof. The index must not be altered.
+    ProbeAccess::force_origin_reopen_for_test(e,true);
+    ProbeAccess::skip_indexed_for_test(e,true);
+    seek(e,far);
+    check(e.snapshot().position==far&&e.snapshot().indexed_sets==count&&
+          metric(e,"indexed_gap_reads")>=opts.inputs.size(),"RECOVERY_EXACT_GAP");
+    ProbeAccess::force_origin_reopen_for_test(e,false);
+    ProbeAccess::skip_indexed_for_test(e,false);
+    e.play();wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});
+    check(e.snapshot().position==count-1&&e.snapshot().indexed_sets==count,"RECOVERY_NO_SPARE_EOF");
+    std::cout<<e.diagnostics_json()<<'\n';e.close();
+
+    // Strict origin extension remains distinct. A single source intentionally
+    // has no seal policy; force an origin repair after a backward exact read,
+    // omit one already indexed frame, and prove no new row can be published.
+    opts.inputs.resize(1);opts.phone_compare=false;
+    e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+    ProbeAccess::deny_navigation_for_test(e,true);
+    seek(e,far);check(e.snapshot().indexed_sets==far+1,"RECOVERY_STRICT_PREFIX");
+    seek(e,back);
+    ProbeAccess::force_origin_reopen_for_test(e,true);
+    ProbeAccess::skip_indexed_for_test(e,true);
+    bool rejected=false;
+    try{seek(e,far+1);}catch(const std::runtime_error& err){
+        rejected=std::string(err.what()).find("NAV_INDEX_ORIGIN_DISCONTINUITY")!=std::string::npos;
+    }
+    check(rejected&&e.snapshot().indexed_sets==far+1&&e.snapshot().state==EngineState::faulted,
+          "RECOVERY_STRICT_GAP_MUST_NOT_APPEND");
+    e.close();
 }
 int wmain(int argc,wchar_t** argv){
     try{

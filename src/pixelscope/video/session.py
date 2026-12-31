@@ -127,6 +127,7 @@ def _error(raw: bytes) -> str | None:
         b"NAV_SEEK_REWIND",
         b"NAV_SEEK_OVERSHOT_OR_UNINDEXED",
         b"NAV_SEEK_DISCONTINUITY",
+        b"NAV_INDEX_ORIGIN_DISCONTINUITY",
         b"NAV_SW_LUMA_MISMATCH",
         b"NAV_ORIGIN_REOPEN_FAILED",
         b"NAV_SEEK_DECODE_FAILED",

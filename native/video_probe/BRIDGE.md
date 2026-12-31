@@ -152,3 +152,18 @@ Mixed unequal four-source SW regression repeats play/pause/seek/verify/
 resume and injects timestamp-seek rejection to exercise the fresh OPEN
 fallback. The synthetic test does not establish the exact owner GPU
 failure mechanism; real HDR/HW owner revalidation remains required.
+
+### V03d5 indexed-read / origin separation
+
+Owner four-phone PLAY resume reported NAV_SEEK_DISCONTINUITY with equal
+expected and actual target PTS. A verified indexed target is not an
+index-extension request: forward gaps of known ordinals in its decode
+path revoke origin provenance, but a matching target with existing
+metadata/SW luma proof is valid. Unknown PTS, duplicate/backwards
+ordinals and overshoots are never accepted. Strict extension still
+requires previous contiguous origin rows and actual limiting EOF.
+On all-intact Phone comparison origin cursors, inability to use a
+secondary decoder triggers a one-time remaining-range seal before
+destructive primary indexed navigation, not another origin replay.
+Complete row commit remains atomic across cancellation. This is a
+resource-constrained stability policy; seek latency can increase once.

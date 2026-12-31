@@ -3,6 +3,16 @@
 #include <stdexcept>
 static void check(bool ok){if(!ok)throw std::runtime_error("progressive contract");}
 int main(){
+    using probe::CursorStep;
+    // Owner observed target PTS==actual PTS with an ordinal gap.
+    check(probe::indexed_cursor_step(360,362,false,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step(360,362,false,false)==CursorStep::invalid);
+    check(probe::indexed_cursor_step({},362,true,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step({},362,true,false)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(362,362,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(362,361,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(361,362,false,false)==CursorStep::contiguous);
+
     probe::ProgressiveIndex index({30,30},30,1);
     for(size_t n=0;n<30;++n){
         probe::IndexedRow row{};

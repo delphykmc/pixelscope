@@ -5,6 +5,17 @@
 #include <optional>
 
 namespace probe {
+// A known indexed PTS can be read without proving every preceding ordinal.
+// Missing known rows revoke origin evidence; unknown/backwards/duplicates
+// are never accepted by this policy. New index extension requires strict
+// contiguity and a real origin, even if the wanted PTS is an exact match.
+enum class CursorStep { contiguous, indexed_gap, invalid };
+inline CursorStep indexed_cursor_step(std::optional<size_t> previous,size_t ordinal,
+                                      bool origin_attempt,bool allow_indexed_gap){
+    if(previous&&ordinal<=*previous)return CursorStep::invalid;
+    const bool gap=previous?ordinal!=*previous+1:origin_attempt&&ordinal!=0;
+    return !gap?CursorStep::contiguous:allow_indexed_gap?CursorStep::indexed_gap:CursorStep::invalid;
+}
 // Exactly one producer appends complete decoded frame sets. Readers observe
 // only committed contiguous rows. No speculative packet-to-frame mapping.
 struct IndexedSample {

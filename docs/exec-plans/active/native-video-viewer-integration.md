@@ -1700,3 +1700,27 @@ context remain redacted. Record completed cycles and the last observed
 state in smoke failures. No native changes; the existing DLL remains
 pinned. Retest three cycles and report error_detail, not the full JSON.
 Do not merge until real GPU recovery passes.
+
+Owner diagnostic now reports `NAV_SEEK_DISCONTINUITY src=1 target=362
+expected_pts=1085621 actual_pts=1085621`. Target 362 is already within
+the verified prefix (365). The exact identity passed; the ordinal
+continuity/zero-origin test rejected the read. The preceding ordinal and
+specific attempt are not known. Separate exact-indexed reads from strict
+index-extension proof. Indexed reads accept forward gaps between known
+PTS only (same exact target, existing metadata and SW luma validation);
+a gap explicitly revokes origin provenance. Unknown PTS, overshoot,
+duplicate/backwards ordinal and mismatched target remain rejected.
+Strict index extension retains zero-origin/contiguous validation and
+reports `NAV_INDEX_ORIGIN_DISCONTINUITY`.
+
+For Phone comparison, if every main decoder still owns the verified
+frontier and secondary access is unavailable, release optional decoder
+lanes and partial result, then seal the remaining common range using
+those main decoder cursors and actual limiting EOF. Retry the requested
+indexed read only after sealing. Cancellation can commit complete rows
+without publishing the superseded target. This one-time verification
+cost is intentionally preferred to discarding the only authoritative
+origin on low-memory GPUs. No claim of Fast Seek qualification or
+elimination of initial verification latency. New mixed-source regression
+forces secondary GPU budget denial, exact target after missing known
+predecessor, and strict single-source gap refusal without new index rows.

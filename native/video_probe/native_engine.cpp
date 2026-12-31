@@ -37,6 +37,7 @@ struct FrameSet {
     std::vector<FrameRef> frames;
     uint64_t bytes=0;
 };
+struct NeedOriginSeal {}; // worker-only control flow, never a user error
 struct NavResult {
     probe::NavRequest request;
     std::shared_ptr<const FrameSet> set;
@@ -67,7 +68,7 @@ struct NavReport {
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
-    uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0,origin_reopens=0;
+    uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0,origin_reopens=0,origin_seals=0,indexed_gap_reads=0;
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0,idle_play_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
@@ -128,7 +129,8 @@ struct NavReport {
         out<<",\"navigation_codec_opens\":"<<navigation_codec_opens
            <<",\"navigation_cursor_reads\":"<<navigation_reads
            <<",\"navigation_cursor_fallbacks\":"<<navigation_fallbacks
-           <<",\"origin_replay_work\":"<<origin_replay_work<<",\"origin_reopens\":"<<origin_reopens;
+           <<",\"origin_replay_work\":"<<origin_replay_work<<",\"origin_reopens\":"<<origin_reopens<<",\"origin_seals\":"<<origin_seals
+           <<",\"indexed_gap_reads\":"<<indexed_gap_reads;
         out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
                  <<",\"idle_play_rows\":"<<idle_play_rows<<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
@@ -308,8 +310,8 @@ struct NativeEngine::Impl {
     std::vector<std::unique_ptr<Decoder>> navigation_dec;
     std::vector<std::optional<size_t>> navigation_position;
     std::vector<uint8_t> navigation_origin, navigation_disabled;
-    std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0},origin_reopens{0};
-    std::atomic<bool> force_origin_reopen{false};
+    std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0},origin_reopens{0},origin_seals{0},indexed_gap_reads{0};
+    std::atomic<bool> force_origin_reopen{false},deny_navigation_for_test{false},skip_indexed_for_test{false};
     std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0},idle_play_rows{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
@@ -327,7 +329,7 @@ struct NativeEngine::Impl {
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
-        r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();r.origin_reopens=origin_reopens.load();
+        r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();r.origin_reopens=origin_reopens.load();r.origin_seals=origin_seals.load();r.indexed_gap_reads=indexed_gap_reads.load();
         r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();r.idle_play_rows=idle_play_rows.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
@@ -424,7 +426,7 @@ struct NativeEngine::Impl {
         input_paths=paths;navigation_locks.resize(paths.size());navigation_dec.resize(paths.size());
         navigation_position.resize(paths.size());navigation_origin.assign(paths.size(),0);
         navigation_disabled.assign(paths.size(),0);
-        navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);origin_reopens.store(0);force_origin_reopen.store(false);
+        navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);origin_reopens.store(0);origin_seals.store(0);indexed_gap_reads.store(0);force_origin_reopen.store(false);deny_navigation_for_test.store(false);skip_indexed_for_test.store(false);
         std::vector<double> rates;
         r.stage="open";
         for(size_t i=0;i<paths.size();++i){
@@ -721,12 +723,14 @@ struct NativeEngine::Impl {
         // 2: earliest seekable DTS. 3: actual cold OPEN, not another seek.
         // Only reopen a source whose original file identity is still locked.
         const bool can_reopen=(full_clip||phone_compare)&&navigation_locks[i];
+        const bool allow_indexed_gap=progressive&&origin_required()&&!require_origin;
         const int last=can_reopen?3:2;
         for(int attempt=begin;attempt<=last;++attempt){
             if(require_origin&&attempt==1)continue;
             if(!mailbox->current(request.generation))return nullptr;
             std::optional<size_t> previous=attempt==0?cursor:std::nullopt;
             bool origin=attempt==0&&origin_cursor;
+            bool gap_read=false;
             cursor.reset();origin_cursor=false;
             if(attempt==3){
                 try{
@@ -769,9 +773,14 @@ struct NativeEngine::Impl {
                 if(!ordinal||*ordinal>target||(attempt<3&&force_origin_reopen.load())){
                     reason="NAV_SEEK_OVERSHOT_OR_UNINDEXED";break;
                 }
-                if((previous&&*ordinal!=*previous+1)||(attempt>=2&&!previous&&*ordinal!=0)){
-                    reason="NAV_SEEK_DISCONTINUITY";break;
+                // Test hook simulates a missing known output immediately
+                // before an otherwise exact target. It does not change PTS.
+                if(skip_indexed_for_test.load()&&target>1&&*ordinal==target-1)continue;
+                const auto step=probe::indexed_cursor_step(previous,*ordinal,attempt>=2,allow_indexed_gap);
+                if(step==probe::CursorStep::invalid){
+                    reason=require_origin?"NAV_INDEX_ORIGIN_DISCONTINUITY":"NAV_SEEK_DISCONTINUITY";break;
                 }
+                if(step==probe::CursorStep::indexed_gap){origin=false;gap_read=true;}
                 if(!hw&&(attempt==3||*ordinal==target||(attempt>=2&&!previous))){
                     const auto hash=*ordinal==target?wanted_luma:
                         progressive?progressive->at(*ordinal,i).luma:in.luma.at(*ordinal);
@@ -780,7 +789,7 @@ struct NativeEngine::Impl {
                 if(attempt>=2&&!previous&&*ordinal==0)origin=true;
                 previous=ordinal;
                 if(*ordinal!=target)continue;
-                cursor=target;origin_cursor=origin;return frame;
+                cursor=target;origin_cursor=origin;if(gap_read)++indexed_gap_reads;return frame;
             }
         }
         if(!mailbox->current(request.generation))return nullptr;
@@ -820,6 +829,7 @@ struct NativeEngine::Impl {
     }
     Decoder& navigation_decoder(size_t i){
         require(!navigation_disabled[i]&&navigation_locks[i],"NAV_CURSOR_SOURCE_UNAVAILABLE");
+        require(!deny_navigation_for_test.load(),"NAV_CURSOR_GPU_BUDGET");
         if(!navigation_dec[i]){
             // The lock protects the originally opened file. Check the path
             // identity around secondary open (including reparse-point races);
@@ -844,7 +854,8 @@ struct NativeEngine::Impl {
         navigation_position[i].reset();navigation_origin[i]=0;navigation_dec[i].reset();
         if(disable)navigation_disabled[i]=1;
     }
-    AVFrame* resolve_verified(size_t i,size_t target,size_t frontier,const probe::NavRequest& request,NavResult& result){
+    AVFrame* resolve_verified(size_t i,size_t target,size_t frontier,const probe::NavRequest& request,NavResult& result,
+                              bool protect_frontier){
         const bool preserve=origin_required()&&frontier<total_sets&&primary_at_frontier(i,frontier);
         if(preserve&&target+1==frontier&&!hold_after_decode.load()){
             if(!mailbox->current(request.generation))return nullptr;
@@ -869,8 +880,13 @@ struct NativeEngine::Impl {
                 // NVDEC/D3D11VA context is optional on resource-limited devices.
             }
         }
-        const bool origin_play=request.paced&&origin_required()&&frontier<total_sets;
-        return resolve_existing(i,target,request,result,origin_play);
+        // Do not destroy an intact multi-source origin simply to read a
+        // known row on resource-limited hardware. The caller releases any
+        // partial result and seals the remaining prefix once, then retries.
+        if(protect_frontier&&preserve)throw NeedOriginSeal{};
+        // Indexed reads need exact identity, not a reconstructed prefix.
+        // The strict origin contract is used only when appending new rows.
+        return resolve_existing(i,target,request,result,false);
     }
     void retain(FrameSet& set,AVFrame* frame,bool& cacheable){
         FrameRef ref(av_frame_clone(frame));require(ref!=nullptr,"NAV_FRAME_REF_FAILED");
@@ -1077,7 +1093,7 @@ struct NativeEngine::Impl {
     // Only the existing decode worker extends the index. An unverified jump
     // advances from the contiguous frontier, not from an estimated ordinal.
     // Cancellation may leave a valid complete row committed, but never a partial row.
-    bool progressive_resolve(const probe::NavRequest& request,NavResult& result,bool index_only=false){
+    bool progressive_resolve(const probe::NavRequest& request,NavResult& result,bool index_only=false,bool seal_before_seek=false){
         const auto target=request.ordinal;
         std::optional<ShadowEvidence> shadow;
         const bool preview_eligible=fast_preview&&(!render||
@@ -1105,15 +1121,14 @@ struct NativeEngine::Impl {
             if(!mailbox->current(request.generation))return false;
             if(result.provisional)return true;
         }
-        if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
-        // A partially indexed full clip must re-establish its origin cursor
-        // during prefill, not replay the entire verified prefix mid-play at
-        // the frontier. Cache hits do not reposition a decoder.
+        if(index_only)require(target==progressive->size()||
+            (seal_before_seek&&target+1==total_sets),"IDLE_INDEX_FRONTIER");
+        // Cached verified rows never move the origin. Keep it intact for
+        // extension; resource-limited multi-source seeks may seal it first.
         const auto frontier=progressive->size();
         bool intact=origin_required()&&frontier<total_sets;
         for(size_t i=0;i<dec.size();++i)intact=intact&&primary_at_frontier(i,frontier);
-        const bool origin_play=request.paced&&origin_required()&&frontier<total_sets&&!intact;
-        if(!index_only&&!origin_play&&!hold_after_decode.load())result.set=cache->get(target);
+        if(!index_only&&!hold_after_decode.load())result.set=cache->get(target);
         result.cache_hit=bool(result.set);
         if(result.cache_hit){
             if(!hw)for(size_t i=0;i<dec.size();++i)
@@ -1122,12 +1137,31 @@ struct NativeEngine::Impl {
         }
         auto set=index_only?std::shared_ptr<FrameSet>{}:std::make_shared<FrameSet>();bool cacheable=true;
         if(target<progressive->size()){
-            for(size_t i=0;i<dec.size();++i){
-                result.input=static_cast<int>(i);
-                if(!mailbox->current(request.generation))return false;
-                auto* frame=resolve_verified(i,target,frontier,request,result);
-                if(!frame)return false;
-                retain(*set,frame,cacheable);
+            try{
+                for(size_t i=0;i<dec.size();++i){
+                    result.input=static_cast<int>(i);
+                    if(!mailbox->current(request.generation))return false;
+                    auto* frame=resolve_verified(i,target,frontier,request,result,phone_compare&&intact);
+                    if(!frame)return false;
+                    retain(*set,frame,cacheable);
+                }
+            }catch(const NeedOriginSeal&){
+                // No primary has moved: all lanes started at the frontier,
+                // and only secondary reads / direct frontier refs preceded
+                // the sentinel. Release optional codecs and partial refs.
+                set.reset();
+                for(size_t i=0;i<dec.size();++i){
+                    require(primary_at_frontier(i,frontier),"NAV_SEAL_ORIGIN_LOST");
+                    reset_navigation(i);
+                }
+                cache->clear();
+                const probe::NavRequest seal{request.generation,total_sets-1,false};
+                if(!progressive_resolve(seal,result,true,true)||!mailbox->current(request.generation))return false;
+                require(progressive->size()==total_sets,"NAV_SEAL_INCOMPLETE");
+                ++origin_seals;
+                // Now every ordinal is verified and the actual limiting EOF
+                // is confirmed. A primary seek cannot damage the index.
+                return progressive_resolve(request,result);
             }
         }else{
             for(size_t n=progressive->size();n<=target;++n){
@@ -1140,7 +1174,7 @@ struct NativeEngine::Impl {
                 bool all_at_frontier=origin_required();
                 for(size_t i=0;i<dec.size();++i)all_at_frontier=all_at_frontier&&primary_at_frontier(i,n);
                 const bool complete_row=origin_required()&&(
-                    (index_only&&(local_proof||n+1<total_sets))||(local_proof&&all_at_frontier));
+                    (index_only&&(seal_before_seek||local_proof||n+1<total_sets))||(local_proof&&all_at_frontier));
                 for(size_t i=0;i<dec.size();++i){
                     result.input=static_cast<int>(i);
                     if(!mailbox->current(request.generation)&&!(complete_row&&i>0)){
@@ -1211,7 +1245,7 @@ struct NativeEngine::Impl {
                         }
                     }
                 }
-                if(preempted&&index_only)++idle_preempted_rows;
+                if(preempted&&index_only&&!seal_before_seek)++idle_preempted_rows;
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
                 if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
@@ -1595,6 +1629,12 @@ bool ProbeAccess::cancel_test_held(const NativeEngine& e){auto& i=*e.impl_;i.che
 void ProbeAccess::cancel_test_finish(NativeEngine& e){
     auto& i=*e.impl_;i.check_owner();require(i.held_generation.load()==i.generation,"NAV_CANCEL_TEST_NOT_HELD");
     e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
+}
+void ProbeAccess::deny_navigation_for_test(NativeEngine& e,bool enabled){
+    auto& i=*e.impl_;i.check_owner();i.deny_navigation_for_test.store(enabled);
+}
+void ProbeAccess::skip_indexed_for_test(NativeEngine& e,bool enabled){
+    auto& i=*e.impl_;i.check_owner();i.skip_indexed_for_test.store(enabled);
 }
 void ProbeAccess::force_origin_reopen_for_test(NativeEngine& e,bool enabled){
     auto& i=*e.impl_;i.check_owner();i.force_origin_reopen.store(enabled);
