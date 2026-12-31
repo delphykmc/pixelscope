@@ -1,5 +1,27 @@
 # PixelScope current state
 
+### 2026-12-31 Issue #265 V03 cumulative Video Viewer stability checkpoint (PR #318)
+
+PR #318 is the cumulative main-target integration candidate for the linear
+review stack #296–#318. The source-tested tip is `4a486335` on
+`video/v03d5-local-proof-integration`, based on main `5802730f`.
+Preserve the stack's commit and review history with a normal merge commit;
+do not individually merge intermediate runtime pins.
+
+Owner Windows D3D11VA four-phone seek/play/pause recovery smoke (12 cycles)
+returned `pass=true` on two consecutive attempts at that tested tip.
+Independent native and cumulative-stack reviews identified no remaining
+code blocker. Five PR workflows passed at the tested tip before retargeting.
+Runtime pin remains native `207ec33e`, immutable artifact `d2930e07`,
+DLL SHA256 `64d0dfacef3e9b1f1173a92a0d1997b3b9ec2a4648e9d6aa331bec47d7383d67`.
+The main-target CI and owner Windows full pytest merge gates are tracked
+in #318. This record is not a full-suite PASS or an assertion of merge.
+Fast Seek/resume latency, prefix/origin-seal delay and distinct-source 4K30
+performance remain separate optimization/qualification work under #265;
+the runtime manifest is not GPU-qualified. No Enterprise IQA or Handoff
+changes; no change to the previously qualified standalone performance
+baseline is claimed.
+
 ### 2026-12-30 Issue #265 native Video Viewer (merged) / V03a/V03b and Viewer follow-up candidates
 
 V02g12 and still-image Active ordering fix merged via #295 (`5802730f`),

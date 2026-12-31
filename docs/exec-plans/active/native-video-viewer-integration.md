@@ -1734,3 +1734,18 @@ no-spare recovery observed `origin_seals=1`, `indexed_gap_reads=4`,
 no rejected reasons and completed EOF; strict gap test refused append.
 Local Python video tests 61 passed including distinct strict origin
 error parsing. Actual D3D11VA owner reproduction remains required.
+
+### V03 cumulative stability checkpoint — 2026-12-31
+
+The preceding D3D11VA owner reproduction requirement was exercised with the
+pinned runtime at app source `4a486335`: four actual phone clips, twelve
+seek/play/pause recovery cycles, `pass=true` on two consecutive attempts.
+Independent final native and stack reviews found no remaining code blocker.
+The cumulative #296–#318 stack is being integrated via main-target PR #318
+rather than individually merging superseded intermediate pins. Full owner
+Windows pytest and main-target CI are tracked as separate merge gates in
+#318. No GPU throughput or fast-seek/resume latency qualification is inferred
+from the recovery smoke. Follow-up performance work should start from the
+merged stability checkpoint and measure local seek, resume-to-present,
+origin sealing, distinct-source decode/render throughput and drop ratio
+without weakening frame-identity or EOF guarantees.
