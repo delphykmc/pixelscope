@@ -1,0 +1,9 @@
+{
+  "source_commit": "c9899a265d16df436607ba24b7931eef9cd21f32",
+  "bridge_sha256": "1954c3a34036c74461f3733b58046b098ee7eb1b9978352c8b590f1a4cf04508",
+  "sdk_sha256": "3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a",
+  "sdk_archive": "ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-shared-8.1.zip",
+  "gpu_qualified": false,
+  "windows_ci": "static CRT PE imports, Qt-first actual DLL lifecycle, WARP, SW VFR, single-frame, edited MP4 seed and EOF validation, randomized HEVC B-frame edit-list seek/play/pause, signed-frame alignment and common-prefix proof, idle-index and exact warm seek proof, provisional bridge SW and capped idle PLAY reconciliation, portable contracts",
+  "crt": "MSVC static /MT"
+}
