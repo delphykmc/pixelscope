@@ -90,6 +90,11 @@ int main(){
     auto wrong=row;wrong[0].duration_seconds=.1;
     rejected=false;try{fast.append(10,wrong,true);}catch(const std::runtime_error&){rejected=true;}
     check(rejected&&fast.size()==10);
+    check(std::abs(fast.local_final_tail(10,row[0])-1.0/30)<1e-9);
+    rejected=false;try{fast.local_final_tail(10,wrong[0]);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected);
+    auto slight=row;slight[0].duration_seconds+=.002;
+    check(std::abs(fast.local_final_tail(10,slight[0])-1.0/30)<1e-9);
     fast.append(10,row,true);
     check(fast.size()==11&&fast.find(0,10)==10);
     rejected=false;try{fast.append(11,row,true);}catch(const std::logic_error&){rejected=true;}

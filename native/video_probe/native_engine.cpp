@@ -8,6 +8,7 @@
 #include "phone_comparison.hpp"
 #include "session_state.hpp"
 #include "progressive_index.hpp"
+#include "local_proof_index.hpp"
 #include "alignment.hpp"
 #include "cold_seek_candidate.hpp"
 extern "C" {
@@ -44,7 +45,8 @@ struct NavResult {
     int input=-1;
     uint64_t decoded=0,origin_replayed=0;
     double service_ms=0;
-    bool shadow_attempted=false,shadow_matched=false,provisional=false,candidate_continuation=false;
+    bool shadow_attempted=false,shadow_matched=false,provisional=false,candidate_continuation=false,locally_verified=false;
+    std::optional<probe::IndexedSample> candidate_sample;
     size_t shadow_packets=0;
     double shadow_ms=0;
     std::string shadow_reason;
@@ -69,6 +71,7 @@ struct NavReport {
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
+    uint64_t local_proof_accepted=0,local_proof_fallbacks=0,local_proof_continuations=0;
     uint64_t cold_preview_attempts=0,cold_preview_accepted=0,cold_preview_fallbacks=0,cold_preview_packets=0,cold_preview_presented=0,cold_preview_continuations=0;
     double cold_preview_ms=0;
     std::string cold_preview_reason;
@@ -111,6 +114,7 @@ struct NavReport {
                  <<",\"present_accepted\":"<<accepted_present<<",\"stale_results\":"<<stale_results
                  <<",\"inflight_cancel_verified\":"<<inflight_cancel_verified
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
+                 <<",\"local_proof_accepted\":"<<local_proof_accepted<<",\"local_proof_fallbacks\":"<<local_proof_fallbacks<<",\"local_proof_continuations\":"<<local_proof_continuations
                  <<",\"cold_preview_attempts\":"<<cold_preview_attempts<<",\"cold_preview_accepted\":"<<cold_preview_accepted
                  <<",\"cold_preview_fallbacks\":"<<cold_preview_fallbacks<<",\"cold_preview_packets\":"<<cold_preview_packets
                  <<",\"cold_preview_presented\":"<<cold_preview_presented<<",\"cold_preview_continuations\":"<<cold_preview_continuations
@@ -223,6 +227,8 @@ struct NativeEngine::Impl {
     size_t desired=0,range_end=0,play_start=0,total_sets=0;
     bool first_play_accept_pending=false;
     std::unique_ptr<probe::ProgressiveIndex> progressive;
+    std::unique_ptr<probe::LocalProofIndex> local_proof;
+    std::atomic<bool> local_proof_fault{false};
     bool shadow_enabled=false,fast_preview=false;
     std::optional<size_t> provisional_position;
     std::atomic<bool> verified_render_ready{false}, preview_render_disabled{false};
@@ -307,6 +313,7 @@ struct NativeEngine::Impl {
     }
     void require_render_ready()const{
         state.require_operational();
+        require(!local_proof_fault.load(),"LOCAL_PROOF_GLOBAL_MISMATCH");
         if(render&&!renderer_attached())throw std::logic_error("ENGINE_RENDERER_NOT_ATTACHED");
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
@@ -362,7 +369,7 @@ struct NativeEngine::Impl {
             ContextLock lock(gpu);gpu->device_context->ClearState();gpu->device_context->Flush();
         }
         collect_progress();
-        dec.clear();position.clear();from_origin.clear();progressive.reset();shadow_map.reset();shadow_path.clear();shadow_enabled=false;fast_preview=false;source_lock.reset();provisional_position.reset();preview_seed_texture.reset();hdr_color.reset();first_hdr.reset();phone_sources.clear();phone_eof.clear();total_sets=0;
+        dec.clear();position.clear();from_origin.clear();progressive.reset();local_proof.reset();local_proof_fault.store(false);shadow_map.reset();shadow_path.clear();shadow_enabled=false;fast_preview=false;source_lock.reset();provisional_position.reset();preview_seed_texture.reset();hdr_color.reset();first_hdr.reset();phone_sources.clear();phone_eof.clear();total_sets=0;
         aligned_count=0;aligned_start={};aligned_seed_seconds={};
         pending=false;state.close();
         if(error)std::rethrow_exception(error);
@@ -381,6 +388,9 @@ struct NativeEngine::Impl {
             !opts.cold_seek_shadow&&opts.frame_offsets.empty()),"PHONE_COMPARISON_SCOPE");
         idle_index=opts.idle_index&&opts.progressive;
         fast_preview=opts.cold_seek_fast_preview;
+        require(!opts.local_proof_playback||(fast_preview&&full_clip&&paths.size()==1&&opts.idle_index&&!hw),
+            "LOCAL_PROOF_SCOPE");
+        local_proof_fault.store(false);
         provisional_position.reset();preview_seed_texture.reset();verified_render_ready.store(false);preview_render_disabled.store(false);
         require(!fast_preview||!opts.cold_seek_shadow,"COLD_MODE_CONFLICT");
         if(fast_preview){
@@ -488,6 +498,7 @@ struct NativeEngine::Impl {
             ?dec.front()->predicted_playable_count():std::nullopt;
         fast_full_clip=prediction.has_value();
         total_sets=prediction.value_or(expected);
+        if(opts.local_proof_playback)local_proof=std::make_unique<probe::LocalProofIndex>(total_sets);
         shadow_enabled=opts.cold_seek_shadow;
         shadow_cap=opts.cold_seek_packet_cap;
         if(shadow_enabled||fast_preview){
@@ -802,11 +813,12 @@ struct NativeEngine::Impl {
         size_t packet_base=0;
         try{
             require(bool(shadow_map),"COLD_METADATA_INELIGIBLE");
+            const bool continuation_candidate=fast_preview&&candidate_guard&&navigation_dec[0]&&candidate_guard->can_advance(request.ordinal);
             auto unchanged=[&]{
                 return (!fast_preview||source_lock.same(shadow_path))&&shadow_size==std::filesystem::file_size(shadow_path)&&
                     shadow_stamp==std::filesystem::last_write_time(shadow_path);
             };
-            require(unchanged(),"COLD_SOURCE_CHANGED");
+            require(continuation_candidate||unchanged(),"COLD_SOURCE_CHANGED");
             size_t checkpoints=0;
             const std::function<void()> checkpoint=[&]{
                 require(mailbox->current(request.generation),"COLD_CANCELLED");
@@ -869,7 +881,15 @@ struct NativeEngine::Impl {
                     held_generation.store(request.generation);
                     while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
                 }
-                checkpoint();require(unchanged(),"COLD_SOURCE_CHANGED");
+                if(local_proof){
+                    result.candidate_sample=probe::IndexedSample{pts,pts*av_q2d(dec[0]->stream()->time_base),
+                        hw?0:luma_hash(f),frame_duration(f,0)};
+                    if(request.ordinal+1==total_sets){
+                        require(!candidate->next(&checkpoint,&observe),"COLD_LOCAL_EOF_MISMATCH");
+                        result.candidate_sample->duration_seconds=progressive->local_final_tail(request.ordinal,*result.candidate_sample);
+                    }
+                }
+                checkpoint();require(continuation_candidate||unchanged(),"COLD_SOURCE_CHANGED");
                 if(fast_preview){result.set=std::move(preview);result.provisional=true;}
                 else proof=std::move(evidence);
                 break;
@@ -882,7 +902,7 @@ struct NativeEngine::Impl {
             const bool disable=reason=="NAV_CURSOR_GPU_BUDGET"||reason=="NAV_CURSOR_SOURCE_UNAVAILABLE"||
                 reason=="NAV_CURSOR_SOURCE_MISMATCH"||reason=="COLD_NAV_CURSOR_DISABLED";
             if(fast_preview&&!navigation_dec.empty())reset_navigation(0,disable);
-            proof.reset();result.set.reset();result.provisional=false;result.candidate_continuation=false;
+            proof.reset();result.set.reset();result.candidate_sample.reset();result.provisional=false;result.candidate_continuation=false;
             result.shadow_reason=reason.rfind("COLD_",0)==0?reason:
                 reason.rfind("NAV_CURSOR_",0)==0?"COLD_"+reason:"COLD_NATIVE_FAILURE";
         }
@@ -898,10 +918,23 @@ struct NativeEngine::Impl {
         std::optional<ShadowEvidence> shadow;
         const bool preview_eligible=fast_preview&&(!render||
             (verified_render_ready.load()&&!preview_render_disabled.load()));
-        if((shadow_enabled||preview_eligible)&&!index_only&&!request.paced&&target>=progressive->size()){
+        const auto initial_frontier=progressive->size();
+        // Normal sequential play remains on the primary cursor. Only a
+        // non-contiguous target uses sparse local proof; global reconciliation
+        // remains independent and can retire that proof later.
+        const bool local_request=local_proof&&preview_eligible&&target>initial_frontier;
+        const bool preview_request=!local_proof&&!request.paced&&target>=initial_frontier;
+        if(!index_only&&(local_request||(preview_request&&(shadow_enabled||preview_eligible)))){
             shadow=cold_candidate(request,result);
             if(!mailbox->current(request.generation))return false;
-            if(result.provisional)return true;
+            if(result.provisional){
+                if(local_request){
+                    require(result.candidate_sample.has_value(),"LOCAL_PROOF_MISSING");
+                    local_proof->put(target,*result.candidate_sample);
+                    result.locally_verified=true;result.provisional=false;
+                }
+                return true;
+            }
         }
         if(index_only)require(target==progressive->size(),"IDLE_INDEX_FRONTIER");
         // A partially indexed full clip must re-establish its origin cursor
@@ -968,7 +1001,16 @@ struct NativeEngine::Impl {
                 }
                 const bool preempted=!mailbox->current(request.generation);
                 if(preempted&&!preserve_idle)return false;
+                if(local_proof&&local_proof->get(n)){
+                    try{
+                        auto evidence=row[0];
+                        if(final)evidence.duration_seconds=progressive->local_final_tail(n,evidence);
+                        local_proof->check_global(n,evidence);
+                    }
+                    catch(...){local_proof_fault.store(true);throw;}
+                }
                 progressive->append(n,row,final);
+                if(local_proof)local_proof->retire(n);
                 if(preempted)++idle_preempted_rows;
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
@@ -1050,7 +1092,10 @@ struct NativeEngine::Impl {
             if(!result.error.empty()){for(auto& p:position)p.reset();std::fill(from_origin.begin(),from_origin.end(),false);}
             if(work->idle){
                 idle_decode_work.fetch_add(result.decoded);
-                if(!result.error.empty())++idle_failures;
+                if(!result.error.empty()){
+                    ++idle_failures;
+                    if(local_proof&&local_proof->size())local_proof_fault.store(true);
+                }
                 else if(!cancelled)++idle_rows;
                 continue;
             }
@@ -1099,7 +1144,7 @@ struct NativeEngine::Impl {
             if(fast_preview&&result->shadow_attempted){
                 ++r.cold_preview_attempts;r.cold_preview_packets+=result->shadow_packets;
                 r.cold_preview_ms+=result->shadow_ms;
-                if(!result->provisional)++r.cold_preview_fallbacks;
+                if(!result->provisional&&!result->locally_verified)++r.cold_preview_fallbacks;
                 r.cold_preview_reason=result->shadow_reason;
             }
             if(result->provisional){
@@ -1133,6 +1178,7 @@ struct NativeEngine::Impl {
                 if(result->shadow_matched)++r.shadow_matches;else ++r.shadow_fallbacks;
                 r.shadow_reason=result->shadow_reason;
             }
+            if(local_proof&&result->shadow_attempted&&!result->locally_verified)++r.local_proof_fallbacks;
             if(paced)++r.play_sets;
             if(drop){++r.play_dropped;}
             else {
@@ -1161,6 +1207,7 @@ struct NativeEngine::Impl {
                     else if(state.position()&&*state.position()>0&&desired+1==*state.position())add(r.backward,ms);
                     else add(r.jump,ms);
                 }
+                if(result->locally_verified){++r.local_proof_accepted;if(result->candidate_continuation)++r.local_proof_continuations;}
                 state.commit(desired);provisional_position.reset();++r.accepted;
                 if(r.accepted_ordinals.size()<128)r.accepted_ordinals.push_back(desired);
             }
@@ -1168,10 +1215,26 @@ struct NativeEngine::Impl {
             r.active_input=-1;return true;
     }
     std::optional<double> relative_time(size_t ordinal,size_t origin)const{
-        if(progressive)return progressive->relative(ordinal,origin);
+        if(progressive){
+            if(auto relative=progressive->relative(ordinal,origin))return relative;
+            if(!local_proof)return std::nullopt;
+            const auto a=sample_at(ordinal),b=sample_at(origin);
+            if(a&&b)return a->seconds-b->seconds;
+            return std::nullopt;
+        }
         return (r.inputs[0].index.at(ordinal)-r.inputs[0].index.at(origin))*first_time_base;
     }
+    std::optional<probe::IndexedSample> sample_at(size_t ordinal)const{
+        if(ordinal<progressive->size())return progressive->at(ordinal,0);
+        if(local_proof){
+            if(auto sample=local_proof->get(ordinal))return sample;
+            // A global append may have retired the sparse row between reads.
+            if(ordinal<progressive->size())return progressive->at(ordinal,0);
+        }
+        return std::nullopt;
+    }
     double service(){
+        require(!local_proof_fault.load(),"LOCAL_PROOF_GLOBAL_MISMATCH");
         require(!worker_failed.load(),"ENGINE_WORKER_UNEXPECTED");
         if(state.state()==EngineState::seeking){
             if(!accept(false,false)){
@@ -1183,14 +1246,15 @@ struct NativeEngine::Impl {
         if(!pending){
             auto tail=period;
             if(full_clip||phone_compare){
-                const auto sample=progressive->at(range_end,0);
-                if(sample.duration_seconds>0)tail=sample.duration_seconds;
+                const auto sample=sample_at(range_end);
+                require(sample.has_value(),"NAV_PLAY_END_PROOF_MISSING");
+                if(sample->duration_seconds>0)tail=sample->duration_seconds;
 
             }
             const double finish=relative_time(range_end,play_start).value()+tail;
             const double remaining=finish-seconds(epoch);
             if(remaining>0)return std::min(.01,remaining);
-            finish_clock();state.finish_play();return 0;
+            finish_clock();state.finish_play();if(local_proof)enable_idle();return 0;
         }
         if(!clock_started){
             const auto need=std::min<size_t>(r.queue_depth,range_end-desired+1);
@@ -1277,11 +1341,15 @@ EngineSnapshot NativeEngine::snapshot()const{
     s.state=i.state.state();s.error=i.r.error;
     if(s.state==EngineState::closed)return s;
     s.position=i.state.position();s.provisional_position=i.provisional_position;
+    if(i.local_proof){
+        s.locally_verified_sets=i.local_proof->size();
+        s.locally_verified_position=s.position&&*s.position>=i.progressive->size()&&i.local_proof->get(*s.position).has_value();
+    }
     if(i.pending)s.target=i.desired;
     s.indexed_sets=i.progressive?i.progressive->size():i.r.indexed;s.expected_sets=i.total_sets;s.container_sets=i.r.container_sets;s.generation=i.generation;s.accepted=i.r.accepted;
     s.play_sets=i.r.play_sets;s.play_accepted=i.r.play_accepted;s.play_presented=i.r.play_presented;s.play_dropped=i.r.play_dropped;
     s.queue_peak_sets=i.mailbox?i.mailbox->peak():i.r.queue_peak;s.play_wall_s=i.r.play_wall;s.error=i.r.error;s.renderer_attached=i.renderer_attached();
-    s.idle_index_pending=i.idle_index&&s.state==EngineState::paused&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load()
+    s.idle_index_pending=i.idle_index&&(s.state==EngineState::paused||(i.local_proof&&s.state==EngineState::ended))&&s.indexed_sets<s.expected_sets&&!i.idle_failures.load()
         &&(!i.fast_preview||!s.provisional_position||s.indexed_sets<*s.provisional_position);
     s.aligned_count=i.aligned_count;s.aligned_start=i.aligned_start;s.aligned_seed_seconds=i.aligned_seed_seconds;
     if(!i.r.inputs.empty()){

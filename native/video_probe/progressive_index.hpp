@@ -85,6 +85,14 @@ private:
         return tail;
     }
 public:
+    // A candidate must obey exactly the same final extent contract as the
+    // authoritative decoder, even if its preceding rows are still sparse.
+    double local_final_tail(size_t ordinal,const IndexedSample& sample)const{
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!full_clip_||rows_.empty()||ordinal+1!=(predicted_?predicted_:total_))
+            throw std::logic_error("LOCAL_FINAL_TAIL_SCOPE");
+        return validated_tail(ordinal+1,sample.seconds-rows_.front()[0].seconds,sample.duration_seconds);
+    }
     IndexedSample at(size_t ordinal,size_t stream)const{
         std::lock_guard<std::mutex> lock(mutex_);
         if(stream>=count_)throw std::out_of_range("PROGRESSIVE_STREAM");
