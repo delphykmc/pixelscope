@@ -1548,3 +1548,12 @@ bounded GOP packet/ordinal proof, sparse locally verified row/status contract,
 playback scheduling from locally verified PTS, independent/global background
 verification and explicit mismatch fallback. No new owner test request or
 app runtime pin until that integrated candidate passes CI.
+
+The same candidate guard now supports adjacent forward continuation on the
+persistent decoder: retain the packet and presentation cursor, allow only
+the next ordinal after successful proof, reset the per-step packet bound,
+and require all existing packet/PTS/corruption/geometry checks. A backward or
+non-adjacent jump seeks the reusable codec and constructs a new guard.
+Continuation never implies global prefix acceptance. Regression checks both
+buffered and new-packet successors, reject non-adjacent/out-of-range advances,
+and require one accepted native provisional continuation without a new codec.

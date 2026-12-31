@@ -48,6 +48,11 @@ int wmain(int argc,wchar_t** argv){
         check(metric(e,"request_decode_work")==work&&metric(e,"cache_peak_bytes")==cache,"PREVIEW_TEST_PREFIX_OR_CACHE_CHANGED");
         check(metric(e,"cold_preview_accepted")==1&&metric(e,"cold_preview_packets")>0&&
               metric(e,"cold_preview_packets")<target,"PREVIEW_TEST_NO_PACKET_WORK_REDUCTION");
+        const auto packets_before=metric(e,"cold_preview_packets");
+        seek(e,target+1,true);
+        check(metric(e,"cold_preview_continuations")==1&&
+            metric(e,"cold_preview_packets")-packets_before<=opts.cold_seek_packet_cap,
+            "PREVIEW_TEST_ADJACENT_NO_RESEEK");
         seek(e,target-1,true);
         check(e.snapshot().position==0&&e.snapshot().indexed_sets==1,"PREVIEW_TEST_BACKWARD_INDEX");
         check(metric(e,"navigation_codec_opens")==1,"PREVIEW_TEST_CODEC_REUSED");
@@ -58,7 +63,7 @@ int wmain(int argc,wchar_t** argv){
         ProbeAccess::cancel_test_finish(e);
         s=e.snapshot();
         check(s.position==0&&s.provisional_position==target-1&&s.indexed_sets==1&&s.accepted==1&&
-              metric(e,"cold_preview_accepted")==2,"PREVIEW_TEST_CANCEL_CHANGED_POSITION");
+              metric(e,"cold_preview_accepted")==3,"PREVIEW_TEST_CANCEL_CHANGED_POSITION");
         // Play must begin from the provisional target, revalidate via the
         // contiguous decoder, and seal at genuine EOF.
         e.play();wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});

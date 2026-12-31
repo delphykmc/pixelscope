@@ -44,7 +44,7 @@ struct NavResult {
     int input=-1;
     uint64_t decoded=0,origin_replayed=0;
     double service_ms=0;
-    bool shadow_attempted=false,shadow_matched=false,provisional=false;
+    bool shadow_attempted=false,shadow_matched=false,provisional=false,candidate_continuation=false;
     size_t shadow_packets=0;
     double shadow_ms=0;
     std::string shadow_reason;
@@ -69,7 +69,7 @@ struct NavReport {
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
-    uint64_t cold_preview_attempts=0,cold_preview_accepted=0,cold_preview_fallbacks=0,cold_preview_packets=0,cold_preview_presented=0;
+    uint64_t cold_preview_attempts=0,cold_preview_accepted=0,cold_preview_fallbacks=0,cold_preview_packets=0,cold_preview_presented=0,cold_preview_continuations=0;
     double cold_preview_ms=0;
     std::string cold_preview_reason;
     double shadow_ms=0;
@@ -113,7 +113,8 @@ struct NavReport {
                  <<",\"sw_luma_checks\":"<<sw_luma_checks<<",\"request_decode_work\":"<<decode_work
                  <<",\"cold_preview_attempts\":"<<cold_preview_attempts<<",\"cold_preview_accepted\":"<<cold_preview_accepted
                  <<",\"cold_preview_fallbacks\":"<<cold_preview_fallbacks<<",\"cold_preview_packets\":"<<cold_preview_packets
-                 <<",\"cold_preview_presented\":"<<cold_preview_presented<<",\"cold_preview_ms\":"<<cold_preview_ms
+                 <<",\"cold_preview_presented\":"<<cold_preview_presented<<",\"cold_preview_continuations\":"<<cold_preview_continuations
+                 <<",\"cold_preview_ms\":"<<cold_preview_ms
                  <<",\"cold_preview_reason\":";
         Diagnostics::string(cold_preview_reason,out);
         out<<",\"cold_shadow_attempts\":"<<shadow_attempts<<",\"cold_shadow_matches\":"<<shadow_matches
@@ -258,6 +259,7 @@ struct NativeEngine::Impl {
     } source_lock;
     unsigned shadow_cap=256;
     std::optional<probe::mp4::Map> shadow_map;
+    std::unique_ptr<probe::mp4::CandidateGuard> candidate_guard;
     std::filesystem::path shadow_path;
     uintmax_t shadow_size=0;
     std::filesystem::file_time_type shadow_stamp{};
@@ -351,7 +353,7 @@ struct NativeEngine::Impl {
         std::exception_ptr error;
         if(hw&&!dec.empty())try{drain_gpu(dec.front()->gpu());}catch(...){error=std::current_exception();}
         renderer.reset();hdr_renderer.reset();cache.reset();mailbox.reset();
-        navigation_dec.clear();navigation_position.clear();navigation_origin.clear();navigation_disabled.clear();navigation_locks.clear();input_paths.clear();
+        candidate_guard.reset();navigation_dec.clear();navigation_position.clear();navigation_origin.clear();navigation_disabled.clear();navigation_locks.clear();input_paths.clear();
         // Flip-model swap-chain destruction may be deferred by the immediate
         // context. Clear/flush after releasing views/chain, before reopening
         // the same borrowed HWND with a new device.
@@ -751,6 +753,7 @@ struct NativeEngine::Impl {
         return *navigation_dec[i];
     }
     void reset_navigation(size_t i,bool disable=false){
+        if(i==0)candidate_guard.reset();
         navigation_position[i].reset();navigation_origin[i]=0;navigation_dec[i].reset();
         if(disable)navigation_disabled[i]=1;
     }
@@ -766,6 +769,7 @@ struct NativeEngine::Impl {
         }
         if(preserve&&!navigation_disabled[i]&&navigation_locks[i]){
             try{
+                if(i==0)candidate_guard.reset();
                 auto& decoder=navigation_decoder(i);
                 auto* frame=resolve_existing_on(i,target,request,result,decoder,navigation_position[i],navigation_origin[i],false);
                 if(frame)++navigation_reads;
@@ -793,7 +797,9 @@ struct NativeEngine::Impl {
         result.shadow_attempted=true;
         const auto start=Clock::now();
         std::optional<ShadowEvidence> proof;
-        std::optional<probe::mp4::CandidateGuard> guard;
+        std::unique_ptr<probe::mp4::CandidateGuard> transient_guard;
+        probe::mp4::CandidateGuard* guard=nullptr;
+        size_t packet_base=0;
         try{
             require(bool(shadow_map),"COLD_METADATA_INELIGIBLE");
             auto unchanged=[&]{
@@ -801,7 +807,6 @@ struct NativeEngine::Impl {
                     shadow_stamp==std::filesystem::last_write_time(shadow_path);
             };
             require(unchanged(),"COLD_SOURCE_CHANGED");
-            guard.emplace(*shadow_map,request.ordinal,shadow_cap);
             size_t checkpoints=0;
             const std::function<void()> checkpoint=[&]{
                 require(mailbox->current(request.generation),"COLD_CANCELLED");
@@ -815,15 +820,25 @@ struct NativeEngine::Impl {
             Diagnostics diag;diag.allow_vfr=true;
             std::unique_ptr<Decoder> transient;
             Decoder* candidate=nullptr;
-            if(fast_preview&&!navigation_disabled[0]&&navigation_locks[0]){
+            if(fast_preview&&navigation_locks[0]){
+                require(!navigation_disabled[0],"COLD_NAV_CURSOR_DISABLED");
                 navigation_position[0].reset();navigation_origin[0]=0;
                 candidate=&navigation_decoder(0);
+                if(candidate_guard&&candidate_guard->can_advance(request.ordinal)){
+                    guard=candidate_guard.get();packet_base=guard->packets();
+                    guard->advance(request.ordinal,shadow_cap);result.candidate_continuation=true;
+                }else{
+                    candidate_guard=std::make_unique<probe::mp4::CandidateGuard>(*shadow_map,request.ordinal,shadow_cap);
+                    guard=candidate_guard.get();
+                }
             }else{
                 transient=std::make_unique<Decoder>(utf8(shadow_path.c_str()),hw,render,0,diag,hw?dec[0]->device_ref():nullptr,0,true);
                 candidate=transient.get();
+                transient_guard=std::make_unique<probe::mp4::CandidateGuard>(*shadow_map,request.ordinal,shadow_cap);
+                guard=transient_guard.get();
             }
             checkpoint();
-            require(candidate->seek_to_pts(guard->anchor_dts()),"COLD_KEY_SEEK_FAILED");
+            if(!result.candidate_continuation)require(candidate->seek_to_pts(guard->anchor_dts()),"COLD_KEY_SEEK_FAILED");
             while(auto* f=candidate->next(&checkpoint,&observe)){
                 checkpoint();
                 const auto pts=checked_pts(f,r.inputs[0].diag);
@@ -861,12 +876,17 @@ struct NativeEngine::Impl {
             }
             require(bool(proof)||result.provisional,"COLD_TARGET_NOT_DECODED");
         }catch(const std::exception& e){
-            if(fast_preview&&!navigation_dec.empty())reset_navigation(0);
-            proof.reset();result.set.reset();result.provisional=false;
+            if(guard)result.shadow_packets=guard->packets()-packet_base;
+            guard=nullptr;
             const std::string reason=e.what();
-            result.shadow_reason=reason.rfind("COLD_",0)==0?reason:"COLD_NATIVE_FAILURE";
+            const bool disable=reason=="NAV_CURSOR_GPU_BUDGET"||reason=="NAV_CURSOR_SOURCE_UNAVAILABLE"||
+                reason=="NAV_CURSOR_SOURCE_MISMATCH"||reason=="COLD_NAV_CURSOR_DISABLED";
+            if(fast_preview&&!navigation_dec.empty())reset_navigation(0,disable);
+            proof.reset();result.set.reset();result.provisional=false;result.candidate_continuation=false;
+            result.shadow_reason=reason.rfind("COLD_",0)==0?reason:
+                reason.rfind("NAV_CURSOR_",0)==0?"COLD_"+reason:"COLD_NATIVE_FAILURE";
         }
-        if(guard)result.shadow_packets=guard->packets();
+        if(guard)result.shadow_packets=guard->packets()-packet_base;
         result.shadow_ms=seconds(start)*1000;
         return proof;
     }
@@ -953,7 +973,7 @@ struct NativeEngine::Impl {
                 // A disagreement with the authoritative prefix permanently
                 // disables future provisional navigation for this open.
                 if(fast_preview&&shadow_map&&row[0].pts!=shadow_map->samples[shadow_map->presentation[n].sample].pts){
-                    shadow_map.reset();
+                    candidate_guard.reset();shadow_map.reset();
                 }
                 if(!final)for(size_t i=0;i<dec.size();++i){position[i]=n;from_origin[i]=origin_required();}
                 else for(size_t i=0;i<dec.size();++i)reset_navigation(i);
@@ -1104,6 +1124,7 @@ struct NativeEngine::Impl {
                     ++r.cold_preview_presented;
                 }
                 provisional_position=desired;++r.cold_preview_accepted;
+                if(result->candidate_continuation)++r.cold_preview_continuations;
                 pending=false;r.active_input=-1;
                 return true;
             }
