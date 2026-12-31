@@ -1589,3 +1589,28 @@ bridge/viewer, concurrent bounded background verification, eligible phone
 multi-source ordinal maps and all-stream atomic proof, GPU/HLG render
 qualification, latency gates and explicit safe fallback behavior. No
 new owner artifact or test is requested for this isolated experiment.
+
+### V03d4 cooperative origin verification during local PLAY
+
+Stack on V03d3. Keep ownership of both decoders on one worker (no third
+codec, no additional thread or shared FFmpeg context). A local-proof PLAY
+may interleave one contiguous origin row only when the foreground FIFO is
+full. A locally proven foreground publication earns at most one spare
+credit; it is not accumulated and is never available to ordinary verified
+playback. The index target must precede the oldest queued foreground frame.
+Foreground work always wins when FIFO capacity becomes available. The
+spare row has no result reservation, never enters the cache, and does not
+alter presentation or accepted-frame counts. A new command invalidates the
+generation; the existing complete non-final origin row preservation rule
+still applies. Idle reconciliation remains available at pause/end.
+
+This is cooperative background progress, not a simultaneous decode-thread
+architecture or an assurance that a costly individual origin decode fits
+a frame budget. Native SW-only opt-in; no runtime pin, C ABI, Viewer,
+hardware or multi-source local-proof behavior changes. Telemetry
+`idle_play_rows` measures completed spare rows separately from foreground
+decode work. Portable FIFO tests cover priority, one-credit bound, fence,
+ordinary verified playback and preemption. Actual CFR/VFR SW tests cover
+progress during PLAY with a cold far seek, no new generation or origin
+foreground work, end reconciliation, and preempting an in-flight spare
+row. Owner GPU latency/throughput and multi-source proof remain gates.

@@ -45,6 +45,41 @@ int main(){
     check(parked.publish(active,10));check(parked.poll()==10);
     parked.enable_idle(0ms);work=parked.take_work(11);
     check(work&&work->idle&&work->request.ordinal==11);parked.stop();
+    // Cooperative indexing only consumes spare full-queue capacity, one
+    // contiguous origin row per local foreground result, never a result slot.
+    probe::SessionQueue<int> mixed(2);
+    auto m=mixed.start(100,110,true,true);
+    work=mixed.take_work(1);check(work&&!work->idle&&work->request.ordinal==100);
+    check(mixed.publish(m,100,false,true));
+    work=mixed.take_work(1);check(work&&!work->idle&&work->request.ordinal==101);
+    check(mixed.publish(m,101,false,true));
+    work=mixed.take_work(1);check(work&&work->idle&&work->during_play&&work->request.ordinal==1&&mixed.size()==2);
+    auto no_credit=std::async(std::launch::async,[&]{return mixed.take_work(2);});
+    check(no_credit.wait_for(20ms)==std::future_status::timeout);
+    check(mixed.poll()==100);
+    work=no_credit.get();check(work&&!work->idle&&work->request.ordinal==102);
+    check(mixed.publish(m,102,false,true));
+    // The prefix must not cross into queued foreground frames.
+    auto fence=std::async(std::launch::async,[&]{return mixed.take_work(101);});
+    check(fence.wait_for(20ms)==std::future_status::timeout);
+    check(mixed.poll()==101);
+    work=fence.get();check(work&&!work->idle&&work->request.ordinal==103);
+    check(mixed.publish(m,103,false,true));
+    work=mixed.take_work(2);check(work&&work->idle&&work->during_play);
+    auto replaced=mixed.start(7,7);
+    check(!mixed.current(work->request.generation)&&mixed.size()==0);
+    work=mixed.take_work(3);
+    check(work&&!work->idle&&work->request.ordinal==7&&work->request.generation==replaced);
+    check(mixed.publish(replaced,7));check(mixed.poll()==7);mixed.stop();
+    // Normal paced playback, even with the opt-in enabled, cannot earn
+    // spare index work without a locally proven result.
+    probe::SessionQueue<int> normal(2);
+    auto ng=normal.start(50,60,true,true);
+    work=normal.take_work(1);check(work&&!work->idle);check(normal.publish(ng,50));
+    work=normal.take_work(1);check(work&&!work->idle);check(normal.publish(ng,51));
+    auto no_proof=std::async(std::launch::async,[&]{return normal.take_work(1);});
+    check(no_proof.wait_for(20ms)==std::future_status::timeout);
+    normal.stop();check(!no_proof.get());
     probe::FrameCache<int> cache(2,100);
     cache.put(1,40,std::make_shared<int>(1));cache.put(2,40,std::make_shared<int>(2));
     check(cache.get(1)&&*cache.get(1)==1&&cache.peak_bytes()==80);

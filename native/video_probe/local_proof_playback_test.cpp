@@ -59,6 +59,39 @@ int wmain(int argc,wchar_t** argv){
         check(s.position==s.expected_sets-1&&!s.locally_verified_position&&s.accepted==accepted&&s.generation==generation,"LOCAL_RECONCILE");
         check(metric(e,"idle_index_failures")==0,"LOCAL_IDLE_FAILURE");
         std::cout<<e.diagnostics_json()<<'\n';e.close();
+        // Allow actual cooperative origin rows while local PLAY is active.
+        // No owner-side index command, no new generation, no prefix wait.
+        e.open(opts);ProbeAccess::limit_idle_for_test(e,1);seek(e,target);
+        check(e.snapshot().locally_verified_position,"LOCAL_INTERLEAVE_SEEK");
+        ProbeAccess::limit_idle_for_test(e,0);e.play();
+        const auto playback_generation=e.snapshot().generation;
+        wait(e,[&](const EngineSnapshot& st){return st.play_accepted>=1&&st.indexed_sets>1&&metric(e,"idle_play_rows")>0;});
+        s=e.snapshot();
+        check(s.state==EngineState::playing&&s.generation==playback_generation&&s.indexed_sets<target&&
+              s.locally_verified_position&&metric(e,"idle_play_rows")>0,"LOCAL_INTERLEAVE_ACTIVE");
+        wait(e,[](const EngineSnapshot& st){return st.state==EngineState::ended;});
+        s=e.snapshot();
+        check(s.position==s.expected_sets-1&&s.play_accepted==s.expected_sets-target-1&&
+              s.generation==playback_generation&&!s.play_dropped&&metric(e,"request_decode_work")==0&&
+              metric(e,"navigation_codec_opens")==1,"LOCAL_INTERLEAVE_END");
+        const auto interleaved_accepted=s.accepted;
+        wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets&&st.locally_verified_sets==0;});
+        s=e.snapshot();
+        check(s.accepted==interleaved_accepted&&s.generation==playback_generation&&
+              metric(e,"idle_index_failures")==0,"LOCAL_INTERLEAVE_RECONCILE");
+        std::cout<<e.diagnostics_json()<<'\n';e.close();
+        // Park a spare origin row after actual decode, then replace the
+        // generation with a new local seek. Keep the committed row and never
+        // publish a frame from the preempted generation.
+        e.open(opts);ProbeAccess::limit_idle_for_test(e,1);seek(e,target);
+        ProbeAccess::arm_idle_preempt(e);ProbeAccess::limit_idle_for_test(e,0);e.play();
+        wait(e,[&](const EngineSnapshot& st){return st.state==EngineState::playing&&ProbeAccess::idle_preempt_held(e);});
+        const auto old=e.snapshot().generation;
+        seek(e,target-2);
+        s=e.snapshot();
+        check(s.generation!=old&&s.position==target-2&&s.indexed_sets>=2&&
+              metric(e,"idle_preempted_rows")==1&&metric(e,"stale_results")==0,"LOCAL_INTERLEAVE_PREEMPT");
+        e.close();
         opts.cold_seek_packet_cap=1;e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
         seek(e,target);s=e.snapshot();
         check(s.indexed_sets==target+1&&!s.locally_verified_position&&metric(e,"local_proof_fallbacks")==1,"LOCAL_PACKET_CAP_FALLBACK");

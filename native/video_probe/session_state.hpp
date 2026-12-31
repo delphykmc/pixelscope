@@ -5,7 +5,7 @@
 #include <memory>
 
 namespace probe {
-struct SessionWork { NavRequest request; bool idle=false; };
+struct SessionWork { NavRequest request; bool idle=false; bool during_play=false; };
 // One decode owner, bounded FIFO, generation changes invalidate both pending
 // work and queued results. Reserve capacity before decoding; no producer
 // can enqueue a second set while an earlier reservation remains outstanding.
@@ -14,7 +14,7 @@ template<class Result> class SessionQueue {
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     uint64_t generation_=0;
-    bool stopped_=false, active_=false, reserved_=false,failed_=false,idle_=false,paced_=false;
+    bool stopped_=false, active_=false, reserved_=false,failed_=false,idle_=false,paced_=false,interleave_=false,background_credit_=false;
     std::chrono::steady_clock::time_point idle_at_{};
     std::optional<size_t> idle_before_;
     size_t next_=0,last_=0,peak_=0;
@@ -24,15 +24,15 @@ public:
     explicit SessionQueue(size_t capacity):capacity_(capacity) {
         if(!capacity||capacity>2)throw std::invalid_argument("session queue depth");
     }
-    uint64_t start(size_t first,size_t last,bool paced=false){
+    uint64_t start(size_t first,size_t last,bool paced=false,bool interleave=false){
         if(first>last)throw std::invalid_argument("session range");
         std::lock_guard<std::mutex> lock(mutex_);
         if(stopped_)throw std::logic_error("session stopped");
-        ++generation_;next_=first;last_=last;active_=true;failed_=false;idle_=false;paced_=paced;results_.clear();
+        ++generation_;next_=first;last_=last;active_=true;failed_=false;idle_=false;paced_=paced;interleave_=paced&&interleave;background_credit_=false;results_.clear();
         changed_.notify_all();return generation_;
     }
-    uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();return generation_;}
-    void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;idle_=false;results_.clear();changed_.notify_all();}
+    uint64_t cancel(){std::lock_guard<std::mutex> lock(mutex_);++generation_;active_=false;idle_=false;background_credit_=false;results_.clear();changed_.notify_all();return generation_;}
+    void stop(){std::lock_guard<std::mutex> lock(mutex_);stopped_=true;++generation_;active_=false;idle_=false;background_credit_=false;results_.clear();changed_.notify_all();}
     bool current(uint64_t g)const{std::lock_guard<std::mutex> lock(mutex_);return !stopped_&&g==generation_;}
     void enable_idle(std::chrono::milliseconds delay,std::optional<size_t> before={}){
         std::lock_guard<std::mutex> lock(mutex_);
@@ -52,6 +52,16 @@ public:
                 if(next_==last_)active_=false;else ++next_;
                 reserved_=true;return SessionWork{request,false};
             }
+            // A spare origin row is permitted only after the foreground
+            // has filled its bounded FIFO with local proof. A single credit
+            // cannot accumulate, so a slow consumer never drives an
+            // unbounded index scan. Never index ahead of queued playback.
+            if(interleave_&&active_&&!failed_&&background_credit_&&
+               results_.size()==capacity_&&idle_target&&
+               next_>=results_.size()&&*idle_target<next_-results_.size()){
+                background_credit_=false;
+                return SessionWork{NavRequest{generation_,*idle_target},true,true};
+            }
             if(idle_&&idle_target&&(!idle_before_||*idle_target<*idle_before_)&&!active_&&results_.empty()&&!failed_){
                 if(std::chrono::steady_clock::now()>=idle_at_)
                     return SessionWork{NavRequest{generation_,*idle_target},true};
@@ -64,13 +74,14 @@ public:
         if(!work)return std::nullopt;
         return work->request;
     }
-    bool publish(uint64_t g,Result value,bool failed=false){
+    bool publish(uint64_t g,Result value,bool failed=false,bool locally_proven=false){
         std::lock_guard<std::mutex> lock(mutex_);
         if(!reserved_)throw std::logic_error("session result without reservation");
         reserved_=false;
         if(stopped_||g!=generation_) {changed_.notify_all();return false;}
         if(results_.size()>=capacity_)throw std::logic_error("session queue overflow");
         if(failed){active_=false;failed_=true;}
+        background_credit_=interleave_&&locally_proven&&!failed;
         results_.push_back(std::move(value));peak_=std::max(peak_,results_.size());
         changed_.notify_all();return true;
     }
