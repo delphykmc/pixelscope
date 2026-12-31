@@ -151,6 +151,18 @@ jobs:
               throw "Distinct-source synchronized set accounting failed: $count"
             }
           }
+          # Exercise the feature through the exact app pin, not only a candidate DLL.
+          $phoneArgs = @()
+          foreach ($source in $sources) { $phoneArgs += @('--video', $source) }
+          $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 0 --phone-compare --qt-first @phoneArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned unequal phone comparison API smoke failed' }
+          $result | Write-Host
+          $report = $result | ConvertFrom-Json
+          if (-not $report.pass -or -not $report.phone_compare -or $report.stream_count -ne 4 -or
+              $report.expected_sets -ne 60 -or $report.sw_end_position -ne 59 -or
+              $report.sw_replay_accepted -ne 60 -or $report.sw_play_dropped -ne 0) {
+            throw 'Pinned four-source phone comparison result mismatch'
+          }
           # Actual aligned API from the pinned bridge, with clipped overlap.
           $alignmentArgs = @('--video',$sources[0],'--video',$sources[1],'--video',$sources[2],'--offset','0','--offset','3','--offset=-2')
           $result = python scripts/video_native_runtime_smoke.py --archive $archive --runtime-dir "$env:RUNNER_TEMP/v02e-runtime" --seconds 3 --qt-first @alignmentArgs

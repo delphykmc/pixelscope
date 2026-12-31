@@ -154,7 +154,9 @@ def build_candidate(
     )
 
 
-def verify_decoded(candidate: Candidate, frames: list[dict[str, Any]], *, require_progressive=False) -> dict[str, Any]:
+def verify_decoded(
+    candidate: Candidate, frames: list[dict[str, Any]], *, require_progressive=False
+) -> dict[str, Any]:
     """Compare *every* presentation ordinal to sequential SW decoder output."""
     if len(frames) > MAX_SAMPLES:
         raise Ineligible("DECODED_FRAME_LIMIT")
@@ -254,7 +256,9 @@ def audit(ffprobe: Path, source: Path, timeout: float, verify: bool) -> dict[str
             decoded, result["sequential_decode_ms"] = probe(
                 ffprobe, source, "frame=best_effort_timestamp,interlaced_frame", timeout
             )
-            result.update(verify_decoded(candidate, decoded.get("frames", []), require_progressive=True))
+            result.update(
+                verify_decoded(candidate, decoded.get("frames", []), require_progressive=True)
+            )
             if not result["decoded_pts_match"]:
                 result["candidate_eligible"] = False
                 result["reason"] = "DECODED_PRESENTATION_MISMATCH"

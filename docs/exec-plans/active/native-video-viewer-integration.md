@@ -1484,3 +1484,18 @@ V03d1 is a draft implementation; V03d2 local-proof/PLAY decoupling and
 latency instrumentation remain open. Do not merge or repin the owner
 runtime until a matching source-qualified candidate has passed CI and
 actual Windows owner tests.
+
+### V03d1 — runtime pin correction (owner report)
+ 
+The draft Viewer previously had the V03c4j pin while exposing the V03d1
+Phone comparison UI. Owner reported PHONE_COMPARISON_RUNTIME_UNAVAILABLE;
+the older DLL did not contain the additive export. This is not a clip
+metadata rejection. Correct app pin to native source
+`b5ba4633313d164a518f6a2e3beb697855aec557`, artifact
+`3492e825c8f541e4b684260eadfe1454f9ddfa37`, full bridge SHA256
+`abff58065e41cb3c5c998fa907212df86b9dc4727235462671a22506f376be41`.
+Windows native build/publish completed; independently verified artifact bytes,
+AMD64 PE and actual export. The runtime adapter now exercises unequal four
+sources through the pinned DLL and Qt-first import, not just native build
+output. No owner regression request until V03d2 optimization and final
+integrated artifact verification. Retain previous branch pins.

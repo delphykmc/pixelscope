@@ -75,7 +75,11 @@ class Playback:
         try:
             if phone_compare:
                 self.pending = self.session.open(
-                    paths, seconds=seconds, mode=Mode.RENDER, cache_mib=128, hwnd=hwnd,
+                    paths,
+                    seconds=seconds,
+                    mode=Mode.RENDER,
+                    cache_mib=128,
+                    hwnd=hwnd,
                     phone_compare=True,
                 )
             elif fast_preview:

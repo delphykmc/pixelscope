@@ -44,7 +44,9 @@ class SampleMapTests(unittest.TestCase):
         info["streams"][0]["field_order"] = "unknown"
         candidate = build_candidate(info, packets)
         frames = [{"best_effort_timestamp": i, "interlaced_frame": 0} for i in range(6)]
-        self.assertTrue(verify_decoded(candidate, frames, require_progressive=True)["decoded_pts_match"])
+        self.assertTrue(
+            verify_decoded(candidate, frames, require_progressive=True)["decoded_pts_match"]
+        )
         frames[2]["interlaced_frame"] = 1
         with self.assertRaisesRegex(Ineligible, "INTERLACED_DECODED_FRAME"):
             verify_decoded(candidate, frames, require_progressive=True)

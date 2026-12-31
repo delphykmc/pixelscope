@@ -508,8 +508,13 @@ class Session:
                 and (not s.has_position or s.position < s.indexed_sets)
             )
         ):
-            raise a.VideoError("ABI_PHONE_COUNT" if self._phone_compare else
-                               "ABI_FULL_CLIP_COUNT" if self._full_clip else "ABI_ALIGNED_COUNT")
+            raise a.VideoError(
+                "ABI_PHONE_COUNT"
+                if self._phone_compare
+                else "ABI_FULL_CLIP_COUNT"
+                if self._full_clip
+                else "ABI_ALIGNED_COUNT"
+            )
         if has_preview.value and (
             not self._fast_preview
             or expected is None

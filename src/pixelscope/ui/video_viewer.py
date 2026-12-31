@@ -347,8 +347,10 @@ class VideoViewer(QMainWindow):
             or self._diagnostic_future is not None
         ):
             return
-        compare = len(paths) > 1 and frame_offsets is None and (
-            seconds == 0 or self.phone_compare.isChecked()
+        compare = (
+            len(paths) > 1
+            and frame_offsets is None
+            and (seconds == 0 or self.phone_compare.isChecked())
         )
         if (
             not 1 <= len(paths) <= 4
@@ -402,7 +404,8 @@ class VideoViewer(QMainWindow):
             if compare:
                 scope = "Common full range" if seconds == 0 else f"Up to {seconds} s nominal"
                 self.sources.setText(
-                    f"{scope} · frame ordinal comparison (not time aligned) · HDR SDR preview\n{order}"
+                    f"{scope} · frame ordinal comparison (not time aligned) · "
+                    f"HDR SDR preview\n{order}"
                 )
             elif frame_offsets is None:
                 self.sources.setText(
@@ -544,7 +547,11 @@ class VideoViewer(QMainWindow):
             else:
                 snap = playback.snapshot
                 if snap is not None and snap.width and snap.height:
-                    aspect = snap.width / snap.height * (2 if len(self._paths) == 2 and not self._phone_comparison else 1)
+                    aspect = (
+                        snap.width
+                        / snap.height
+                        * (2 if len(self._paths) == 2 and not self._phone_comparison else 1)
+                    )
                     self.viewport.set_aspect(aspect)
         self._refresh()
         if self._future is None and self._playback is None and self._diagnostic_future is None:
@@ -602,7 +609,9 @@ class VideoViewer(QMainWindow):
         playing = bool(s and s.state == State.PLAYING)
         self.open_button.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
         self.prefix.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
-        self.phone_compare.setEnabled(not busy and not self._window_close and not self._fatal_runtime)
+        self.phone_compare.setEnabled(
+            not busy and not self._window_close and not self._fatal_runtime
+        )
         self.manual_alignment.setEnabled(
             not busy and not self._window_close and not self._fatal_runtime
         )
@@ -722,6 +731,12 @@ class VideoViewer(QMainWindow):
             )
             if self._error == "FAST_PREVIEW_RUNTIME_UNAVAILABLE":
                 hint = "Disable Fast seek (preview), or use the matching candidate runtime. "
+            if self._error == "PHONE_COMPARISON_RUNTIME_UNAVAILABLE":
+                hint = (
+                    "This DLL does not export phone comparison. Update the app checkout, "
+                    "close PixelScope and run scripts/prepare_video_owner_runtime.ps1 with "
+                    "the locked FFmpeg archive; restart using that PowerShell. "
+                )
             detail = (
                 f"\nIndependent metadata check:\n{self._diagnostic_detail}"
                 if self._diagnostic_detail

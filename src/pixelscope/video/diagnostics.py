@@ -29,7 +29,13 @@ def _token(value: object) -> str:
     return s if re.fullmatch(r"[a-zA-Z0-9_.-]{1,40}", s) else "unknown"
 
 
-def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool = False, phone_comparison: bool = False) -> str:
+def describe_metadata(
+    data: dict[str, Any],
+    seconds: int,
+    *,
+    phone_preview: bool = False,
+    phone_comparison: bool = False,
+) -> str:
     streams = data.get("streams", [])
     if len(streams) != 1:
         return "No unique video stream; metadata check inconclusive."
@@ -98,7 +104,12 @@ def describe_metadata(data: dict[str, Any], seconds: int, *, phone_preview: bool
 
 
 def inspect_rejected_sources(
-    paths: tuple[str, ...], seconds: int, archive: str, cancel: Event | None = None, *, phone_comparison: bool = False
+    paths: tuple[str, ...],
+    seconds: int,
+    archive: str,
+    cancel: Event | None = None,
+    *,
+    phone_comparison: bool = False,
 ) -> str:
     """Run the exact pinned SDK's ffprobe in isolation; return path-free observations."""
     try:
@@ -155,8 +166,10 @@ def inspect_rejected_sources(
                     )
                     detail = (
                         describe_metadata(
-                            json.loads(result.stdout), seconds, phone_preview=len(paths) == 1 or phone_comparison,
-                            phone_comparison=phone_comparison
+                            json.loads(result.stdout),
+                            seconds,
+                            phone_preview=len(paths) == 1 or phone_comparison,
+                            phone_comparison=phone_comparison,
                         )
                         if result.returncode == 0
                         else "Metadata read failed."

@@ -39,7 +39,7 @@ def run(dll, sdk_bin, paths, expected):
                     return
                 s = status()
                 assert s.state != 6, s.error
-                time.sleep(.002)
+                time.sleep(0.002)
             raise RuntimeError("phone comparison timeout")
 
         def complete(request):
@@ -52,6 +52,7 @@ def run(dll, sdk_bin, paths, expected):
                     assert done.outcome == 0, done.error
                     return True
                 return False
+
             wait(poll)
 
         def command(kind, ordinal=0):
@@ -66,13 +67,15 @@ def run(dll, sdk_bin, paths, expected):
                 for i, path in enumerate(paths):
                     opts.paths[i] = str(path)
                 request = U64()
-                assert lib.pv_submit_open_phone_compare(session, c.byref(opts), c.byref(request)) == 0
+                assert (
+                    lib.pv_submit_open_phone_compare(session, c.byref(opts), c.byref(request)) == 0
+                )
                 complete(request)
                 actual = U64()
                 assert lib.pv_get_expected_sets(session, c.byref(actual)) == 0
                 assert actual.value == count, (actual.value, count)
                 command(4, count - 2)
-                wait(lambda: status().state == 4 and status().position == count - 2)
+                wait(lambda count=count: status().state == 4 and status().position == count - 2)
                 command(4, 2)
                 wait(lambda: status().state == 4 and status().position == 2)
                 command(2)
@@ -80,7 +83,7 @@ def run(dll, sdk_bin, paths, expected):
                 s = status()
                 assert s.position == count - 1 and s.indexed_sets == count
                 command(4, count - 2)
-                wait(lambda: status().state == 4 and status().position == count - 2)
+                wait(lambda count=count: status().state == 4 and status().position == count - 2)
                 command(6)
         finally:
             assert lib.pv_request_shutdown(session) == 0
@@ -91,7 +94,7 @@ def run(dll, sdk_bin, paths, expected):
                 assert code in (0, 5)
                 if status().state == 10 and code == 5:
                     break
-                time.sleep(.002)
+                time.sleep(0.002)
             assert status().state == 10
             assert lib.pv_destroy(session) == 0
     print("Phone comparison SW: unequal sources, full/prefix, seek/back/play/EOF PASS")
@@ -104,4 +107,6 @@ if __name__ == "__main__":
     parser.add_argument("--expected", type=int, required=True)
     parser.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
-    run(args.dll.resolve(), args.sdk_bin.resolve(), [p.resolve() for p in args.paths], args.expected)
+    run(
+        args.dll.resolve(), args.sdk_bin.resolve(), [p.resolve() for p in args.paths], args.expected
+    )
