@@ -9,7 +9,7 @@ class LocalProofIndex{
     std::vector<std::optional<IndexedSample>> rows_;
     size_t count_=0;
     static bool same(const IndexedSample& a,const IndexedSample& b){
-        return a.pts==b.pts&&a.luma==b.luma&&a.seconds==b.seconds;
+        return a.pts==b.pts&&a.luma==b.luma&&a.seconds==b.seconds&&a.duration_seconds==b.duration_seconds;
     }
 public:
     explicit LocalProofIndex(size_t count):rows_(count){

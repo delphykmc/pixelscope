@@ -1561,14 +1561,16 @@ and require one accepted native provisional continuation without a new codec.
 ### V03d3 native-only local-proof experiment
 
 Stacked on V03d2. Separate predicted sample map, sparse locally decoded
-proof, and authoritative contiguous prefix. A C++ opt-in experiment only:
+proof, and authoritative contiguous prefix. A SW-only C++ opt-in experiment:
 no C ABI, app pin, packaging, or phone comparison behavior changes.
 For eligible single-source MP4, a bounded packet/frame guard and actual
 decoded PTS prove the requested ordinal. Consecutive PLAY requests reuse
 the same candidate decoder, scheduling from actual decoded timestamps.
 Locally accepted positions carry a distinct C++ snapshot status, never
 extend global prefix or enter the authoritative frame cache. At the final
-local ordinal require decoder EOF. If candidate eligibility or bounded
+local ordinal require decoder EOF and the same normalized edit-list tail
+validation as the authoritative prefix. If idle reconciliation fails while
+unreconciled local evidence remains, fail closed. If candidate eligibility or bounded
 decode fails, use the existing authoritative path. A prior local/global
 identity contradiction is a session fault, not silent frame relabeling.
 

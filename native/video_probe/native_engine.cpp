@@ -388,7 +388,7 @@ struct NativeEngine::Impl {
             !opts.cold_seek_shadow&&opts.frame_offsets.empty()),"PHONE_COMPARISON_SCOPE");
         idle_index=opts.idle_index&&opts.progressive;
         fast_preview=opts.cold_seek_fast_preview;
-        require(!opts.local_proof_playback||(fast_preview&&full_clip&&paths.size()==1&&opts.idle_index),
+        require(!opts.local_proof_playback||(fast_preview&&full_clip&&paths.size()==1&&opts.idle_index&&!hw),
             "LOCAL_PROOF_SCOPE");
         local_proof_fault.store(false);
         provisional_position.reset();preview_seed_texture.reset();verified_render_ready.store(false);preview_render_disabled.store(false);
@@ -884,8 +884,10 @@ struct NativeEngine::Impl {
                 if(local_proof){
                     result.candidate_sample=probe::IndexedSample{pts,pts*av_q2d(dec[0]->stream()->time_base),
                         hw?0:luma_hash(f),frame_duration(f,0)};
-                    if(request.ordinal+1==total_sets)
+                    if(request.ordinal+1==total_sets){
                         require(!candidate->next(&checkpoint,&observe),"COLD_LOCAL_EOF_MISMATCH");
+                        result.candidate_sample->duration_seconds=progressive->local_final_tail(request.ordinal,*result.candidate_sample);
+                    }
                 }
                 checkpoint();require(continuation_candidate||unchanged(),"COLD_SOURCE_CHANGED");
                 if(fast_preview){result.set=std::move(preview);result.provisional=true;}
@@ -999,8 +1001,12 @@ struct NativeEngine::Impl {
                 }
                 const bool preempted=!mailbox->current(request.generation);
                 if(preempted&&!preserve_idle)return false;
-                if(local_proof){
-                    try{local_proof->check_global(n,row[0]);}
+                if(local_proof&&local_proof->get(n)){
+                    try{
+                        auto evidence=row[0];
+                        if(final)evidence.duration_seconds=progressive->local_final_tail(n,evidence);
+                        local_proof->check_global(n,evidence);
+                    }
                     catch(...){local_proof_fault.store(true);throw;}
                 }
                 progressive->append(n,row,final);
@@ -1086,7 +1092,10 @@ struct NativeEngine::Impl {
             if(!result.error.empty()){for(auto& p:position)p.reset();std::fill(from_origin.begin(),from_origin.end(),false);}
             if(work->idle){
                 idle_decode_work.fetch_add(result.decoded);
-                if(!result.error.empty())++idle_failures;
+                if(!result.error.empty()){
+                    ++idle_failures;
+                    if(local_proof&&local_proof->size())local_proof_fault.store(true);
+                }
                 else if(!cancelled)++idle_rows;
                 continue;
             }
