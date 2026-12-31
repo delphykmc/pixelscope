@@ -1749,3 +1749,33 @@ from the recovery smoke. Follow-up performance work should start from the
 merged stability checkpoint and measure local seek, resume-to-present,
 origin sealing, distinct-source decode/render throughput and drop ratio
 without weakening frame-identity or EOF guarantees.
+
+### V03 stability re-review correction candidate — 2026-12-31
+
+Owner cross-review reopened the merge gate. Indexed gaps now require all
+earlier retry strategies to fail and a true cold reopen, with at most one
+missing indexed ordinal per read and no origin proof; SW still checks luma,
+HW checks exact known PTS and metadata, not pixel identity. Reopen checks
+available DXGI GPU budget before allocation. The recovery injection hooks
+are compiled into a dedicated test engine, not the shipped bridge.
+
+For progressive full-clip/phone comparison, an independent PTS oracle is
+created irrespective of Fast Seek. Qualified MP4 presentation sample tables
+provide the PTS list; unsupported map layouts fall back to a bounded cold
+software reference decode. The latter can increase OPEN latency; a source
+whose identity cannot be locked or whose count/order disagrees fails closed.
+Stable remote-drive identity may be used for the oracle, not for local fast
+seek eligibility. Ordinary positive CFR ranges retain strict per-row timing.
+The append comparison occurs before commit, including the seed, and idle
+mismatch is fatal rather than silently published. The added injected missing
+output regression disables Fast Seek and asserts unchanged index size.
+
+An additive ABI counter export exposes gap/reopen/seal in Viewer and smoke
+without changing the original status layout. Errors include previous ordinal
+and retry attempt, and are parsed without exposing source paths. The owner
+recovery smoke now includes deterministic 0–5 s paused dwell and frontier+1
+targets where an unverified frontier remains; the report identifies whether
+a boundary was actually exercised. The old DLL cannot qualify this smoke.
+Full owner pytest is still required; no claim of defect root cause or final
+resolution until new runtime Windows validation. Performance qualification
+remains a later separate task.

@@ -794,6 +794,9 @@ class VideoViewer(QMainWindow):
                 metrics = "Local proof · " + metrics
             elif playback and playback.fast_preview and s.state == State.READY:
                 metrics = "No active frame (last image may remain) · " + metrics
+            if s.recovery_counts is not None:
+                gap, reopen, seal = s.recovery_counts
+                metrics += f" · recovery gap {gap} / reopen {reopen} / seal {seal}"
             if self._runtime_ms is not None:
                 metrics += f" · runtime verification/load {self._runtime_ms:.0f} ms"
             if self._runtime_wait_ms is not None:

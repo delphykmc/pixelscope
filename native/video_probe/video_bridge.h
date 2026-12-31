@@ -120,6 +120,9 @@ PV_API pv_result PV_CALL pv_get_status_with_preview(pv_session* session,pv_statu
 /* Atomic position status with distinct local evidence, never a provisional position. */
 PV_API pv_result PV_CALL pv_get_status_with_local_proof(pv_session* session,pv_status* out_status,
     uint32_t* locally_verified_position,uint64_t* locally_verified_sets);
+/* Additive numeric recovery diagnostics, cumulative within one OPEN epoch. */
+PV_API pv_result PV_CALL pv_get_recovery_counts(pv_session* session,uint64_t* indexed_gap_reads,
+    uint64_t* origin_reopens,uint64_t* origin_seals);
 PV_API pv_result PV_CALL pv_poll_completion(pv_session* session,pv_completion* out_completion);
 /* Also requests cooperative cancellation of an active OPEN between safe
  * decode/index checkpoints. Blocking driver/demux calls may still finish first. */

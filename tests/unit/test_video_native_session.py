@@ -524,6 +524,28 @@ class SessionTests(unittest.TestCase):
             "src=4 target=17999 PTS_CONTEXT_UNAVAILABLE",
         )
 
+    def test_recovery_counters_and_attempt_context(self):
+        self.open()
+        self.assertIsNone(self.session.snapshot().recovery_counts)
+
+        def counts(_handle, gap, reopen, seal):
+            gap._obj.value, reopen._obj.value, seal._obj.value = 1, 2, 3
+            return 0
+
+        self.lib.pv_get_recovery_counts = counts
+        self.lib.status.state = State.FAULTED
+        self.lib.status.error = (
+            b"NAV_SEEK_DISCONTINUITY src=1 target=362 prev=360 attempt=3 "
+            b"expected_pts=1085621 actual_pts=1085621"
+        )
+        snap = self.session.snapshot()
+        self.assertEqual(snap.recovery_counts, (1, 2, 3))
+        self.assertEqual(
+            snap.error,
+            "NAV_SEEK_DISCONTINUITY src=1 target=362 prev=360 attempt=3 "
+            "expected_pts=1085621 actual_pts=1085621",
+        )
+
     def test_fixed_native_operation_label_is_preserved(self):
         req = self.session.open([r"C:\a"], seconds=1)
         self.lib.complete(req.id, Outcome.FAILED, b"metadata preflight rejected")

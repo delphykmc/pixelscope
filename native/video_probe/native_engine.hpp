@@ -37,6 +37,7 @@ struct EngineSnapshot {
     double fps=0;
     std::uint64_t generation=0,accepted=0,play_sets=0,play_accepted=0,play_presented=0,play_dropped=0,queue_peak_sets=0;
     double play_wall_s=0;
+    uint64_t indexed_gap_reads=0,origin_reopens=0,origin_seals=0;
     std::string error;
     bool renderer_attached=false;
     bool idle_index_pending=false; // C++ owner snapshot only, not a C ABI layout change

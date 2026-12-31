@@ -159,6 +159,20 @@ static void recovery(int argc,wchar_t** argv){
     check(rejected&&e.snapshot().indexed_sets==far+1&&e.snapshot().state==EngineState::faulted,
           "RECOVERY_STRICT_GAP_MUST_NOT_APPEND");
     e.close();
+
+    // With Fast Seek disabled, an injected missing decoder output must
+    // fail the independent sample-PTS oracle BEFORE the append commits.
+    opts.local_proof_playback=false;opts.idle_index=false;
+    e.open(opts);seek(e,back);
+    const auto prefix=e.snapshot().indexed_sets;
+    ProbeAccess::skip_append_for_test(e,true);
+    rejected=false;
+    try{seek(e,prefix);}catch(const std::runtime_error& err){
+        rejected=std::string(err.what()).find("NAV_INDEX_SAMPLE_PTS_MISMATCH")!=std::string::npos;
+    }
+    check(rejected&&e.snapshot().indexed_sets==prefix&&e.snapshot().state==EngineState::faulted,
+          "RECOVERY_APPEND_GAP_MUST_NOT_COMMIT");
+    e.close();
 }
 int wmain(int argc,wchar_t** argv){
     try{

@@ -191,6 +191,10 @@ def bind(lib: Any) -> Any:
         for name, args in local.items():
             fn = getattr(lib, name)
             fn.argtypes, fn.restype = args, U32
+    recovery = getattr(lib, "pv_get_recovery_counts", None)
+    if callable(recovery):
+        recovery.argtypes = [PTR, c.POINTER(U64), c.POINTER(U64), c.POINTER(U64)]
+        recovery.restype = U32
     phone_open = getattr(lib, "pv_submit_open_phone_compare", None)
     if callable(phone_open):
         phone_open.argtypes, phone_open.restype = [PTR, c.POINTER(Open), c.POINTER(U64)], U32

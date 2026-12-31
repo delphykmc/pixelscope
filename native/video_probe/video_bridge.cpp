@@ -80,6 +80,7 @@ struct pv_session{
     BridgeMailbox<Command> queue;
     pv_status status{};
     uint64_t expected_sets=0,container_sets=0;
+    uint64_t indexed_gap_reads=0,origin_reopens=0,origin_seals=0;
     uint32_t has_preview=0,has_local=0;uint64_t preview_ordinal=0,local_sets=0;
     unsigned aligned_count=0;
     std::array<uint64_t,4> aligned_start{};
@@ -106,6 +107,7 @@ struct pv_session{
         status.has_target=s.target.has_value()?1u:0u;status.target=s.target.value_or(0);
         status.width=s.width;status.height=s.height;status.fps=s.fps;status.indexed_sets=s.indexed_sets;expected_sets=s.expected_sets;container_sets=s.container_sets;
         aligned_count=s.aligned_count;aligned_start=s.aligned_start;aligned_seed_seconds=s.aligned_seed_seconds;
+        indexed_gap_reads=s.indexed_gap_reads;origin_reopens=s.origin_reopens;origin_seals=s.origin_seals;
         status.generation=s.generation;status.accepted=s.accepted;status.play_sets=s.play_sets;status.play_accepted=s.play_accepted;
         status.play_presented=s.play_presented;status.play_dropped=s.play_dropped;status.queue_peak_sets=s.queue_peak_sets;status.play_wall_s=s.play_wall_s;
         error_text(status.error,s.error.c_str());
@@ -296,6 +298,12 @@ extern "C" pv_result PV_CALL pv_get_status_with_local_proof(pv_session* s,pv_sta
         std::lock_guard<std::mutex> lock(s->mutex);
         *out=s->status;*has_local=s->has_local;*local_sets=s->local_sets;
         return PV_OK;
+    }catch(...){return PV_INTERNAL;}
+}
+extern "C" pv_result PV_CALL pv_get_recovery_counts(pv_session* s,uint64_t* gap,uint64_t* reopen,uint64_t* seal){
+    if(!s||!gap||!reopen||!seal)return PV_INVALID_ARGUMENT;
+    try{std::lock_guard<std::mutex> lock(s->mutex);
+        *gap=s->indexed_gap_reads;*reopen=s->origin_reopens;*seal=s->origin_seals;return PV_OK;
     }catch(...){return PV_INTERNAL;}
 }
 extern "C" pv_result PV_CALL pv_poll_completion(pv_session* s,pv_completion* out){

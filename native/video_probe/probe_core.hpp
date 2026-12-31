@@ -201,7 +201,7 @@ public:
         }
         if (par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_HEVC) diag.reason("UNSUPPORTED_CODEC");
         if (diag.width <= 0 || diag.height <= 0 ||
-            (diag.phone_preview ? std::max(diag.width,diag.height)>3840||std::min(diag.width,diag.height)>2160
+            (allow_phone_preview ? std::max(diag.width,diag.height)>3840||std::min(diag.width,diag.height)>2160
                                 : diag.width>3840||diag.height>2160)) diag.reason("UNSUPPORTED_DIMENSIONS");
         if (!std::isfinite(diag.fps) || (diag.allow_vfr ? diag.fps < 1 || diag.fps > 120 : diag.fps < 29.9 || diag.fps > 30.1))
             diag.reason("UNSUPPORTED_NOMINAL_FPS");

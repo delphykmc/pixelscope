@@ -7,7 +7,10 @@ int main(){
     // Owner observed target PTS==actual PTS with an ordinal gap.
     check(probe::indexed_cursor_step(360,362,false,true)==CursorStep::indexed_gap);
     check(probe::indexed_cursor_step(360,362,false,false)==CursorStep::invalid);
-    check(probe::indexed_cursor_step({},362,true,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step({},362,true,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step({},1,true,true)==CursorStep::indexed_gap);
+    check(probe::indexed_cursor_step(360,363,false,true)==CursorStep::invalid);
+    check(probe::indexed_cursor_step(360,362,false,true,0)==CursorStep::invalid);
     check(probe::indexed_cursor_step({},362,true,false)==CursorStep::invalid);
     check(probe::indexed_cursor_step(362,362,false,true)==CursorStep::invalid);
     check(probe::indexed_cursor_step(362,361,false,true)==CursorStep::invalid);

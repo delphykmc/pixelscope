@@ -1,5 +1,17 @@
 # PixelScope current state
 
+### 2026-12-31 PR #318 additional owner architecture review — merge gate reopened
+
+The two successful four-phone recovery smokes are historical evidence, not
+closure of the underlying decoder discontinuity. Owner cross-review requested
+bounded last-resort indexed gap recovery, independent PTS validation before
+append even with Fast Seek disabled, visible recovery counters and attempt
+context, GPU budget and fault-injection isolation, Qt snapshot mock repair,
+and paused/frontier-boundary recovery smoke. Candidate changes are staged;
+Windows native CI, a new immutable DLL pin, independent re-review and owner
+Windows validation remain required. The earlier runtime pin is not evidence
+for this correction.
+
 ### 2026-12-31 Issue #265 V03 cumulative Video Viewer stability checkpoint (PR #318)
 
 PR #318 is the cumulative main-target integration candidate for the linear

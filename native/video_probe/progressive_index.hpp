@@ -11,10 +11,12 @@ namespace probe {
 // contiguity and a real origin, even if the wanted PTS is an exact match.
 enum class CursorStep { contiguous, indexed_gap, invalid };
 inline CursorStep indexed_cursor_step(std::optional<size_t> previous,size_t ordinal,
-                                      bool origin_attempt,bool allow_indexed_gap){
+                                      bool origin_attempt,bool allow_indexed_gap, size_t remaining_gap=1){
     if(previous&&ordinal<=*previous)return CursorStep::invalid;
     const bool gap=previous?ordinal!=*previous+1:origin_attempt&&ordinal!=0;
-    return !gap?CursorStep::contiguous:allow_indexed_gap?CursorStep::indexed_gap:CursorStep::invalid;
+    const auto missing=previous?ordinal-*previous-1:ordinal;
+    return !gap?CursorStep::contiguous:
+        allow_indexed_gap&&missing<=remaining_gap?CursorStep::indexed_gap:CursorStep::invalid;
 }
 // Exactly one producer appends complete decoded frame sets. Readers observe
 // only committed contiguous rows. No speculative packet-to-frame mapping.

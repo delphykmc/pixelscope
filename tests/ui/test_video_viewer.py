@@ -19,6 +19,8 @@ pytestmark = pytest.mark.usefixtures("isolated_qsettings")
 
 class _DisplaySnapshot(SimpleNamespace):
     provisional_position = None
+    locally_verified_position = False
+    recovery_counts = None
 
     @property
     def display_position(self):

@@ -130,7 +130,14 @@ target_link_libraries(probe_verified_cursor_test PRIVATE pixelscope_native_video
 add_executable(probe_local_proof_playback_test local_proof_playback_test.cpp)
 target_compile_definitions(probe_local_proof_playback_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(probe_local_proof_playback_test PRIVATE /W4 /EHsc /utf-8)
-target_link_libraries(probe_local_proof_playback_test PRIVATE pixelscope_native_video_engine)
+# Fault injection is compiled only into the dedicated recovery-test engine.
+# The bridge and shipped probe binaries link the production engine above.
+add_library(pixelscope_native_video_recovery_test_engine STATIC native_engine.cpp)
+target_compile_definitions(pixelscope_native_video_recovery_test_engine PUBLIC PIXELSCOPE_RECOVERY_TEST_HOOKS PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_options(pixelscope_native_video_recovery_test_engine PRIVATE /W4 /EHsc /utf-8)
+target_include_directories(pixelscope_native_video_recovery_test_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${FFMPEG_INCLUDE}")
+target_link_libraries(pixelscope_native_video_recovery_test_engine PUBLIC "${FFMPEG_avformat}" "${FFMPEG_avcodec}" "${FFMPEG_avutil}" d3d11 d3dcompiler dxgi user32 psapi Threads::Threads)
+target_link_libraries(probe_local_proof_playback_test PRIVATE pixelscope_native_video_recovery_test_engine)
 add_executable(probe_idle_index_test idle_index_test.cpp)
 target_compile_definitions(probe_idle_index_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(probe_idle_index_test PRIVATE /W4 /EHsc /utf-8)

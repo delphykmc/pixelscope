@@ -65,6 +65,7 @@ class Snapshot:
     provisional_position: int | None = None
     locally_verified_position: bool = False
     locally_verified_sets: int = 0
+    recovery_counts: tuple[int, int, int] | None = None
 
     @property
     def display_position(self) -> int | None:
@@ -131,6 +132,8 @@ def _error(raw: bytes) -> str | None:
         b"NAV_SW_LUMA_MISMATCH",
         b"NAV_ORIGIN_REOPEN_FAILED",
         b"NAV_SEEK_DECODE_FAILED",
+        b"NAV_ORIGIN_REOPEN_GPU_BUDGET",
+        b"NAV_INDEX_SAMPLE_PTS_MISMATCH",
     )
     for code in navigation_codes:
         if not (raw.startswith(code + b" ") or raw.startswith(code + b":")):
@@ -150,6 +153,18 @@ def _error(raw: bytes) -> str | None:
             tail = sep + context if sep else b""
         elif tail.startswith(b":"):
             return label
+        context = re.match(
+            rb" src=([1-4]) target=([0-9]{1,5}) prev=(none|[0-9]{1,5}) attempt=([0-3]) ",
+            tail,
+        )
+        extra = ""
+        if (
+            context
+            and int(context[2]) < 18000
+            and (context[3] == b"none" or int(context[3]) < 18000)
+        ):
+            extra = f" prev={context[3].decode('ascii')} attempt={int(context[4])}"
+            tail = b" src=" + context[1] + b" target=" + context[2] + b" " + tail[context.end() :]
         fields = re.fullmatch(
             rb" src=([1-4]) target=([0-9]{1,5}) "
             rb"expected_pts=(-?[0-9]{1,19}) actual_pts=(none|-?[0-9]{1,19})",
@@ -163,7 +178,7 @@ def _error(raw: bytes) -> str | None:
                 -(2**63) <= int(v) < 2**63 for v in (expected, actual) if v != b"none"
             ):
                 return (
-                    f"{label} src={int(source)} target={int(target)} "
+                    f"{label} src={int(source)} target={int(target)}{extra} "
                     f"expected_pts={int(expected)} actual_pts={actual.decode('ascii')}"
                 )
         # No partial timestamps: a truncated number can be misleading.
@@ -171,7 +186,10 @@ def _error(raw: bytes) -> str | None:
         # Keep them if present, without exposing any remaining raw bytes.
         header = re.match(rb" src=([1-4]) target=([0-9]{1,5}) expected_pts=", tail)
         if len(raw) == 127 and header and int(header[2]) < 18000:
-            return f"{label} src={int(header[1])} target={int(header[2])} PTS_CONTEXT_UNAVAILABLE"
+            return (
+                f"{label} src={int(header[1])} target={int(header[2])}"
+                f"{extra} PTS_CONTEXT_UNAVAILABLE"
+            )
         return f"{label} CONTEXT_UNAVAILABLE"
     return "NATIVE_ERROR"
 
@@ -646,6 +664,22 @@ class Session:
             or state not in (a.State.SEEKING, a.State.PAUSED, a.State.PLAYING, a.State.FAULTED)
         ):
             raise a.VideoError("ABI_PROVISIONAL_POSITION")
+        counts = None
+        recovery = getattr(self._lib, "pv_get_recovery_counts", None)
+        if callable(recovery):
+            gap, reopen, seal = a.U64(), a.U64(), a.U64()
+            a.check(
+                self._call(
+                    "RECOVERY_COUNTS",
+                    recovery,
+                    self._handle,
+                    c.byref(gap),
+                    c.byref(reopen),
+                    c.byref(seal),
+                ),
+                "RECOVERY_COUNTS",
+            )
+            counts = (gap.value, reopen.value, seal.value)
         return Snapshot(
             self._session,
             self._epoch,
@@ -678,6 +712,7 @@ class Session:
             preview_ordinal.value if has_preview.value else None,
             bool(has_local.value),
             local_sets.value,
+            counts,
         )
 
     def request_shutdown(self) -> None:

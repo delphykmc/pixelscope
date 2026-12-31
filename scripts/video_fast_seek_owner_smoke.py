@@ -15,6 +15,13 @@ def require(condition, code):
         raise VideoError(code)
 
 
+def recovery_metrics(snap):
+    if snap.recovery_counts is None:
+        return None
+    gap, reopen, seal = snap.recovery_counts
+    return {"indexed_gap_reads": gap, "origin_reopens": reopen, "origin_seals": seal}
+
+
 def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
     def wait(predicate, timeout=60):
         end = time.monotonic() + timeout
@@ -32,6 +39,7 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
                     "generation": snap.generation,
                     "indexed_sets": snap.indexed_sets,
                     "play_presented": snap.play_presented,
+                    "recovery_counts": recovery_metrics(snap),
                 }
                 if playback.interactive and predicate(snap):
                     return snap
@@ -62,11 +70,13 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
     if recovery_cycles:
         # Stability test, not fast-seek qualification. A verified fallback
         # must remain operable so we deliberately do not require local proof.
+        require(seed.recovery_counts is not None, "RECOVERY_COUNTERS_RUNTIME_REQUIRED")
         report["recovery"] = []
         report["expected_sets"] = seed.expected_sets
         report["completed_cycles"] = 0
 
         def play_pause(snap, item):
+            item["before_resume_recovery_counts"] = recovery_metrics(snap)
             item["stage"] = "resume"
             start = time.monotonic()
             viewer.play_button.click()
@@ -80,6 +90,7 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
             require(playing.position > snap.position, "RECOVERY_RESUME_POSITION")
             item["presented_position"] = playing.position
             item["play_dropped"] = playing.play_dropped
+            item["after_resume_recovery_counts"] = recovery_metrics(playing)
             item["stage"] = "pause"
             viewer.play_button.click()
             return wait(lambda s: s.state == State.PAUSED)
@@ -88,11 +99,31 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
         paused = play_pause(seed, report["initial_play"])
         report["initial_play"]["stage"] = "complete"
         for cycle in range(recovery_cycles):
-            # Alternate far/near positions, with enough tail to observe PLAY.
-            ordinal = seed.expected_sets * (3 if cycle % 2 == 0 else 1) // 4
+            # Exercise idle advancement while paused, including exact frontier+1.
+            dwell = cycle % 6
+            until = time.monotonic() + dwell
+            while time.monotonic() < until:
+                app.processEvents()
+                if viewer._error is not None:
+                    raise VideoError("VIEWER_NATIVE_ERROR", viewer._error)
+                time.sleep(0.002)
+            paused = wait(lambda s: s.state == State.PAUSED)
+            frontier = paused.indexed_sets
+            boundary = cycle % 3 == 0 and frontier + 1 < seed.expected_sets - 2
+            ordinal = (
+                frontier + 1 if boundary else seed.expected_sets * (3 if cycle % 2 == 0 else 1) // 4
+            )
             if paused.position == ordinal:
                 ordinal += 1
-            item = {"cycle": cycle + 1, "target": ordinal, "stage": "seek"}
+            item = {
+                "cycle": cycle + 1,
+                "target": ordinal,
+                "stage": "seek",
+                "pause_dwell_s": dwell,
+                "frontier_at_request": frontier,
+                "frontier_adjacent": boundary,
+                "before_seek_recovery_counts": recovery_metrics(paused),
+            }
             report["recovery"].append(item)
             snap, latency = seek_to(
                 ordinal, lambda ordinal=ordinal: viewer.timeline.setValue(ordinal)
@@ -104,10 +135,12 @@ def run(app, viewer, videos, report, seconds=0, recovery_cycles=0):
                 seek_ms=latency,
                 indexed_sets=snap.indexed_sets,
                 local=snap.locally_verified_position,
+                recovery_counts=recovery_metrics(snap),
             )
             paused = play_pause(snap, item)
             item["stage"] = "complete"
             report["completed_cycles"] = cycle + 1
+        report["recovery_counts"] = recovery_metrics(paused)
         viewer.stop_button.click()
         wait(lambda s: s.state == State.READY and s.position is None)
         return
