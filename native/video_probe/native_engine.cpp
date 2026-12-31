@@ -67,7 +67,7 @@ struct NavReport {
     bool completed=false,interactive=false,preview=false,progressive=false;
     int requested_seconds=10,active_input=-1;
     size_t indexed=0,container_sets=0,playable_sets=0,requests=0,accepted=0,stale_results=0,sw_luma_checks=0,accepted_present=0;
-    uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0;
+    uint64_t navigation_codec_opens=0,navigation_fallbacks=0,navigation_reads=0,origin_replay_work=0,origin_reopens=0;
     uint64_t decode_work=0,idle_rows=0,idle_decode_work=0,idle_failures=0,idle_preempted_rows=0,idle_play_rows=0;
     bool inflight_cancel_verified=false;
     uint64_t shadow_attempts=0,shadow_matches=0,shadow_fallbacks=0,shadow_packets=0;
@@ -128,7 +128,7 @@ struct NavReport {
         out<<",\"navigation_codec_opens\":"<<navigation_codec_opens
            <<",\"navigation_cursor_reads\":"<<navigation_reads
            <<",\"navigation_cursor_fallbacks\":"<<navigation_fallbacks
-           <<",\"origin_replay_work\":"<<origin_replay_work;
+           <<",\"origin_replay_work\":"<<origin_replay_work<<",\"origin_reopens\":"<<origin_reopens;
         out<<",\"idle_index_rows\":"<<idle_rows<<",\"idle_index_decode_work\":"<<idle_decode_work
                  <<",\"idle_play_rows\":"<<idle_play_rows<<",\"idle_index_failures\":"<<idle_failures<<",\"idle_preempted_rows\":"<<idle_preempted_rows
                  <<",\"latency_samples\":"<<latency.size()<<",\"seek_latency_p50_ms\":"<<q(.5)
@@ -308,7 +308,8 @@ struct NativeEngine::Impl {
     std::vector<std::unique_ptr<Decoder>> navigation_dec;
     std::vector<std::optional<size_t>> navigation_position;
     std::vector<uint8_t> navigation_origin, navigation_disabled;
-    std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0};
+    std::atomic<uint64_t> navigation_codec_opens{0},navigation_fallbacks{0},navigation_reads{0},origin_reopens{0};
+    std::atomic<bool> force_origin_reopen{false};
     std::atomic<uint64_t> worker_progress{0},idle_rows{0},idle_decode_work{0},idle_failures{0},idle_preempted_rows{0},idle_play_rows{0};
     uint64_t observed_worker_progress=0;
     std::atomic<bool> hold_after_decode{false},worker_failed{false};
@@ -326,7 +327,7 @@ struct NativeEngine::Impl {
     }
     static void add(std::vector<double>& v,double ms){if(v.size()<4096)v.push_back(ms);}
     void collect_stats(){
-        r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();
+        r.navigation_codec_opens=navigation_codec_opens.load();r.navigation_fallbacks=navigation_fallbacks.load();r.navigation_reads=navigation_reads.load();r.origin_reopens=origin_reopens.load();
         r.idle_rows=idle_rows.load();r.idle_decode_work=idle_decode_work.load();r.idle_failures=idle_failures.load();r.idle_preempted_rows=idle_preempted_rows.load();r.idle_play_rows=idle_play_rows.load();
         if(cache){r.cache_peak_bytes=cache->peak_bytes();r.cache_evictions=cache->evictions();}
         if(mailbox){r.queue_peak=mailbox->peak();r.queue_full_waits=mailbox->full_waits();}
@@ -423,7 +424,7 @@ struct NativeEngine::Impl {
         input_paths=paths;navigation_locks.resize(paths.size());navigation_dec.resize(paths.size());
         navigation_position.resize(paths.size());navigation_origin.assign(paths.size(),0);
         navigation_disabled.assign(paths.size(),0);
-        navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);
+        navigation_codec_opens.store(0);navigation_fallbacks.store(0);navigation_reads.store(0);origin_reopens.store(0);force_origin_reopen.store(false);
         std::vector<double> rates;
         r.stage="open";
         for(size_t i=0;i<paths.size();++i){
@@ -714,50 +715,77 @@ struct NativeEngine::Impl {
         const bool forward=cursor&&*cursor<target&&target-*cursor<=30
             &&(!require_origin||origin_cursor);
         const int begin=(require_origin&&!forward)||(origin_required()&&target==0)?2:forward?0:1;
-        const char* reason="NAV_SEEK_WORK_LIMIT";
+        std::string reason="NAV_SEEK_WORK_LIMIT";
+        std::optional<int64_t> observed;
         // 0: trusted short forward continuation. 1: ordinary keyframe seek.
-        // 2: replay the verified prefix from the earliest seekable DTS.
-        for(int attempt=begin;attempt<=2;++attempt){
+        // 2: earliest seekable DTS. 3: actual cold OPEN, not another seek.
+        // Only reopen a source whose original file identity is still locked.
+        const bool can_reopen=(full_clip||phone_compare)&&navigation_locks[i];
+        const int last=can_reopen?3:2;
+        for(int attempt=begin;attempt<=last;++attempt){
             if(require_origin&&attempt==1)continue;
             if(!mailbox->current(request.generation))return nullptr;
             std::optional<size_t> previous=attempt==0?cursor:std::nullopt;
             bool origin=attempt==0&&origin_cursor;
             cursor.reset();origin_cursor=false;
-            if(attempt!=0&&!decoder.seek_to_pts(attempt==1?wanted:decoder.earliest_seek_pts(first))){
+            if(attempt==3){
+                try{
+                    require(navigation_locks[i]->same(input_paths[i]),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+                    Diagnostics fresh;fresh.allow_vfr=true;
+                    decoder.reopen_origin(utf8(input_paths[i].c_str()),render,fresh,
+                        hw?static_cast<int>(r.queue_depth+2+(r.cache_mib?2:0)):0);
+                    require(navigation_locks[i]->same(input_paths[i]),"NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+                    ++origin_reopens;
+                }catch(const std::exception& e){
+                    reason=std::string("NAV_ORIGIN_REOPEN_FAILED:")+e.what();break;
+                }
+            }else if(attempt!=0&&!decoder.seek_to_pts(attempt==1?wanted:decoder.earliest_seek_pts(first))){
                 reason="NAV_SEEK_KEYFRAME_FAILED";continue;
             }
-            reason="NAV_SEEK_WORK_LIMIT";
+            reason="NAV_SEEK_WORK_LIMIT";observed.reset();
             for(size_t work=0;work<limit;++work){
                 if(!mailbox->current(request.generation))return nullptr;
-                auto* frame=decoder.next();
+                AVFrame* frame=nullptr;
+                try{frame=decoder.next();}
+                catch(const std::runtime_error& e){
+                    if(!can_reopen)throw;
+                    if(!mailbox->current(request.generation))return nullptr;
+                    // A damaged seek/flush decoder may throw before yielding
+                    // a usable PTS. Retry only inside the bounded strategy
+                    // ladder. Actual format/color validation below stays fatal.
+                    reason=std::string("NAV_SEEK_DECODE_FAILED:")+e.what();break;
+                }
                 if(!frame){reason="NAV_EARLY_EOF";break;}
-                const auto pts=checked_pts(frame,in.diag);++result.decoded;++worker_progress;
-                if(attempt==2&&origin_required()&&(&decoder==dec[i].get()))++result.origin_replayed;
+                const auto pts=checked_pts(frame,in.diag);observed=pts;++result.decoded;++worker_progress;
+                if(attempt>=2&&origin_required()&&(&decoder==dec[i].get()))++result.origin_replayed;
                 if(progressive)validate_progressive_frame(frame,i);
                 if(hold_after_decode.load()){
                     held_generation.store(request.generation);
                     while(hold_after_decode.load()&&mailbox->current(request.generation))Sleep(1);
                 }
                 if(!mailbox->current(request.generation))return nullptr;
-                if(pts<first){if(previous){reason="NAV_SEEK_REWIND";break;}continue;}
+                if(pts<first){if(previous||attempt==3){reason="NAV_SEEK_REWIND";break;}continue;}
                 const auto ordinal=find(pts);
-                if(!ordinal||*ordinal>target){reason="NAV_SEEK_OVERSHOT_OR_UNINDEXED";break;}
-                if((previous&&*ordinal!=*previous+1)||(attempt==2&&!previous&&*ordinal!=0)){
+                if(!ordinal||*ordinal>target||(attempt<3&&force_origin_reopen.load())){
+                    reason="NAV_SEEK_OVERSHOT_OR_UNINDEXED";break;
+                }
+                if((previous&&*ordinal!=*previous+1)||(attempt>=2&&!previous&&*ordinal!=0)){
                     reason="NAV_SEEK_DISCONTINUITY";break;
                 }
-                if(!hw&&(*ordinal==target||(attempt==2&&!previous))){
+                if(!hw&&(attempt==3||*ordinal==target||(attempt>=2&&!previous))){
                     const auto hash=*ordinal==target?wanted_luma:
                         progressive?progressive->at(*ordinal,i).luma:in.luma.at(*ordinal);
                     if(luma_hash(frame)!=hash){reason="NAV_SW_LUMA_MISMATCH";break;}
                 }
-                if(attempt==2&&!previous&&*ordinal==0)origin=true;
+                if(attempt>=2&&!previous&&*ordinal==0)origin=true;
                 previous=ordinal;
                 if(*ordinal!=target)continue;
                 cursor=target;origin_cursor=origin;return frame;
             }
         }
         if(!mailbox->current(request.generation))return nullptr;
-        throw std::runtime_error(reason);
+        throw std::runtime_error(reason+" src="+std::to_string(i+1)+" target="+std::to_string(target)+
+            " expected_pts="+std::to_string(wanted)+" actual_pts="+(observed?std::to_string(*observed):"none"));
     }
     AVFrame* resolve_existing(size_t i,size_t target,const probe::NavRequest& request,NavResult& result,
                               bool require_origin=false){
@@ -1035,7 +1063,8 @@ struct NativeEngine::Impl {
             result.shadow_reason=!local_eligible?local_ineligible_reason:why;
             const bool resource=why=="NAV_CURSOR_GPU_BUDGET"||why=="NAV_CURSOR_SOURCE_UNAVAILABLE"||why=="NAV_CURSOR_SOURCE_MISMATCH";
             if(resource){local_eligible=false;local_ineligible_reason=why;}
-            for(size_t i=0;i<local_lanes.size();++i)if(local_lanes[i].guard||i==current)reset_navigation(i,resource&&i==current);
+            for(size_t i=0;i<local_lanes.size();++i)
+                if(resource||local_lanes[i].guard||i==current)reset_navigation(i,resource&&i==current);
             result.shadow_ms=seconds(start)*1000;
             return false;
         }
@@ -1566,6 +1595,9 @@ bool ProbeAccess::cancel_test_held(const NativeEngine& e){auto& i=*e.impl_;i.che
 void ProbeAccess::cancel_test_finish(NativeEngine& e){
     auto& i=*e.impl_;i.check_owner();require(i.held_generation.load()==i.generation,"NAV_CANCEL_TEST_NOT_HELD");
     e.pause();require(!i.mailbox->poll(),"NAV_CANCELLED_RESULT");i.r.inflight_cancel_verified=true;
+}
+void ProbeAccess::force_origin_reopen_for_test(NativeEngine& e,bool enabled){
+    auto& i=*e.impl_;i.check_owner();i.force_origin_reopen.store(enabled);
 }
 void ProbeAccess::arm_idle_preempt(NativeEngine& e){
     auto& i=*e.impl_;i.check_owner();i.held_idle_generation.store(0);i.hold_idle_after_decode.store(true);

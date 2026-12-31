@@ -78,6 +78,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Dual unequal local proof failed' }
           & $localProbe $idleClips[0] $phoneShort $idleClips[1] $phoneThird
           if ($LASTEXITCODE -ne 0) { throw 'Four unequal local proof failed' }
+          & $localProbe --recovery $idleClips[0] $phoneShort "$PWD/native/video_probe/fixtures/hevc_b_edit.mp4" "$PWD/native/video_probe/fixtures/hevc_hlg_main10.mp4"
+          if ($LASTEXITCODE -ne 0) { throw 'Four mixed-source pause/seek/play cold-origin recovery failed' }
           python native/video_probe/local_proof_bridge_smoke.py --dll "$PWD/temp/hdr-engine/Release/pixelscope_video_bridge.dll" --sdk-bin "$sdk/bin" $idleClips[0] $phoneShort $idleClips[1] $phoneThird
           if ($LASTEXITCODE -ne 0) { throw 'Local proof bridge smoke failed' }
           python native/video_probe/test_mp4_sample_table.py --probe $tableProbe -v

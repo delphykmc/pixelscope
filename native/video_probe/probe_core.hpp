@@ -26,6 +26,7 @@ extern "C" {
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -284,6 +285,21 @@ public:
         av_frame_unref(frame_.get());av_packet_unref(packet_.get());
         if(av_seek_frame(format_.get(),stream_,pts,AVSEEK_FLAG_BACKWARD)<0)return false;
         avcodec_flush_buffers(codec_.get());flushing_=false;return true;
+    }
+    // A MOV timestamp seek is not equivalent to a cold demux OPEN (edit
+    // lists, discard preroll and reordered HEVC output). Replace both
+    // contexts on the exclusive decode worker, retaining the SAME device.
+    // Old AVFrame clones own their buffers independently of the old codec.
+    void reopen_origin(const std::string& path,bool render,Diagnostics& diag,int extra_hw_frames) {
+        Decoder fresh(path,hw_,render,0,diag,device_ref(),extra_hw_frames,true);
+        require(av_cmp_q(stream()->time_base,fresh.stream()->time_base)==0&&
+            stream()->codecpar->codec_id==fresh.stream()->codecpar->codec_id&&
+            stream()->codecpar->width==fresh.stream()->codecpar->width&&
+            stream()->codecpar->height==fresh.stream()->codecpar->height,
+            "NAV_ORIGIN_REOPEN_SOURCE_MISMATCH");
+        format_.swap(fresh.format_);codec_.swap(fresh.codec_);
+        packet_.swap(fresh.packet_);frame_.swap(fresh.frame_);
+        std::swap(stream_,fresh.stream_);std::swap(flushing_,fresh.flushing_);
     }
     AVFrame* current_frame() const noexcept { return frame_.get(); }
     AVFrame* next(const std::function<void()>* checkpoint=nullptr,

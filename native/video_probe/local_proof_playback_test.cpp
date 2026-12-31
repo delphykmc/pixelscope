@@ -81,8 +81,46 @@ static void multi(int argc,wchar_t** argv){
     wait(e,[](const EngineSnapshot& st){return st.indexed_sets==st.expected_sets;});
     check(metric(e,"idle_index_failures")==0,"LOCAL_MULTI_FOREGROUND_FALLBACK_REPAIR");e.close();
 }
+// Owner sequence on mixed HEVC edit-list/HLG and unequal CFR sources.
+// Force the otherwise nondeterministic timestamp-seek failure, not the
+// result: the recovery must cold-open, decode and match actual indexed PTS
+// and SW luma for each lane. Then resume and seek again normally.
+static void recovery(int argc,wchar_t** argv){
+    EngineOptions opts;opts.mode=DecodeMode::software;opts.progressive=true;
+    opts.phone_compare=true;opts.idle_index=true;opts.local_proof_playback=true;
+    opts.index_seconds=0;opts.cache_mib=0;opts.cold_seek_packet_cap=1;
+    for(int i=2;i<argc;++i)opts.inputs.emplace_back(argv[i]);
+    check(opts.inputs.size()==4,"RECOVERY_SOURCE_COUNT");
+    NativeEngine e;e.open(opts);ProbeAccess::limit_idle_for_test(e,1);
+    const auto count=e.snapshot().expected_sets;
+    check(count>=40,"RECOVERY_COUNT");
+    const auto map=probe::mp4::read_map(std::filesystem::path(opts.inputs[0]));
+    size_t far=count*3/4;
+    while(far+3<count&&map.presentation[far].sample==map.presentation[far].key_candidate)++far;
+    check(far+3<count,"RECOVERY_TARGET");
+    e.play();wait(e,[](const EngineSnapshot& s){return s.play_accepted>=2;});
+    e.pause();seek(e,far);
+    check(e.snapshot().indexed_sets>far&&!e.snapshot().locally_verified_position,"RECOVERY_VERIFY_FALLBACK");
+    e.play();const auto first=e.snapshot().play_accepted;
+    wait(e,[&](const EngineSnapshot& s){return s.play_accepted>first;});
+    e.pause();
+    const auto back=count/3;
+    ProbeAccess::force_origin_reopen_for_test(e,true);
+    seek(e,back);
+    check(metric(e,"origin_reopens")>=opts.inputs.size(),"RECOVERY_COLD_OPEN_NOT_USED");
+    ProbeAccess::force_origin_reopen_for_test(e,false);
+    e.play();const auto resumed=e.snapshot().play_accepted;
+    wait(e,[&](const EngineSnapshot& s){return s.play_accepted>resumed;});
+    check(e.snapshot().position==back+1,"RECOVERY_RESUME_POSITION");
+    e.pause();seek(e,back-2);seek(e,far+1);
+    check(e.snapshot().position==far+1&&metric(e,"stale_results")==0,"RECOVERY_REPEAT_SEEK");
+    e.play();wait(e,[](const EngineSnapshot& s){return s.state==EngineState::ended;});
+    check(e.snapshot().position==count-1&&e.snapshot().indexed_sets==count,"RECOVERY_EOF");
+    std::cout<<e.diagnostics_json()<<'\n';e.close();
+}
 int wmain(int argc,wchar_t** argv){
     try{
+        if(argc==6&&std::wstring(argv[1])==L"--recovery"){recovery(argc,argv);return 0;}
         check(argc>=2&&argc<=5,"usage: probe_local_proof_playback_test video [video ...]");
         if(argc>2){multi(argc,argv);return 0;}
         EngineOptions opts;opts.inputs={argv[1]};opts.mode=DecodeMode::software;

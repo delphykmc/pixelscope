@@ -1662,3 +1662,14 @@ the manifest explicitly marks GPU qualification false. The app branch
 `scripts/prepare_video_owner_runtime.ps1 -Archive <existing locked FFmpeg ZIP>`
 from that checkout; do not stage the artifact branch tip independently.
 No native source changes are included in the pin-only follow-up.
+
+Owner V03d5 follow-up: four simultaneous phone sources faulted at
+`NAV_SEEK_OVERSHOT_OR_UNINDEXED` after pause / seek / verify / resume /
+pause / seek. The existing earliest-DTS replay remains a timestamp seek,
+so add bounded true cold-origin reopening for identity-locked Full
+clip and Phone comparison sources after exact seek recovery fails.
+This is a stability fix, not evidence of a faster fallback; unreconciled
+PTS/luma/source identity and format errors remain fatal. Four mixed
+sources (CFR, unequal rate, HEVC B/edit list, HLG Main10) exercise the
+owner sequence and inject seek rejection, then verify recovered output
+and resumed playback to EOF. New DLL must be separately pinned after CI.

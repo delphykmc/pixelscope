@@ -129,3 +129,26 @@ PLAY at a displayed preview revalidates the prefix before verified
 playback; STOP, CLOSE and shutdown clear the preview. Consumers must
 probe both new symbols before explicit opt-in. Existing v1 callers
 need not change. SW smoke does not qualify HW/D3D11 presentation.
+
+### V03d5 owner seek recovery follow-up
+
+Four phone sources can fail after pause, verify-seek, resume and a second
+seek. The earliest indexed DTS is not a guarantee of a fresh MOV demux
+origin. For locked Full clip/Phone comparison inputs only, when existing
+continuation and timestamp seek/replay strategies cannot resolve the exact
+target, perform one fresh demux/codec OPEN on the same worker and D3D11
+device. Revalidate original file identity, stream codec/size/time base,
+and the actual contiguous indexed output from ordinal zero. Check every
+replayed PTS and SW luma during cold OPEN recovery. Decoder receive/send
+errors can enter the same bounded ladder; metadata/format validation
+remains fatal. Retain bounded work, generation cancellation, and faults
+on irreconcilable evidence. Do not substitute nearest frames. A failure
+includes source (one-based), target ordinal and expected/observed PTS.
+The `origin_reopens` diagnostic counts this last-resort path; it is not
+a throughput optimization. Resource rejection discards optional local
+candidate lanes rather than retaining unrelated secondary codecs.
+
+Mixed unequal four-source SW regression repeats play/pause/seek/verify/
+resume and injects timestamp-seek rejection to exercise the fresh OPEN
+fallback. The synthetic test does not establish the exact owner GPU
+failure mechanism; real HDR/HW owner revalidation remains required.
